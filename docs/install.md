@@ -570,7 +570,11 @@ The skill goes to `~/.grok/skills/using-agentbus/SKILL.md`. Inside a session,
 - `agentbus config` sets up a repository; `agentbus install` configures the
   harnesses on this machine (see above).
 - `agentbus version` prints the version. Release builds set it with
-  `-ldflags "-X github.com/ericfitz/agentbus/internal/mcpserver.Version=<v>"`.
+  `-ldflags "-X github.com/ericfitz/agentbus/internal/mcpserver.Version=<v>"`;
+  `make build` stamps `git describe --tags --dirty`, and an unstamped build
+  (`go run`, tests) reports `dev`. The version ranks the build for the
+  maintenance lease (ADR 0034): a `dev` build never takes maintenance from a
+  stamped one.
 - `agentbus export-memories [-config <path>] [-pruned]` writes every live
   memory as one JSON object per line, pruned ones included (`-pruned` keeps
   only those), ordered by memory id, for analysis. Each object has 19 keys:
@@ -644,10 +648,20 @@ The skill goes to `~/.grok/skills/using-agentbus/SKILL.md`. Inside a session,
   each process logs an identical failure once, then summarizes repeats
   (`suppressed=N`) at most once per ten minutes and when it exits.
 - `agentbus status` shows live identities, channels, usage against budget,
-  and any capacity notice.
+  any capacity notice, and a `maintenance:` line naming the process that
+  holds the maintenance lease (kind, version, pid, last tick, lease expiry),
+  `none (lease expired)` when nobody does, or `unknown` for a holder that
+  predates the lease fields. The JSON report has the same data under
+  `maintenance`. One process per data directory runs the maintenance tick;
+  a higher version takes it from a lower one, and at equal version a TUI
+  takes it from an MCP server (ADR 0034). A TUI with an `embedding_endpoint`
+  but no resolved key does not run the tick.
 - `agentbus tui` opens a live dashboard: channels with unread counts on the
   left with live sessions under them, the selected channel's stream in the
-  center, a compose line, and a status bar. It registers as `tui_name` from
+  center, a compose line, and a status bar (your identity, a one-line health
+  summary, `● ok` or `▲` with the problem names, and the hints
+  `h health · ? help · / search · q quit`; the identity shrinks first on a
+  narrow terminal). It registers as `tui_name` from
   the config (default: your OS user name; `--as <name>` overrides) and is an
   ordinary bus participant, so agents see your messages like any other.
   Press `esc` for the command keys and `?` for the full keymap. `tab` and
@@ -775,7 +789,10 @@ green/yellow/cyan/white) and bright white on the rest.
 The health overlay (`h`) shows the log file path, the theme in use with
 each resolved value, each agent session's harness name and version (from the
 MCP `clientInfo` its harness sends; `unknown` if it sends none), and the
-loaded config. `o` opens the config file in
+loaded config. It also has a maintenance section (who holds the lease, the
+interval, last tick and lease expiry, and `not ticking: embedding key
+missing` for a TUI that does not tick), and `▲` marks each line behind a
+status-bar problem. `o` opens the config file in
 `$VISUAL`, else `$EDITOR`, else `vi`, run through the shell so a value with
 arguments or spaces works. A GUI editor in `$VISUAL` (for example
 `code --wait`) opens in the background and the TUI stays live; the config

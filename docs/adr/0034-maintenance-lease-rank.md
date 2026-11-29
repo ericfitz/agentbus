@@ -48,10 +48,11 @@ yields voluntarily.
    next release; higher N wins; `-dirty` is ignored.
 3. **`make build` stamps `git describe --tags`** into `mcpserver.Version`, so
    local builds carry a comparable version.
-4. **Stale-read guard.** A take that is not a renewal reads the row, decides in
-   Go, then writes `WHERE owner = <owner read>` (and, when the take is not a
-   renewal, `AND expires_at = <expires_at read>`). A concurrent change between read
-   and write affects 0 rows and the process retries at its next tick.
+4. **Stale-read guard.** Every take reads the row, decides in Go, then writes
+   `WHERE owner = <owner read>`; a take from another owner also requires
+   `AND expires_at = <expires_at read>`, while a renewal by the current owner
+   needs only the owner check. A concurrent change between read and write
+   affects 0 rows and the process retries at its next tick.
 5. **`Close` releases only a lease it took.** The release is
    `WHERE owner = me`, so a process that lost the lease cannot clear the new
    holder, and a process that never took it writes nothing.
@@ -69,8 +70,8 @@ All have defaults, so the migration is a plain `ALTER TABLE`:
 - `holder_version TEXT NOT NULL DEFAULT ''`
 - `holder_kind TEXT NOT NULL DEFAULT ''` (`mcp` or `tui`)
 - `holder_pid INTEGER NOT NULL DEFAULT 0`
-- `last_tick_at INTEGER NOT NULL DEFAULT 0` (unix ms, end of the holder's last
-  completed tick)
+- `last_tick_at INTEGER NOT NULL DEFAULT 0` (unix ms, stamped at the end of
+  every tick the holder runs, including one cut short by its deadline)
 - `holder_owner TEXT NOT NULL DEFAULT ''` (the owner token that wrote the
   holder fields)
 

@@ -11,7 +11,6 @@ import (
 	"github.com/charmbracelet/lipgloss"
 	"github.com/charmbracelet/x/ansi"
 	"github.com/ericfitz/agentbus/internal/bus"
-	"github.com/ericfitz/agentbus/internal/mcpserver"
 )
 
 func itoa(n int64) string { return strconv.FormatInt(n, 10) }
@@ -1037,7 +1036,7 @@ func (m Model) renderCompose() string {
 
 func (m Model) renderStatusBar() string {
 	th := m.theme
-	ver := th.Style(th.Dim).Render("agentbus v" + mcpserver.Version)
+	ver := th.Style(th.Dim).Render(versionLabel())
 	who := "as " + th.Style(th.User).Render(m.c.as)
 	ps := m.problems(m.clock())
 	summary := summaryText(ps)

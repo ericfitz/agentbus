@@ -86,7 +86,8 @@ func (m Model) healthLines() []string {
 	}
 	var b strings.Builder
 	p := func(format string, a ...any) { _, _ = fmt.Fprintf(&b, format, a...) }
-	p("%s %s\n", dim.Render("version"), "agentbus v"+mcpserver.Version)
+	m.maintenanceLines(p, mark, ps)
+	p("%s %s\n", dim.Render("version"), versionLabel())
 	pct := 0
 	if st.BudgetBytes > 0 {
 		pct = int(st.UsageBytes * 100 / st.BudgetBytes)
@@ -102,7 +103,6 @@ func (m Model) healthLines() []string {
 	if m.statusErr != nil {
 		p("%s%s %s\n", mark("status"), dim.Render("status"), th.Style(th.Error).Render("unavailable: "+errText(m.statusErr)))
 	}
-	m.maintenanceLines(p, mark, ps)
 	memCh := 0
 	for _, c := range st.Channels {
 		if c.Kind == "memory" {
@@ -198,7 +198,9 @@ func (m Model) maintenanceLines(p func(string, ...any), mark func(string) string
 	dim, warn := th.Style(th.Dim), th.Style(th.Warn)
 	mt := m.status.Maintenance
 	holder := "none"
-	if mt.HolderKind != "" {
+	if mt.ExpiresAt > 0 && m.clock().UnixMilli() >= mt.ExpiresAt {
+		holder = "none (lease expired)" // the recorded holder is gone
+	} else if mt.HolderKind != "" {
 		holder = mt.HolderKind
 		if mt.HolderKind != "unknown" {
 			v := mt.HolderVersion

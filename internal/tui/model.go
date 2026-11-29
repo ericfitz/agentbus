@@ -176,8 +176,8 @@ func New(c *client, th Theme) Model {
 		sessionsSeen: map[string]time.Time{},
 		stream:       viewport.New(80, 20),
 		compose:      ta,
-		now:          time.Now,
-		startedAt:    time.Now(),
+		now:          wallNow,
+		startedAt:    wallNow(),
 	}
 }
 

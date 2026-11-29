@@ -4,6 +4,9 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/ericfitz/agentbus/internal/buildver"
+	"github.com/ericfitz/agentbus/internal/mcpserver"
 )
 
 // backlogStuckAfter is how long the embedding backlog may sit without
@@ -15,12 +18,27 @@ const backlogStuckAfter = 5 * time.Minute
 // single-problem summary.
 type problem struct{ name, detail string }
 
+// wallNow is time.Now without the monotonic reading. The monotonic clock
+// stops during system sleep on macOS and Linux (see internal/bus/wake_other.go),
+// so differences of readings that carry it cannot reveal a wake gap.
+func wallNow() time.Time { return time.Now().Round(0) }
+
 // clock is the model's notion of now; tests inject m.now.
 func (m Model) clock() time.Time {
 	if m.now != nil {
 		return m.now()
 	}
-	return time.Now()
+	return wallNow()
+}
+
+// versionLabel is the status bar and health page build label: "agentbus
+// v1.23.0" for a stamped build, "agentbus dev" for an unstamped one.
+func versionLabel() string {
+	v := mcpserver.Version
+	if buildver.Stamped(v) && !strings.HasPrefix(v, "v") {
+		v = "v" + v
+	}
+	return "agentbus " + v
 }
 
 // maintInterval is the cleanup interval the lease logic runs on, from the
@@ -68,8 +86,14 @@ func (m Model) problems(now time.Time) []problem {
 	if st.EmbeddingBacklog > 0 && m.backlogSeen && now.Sub(m.backlogSince) >= backlogStuckAfter {
 		ps = append(ps, problem{"backlog", "backlog not draining"})
 	}
-	if p, ok := m.maintenanceProblem(now); ok {
-		ps = append(ps, p)
+	// A failed refresh leaves m.status stale, so judging its lease would
+	// report a problem from old data; the status problem covers it. (A
+	// failed refresh still counts toward wake detection: lastRefreshAt only
+	// moves on success, so the gap after failures reads as a wake.)
+	if m.statusErr == nil {
+		if p, ok := m.maintenanceProblem(now); ok {
+			ps = append(ps, p)
+		}
 	}
 	if st.Notice != "" {
 		ps = append(ps, problem{"notice", "notice set"})

@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"errors"
 	"strings"
 	"testing"
 	"time"
@@ -8,6 +9,7 @@ import (
 	"github.com/charmbracelet/lipgloss"
 	"github.com/charmbracelet/x/ansi"
 	"github.com/ericfitz/agentbus/internal/bus"
+	"github.com/ericfitz/agentbus/internal/mcpserver"
 )
 
 var t0 = time.Date(2026, 11, 29, 12, 0, 0, 0, time.UTC)
@@ -265,12 +267,12 @@ func TestStatusBarDropsIdentityBeforeTruncatingSummary(t *testing.T) {
 		}
 		last = i
 	}
-	if lipgloss.Width(b) > 80 || strings.Contains(b, "agentbus v") {
+	if lipgloss.Width(b) > 80 || strings.Contains(b, "agentbus ") {
 		t.Fatalf("bar: %q", b)
 	}
 	f.m.status.EmbeddingError = ""
 	f.m.c.cfg.EmbeddingEndpoint = ""
-	if b := bar(f); !strings.Contains(b, "agentbus v") || !strings.Contains(b, "as eric") || !strings.Contains(b, "● ok") {
+	if b := bar(f); !strings.Contains(b, "agentbus ") || !strings.Contains(b, "as eric") || !strings.Contains(b, "● ok") {
 		t.Fatalf("no-problem bar: %q", b)
 	}
 }
@@ -300,5 +302,67 @@ func TestHealthMarksMaintenanceAndEmbedding(t *testing.T) {
 		if !found {
 			t.Errorf("no ▲ line for %q:\n%s", key, lines)
 		}
+	}
+}
+
+// Monotonic readings stop during system sleep on macOS and Linux, so a
+// clock carrying one cannot see a wake gap (wall-clock differences are what
+// trackStatus compares).
+func TestDefaultClockHasNoMonotonicReading(t *testing.T) {
+	f := newFixture(t)
+	for name, ts := range map[string]time.Time{
+		"New clock":     f.m.clock(),
+		"startedAt":     f.m.startedAt,
+		"nil-now clock": Model{}.clock(),
+	} {
+		if strings.Contains(ts.String(), "m=") {
+			t.Errorf("%s keeps a monotonic reading: %s", name, ts)
+		}
+	}
+}
+
+func TestHealthExpiredLeaseShowsNone(t *testing.T) {
+	f, clk := healthyFixture(t)
+	*clk = clk.Add(5 * time.Minute)
+	lines := ansi.Strip(strings.Join(f.m.healthLines(), "\n"))
+	if !strings.Contains(lines, "none (lease expired)") {
+		t.Errorf("expired lease not reported as none:\n%s", lines)
+	}
+	if strings.Contains(lines, "1.23.0") {
+		t.Errorf("expired lease still shows its recorded holder:\n%s", lines)
+	}
+}
+
+func TestHealthMaintenanceIsFirstSection(t *testing.T) {
+	f, _ := healthyFixture(t)
+	lines := strings.Split(ansi.Strip(strings.Join(f.m.healthLines(), "\n")), "\n")
+	if !strings.HasPrefix(strings.TrimLeft(lines[0], "▲ "), "maintenance") {
+		t.Errorf("first health line is %q, want the maintenance section", lines[0])
+	}
+}
+
+func TestProblemsSkipMaintenanceWhenStatusFailed(t *testing.T) {
+	f, clk := healthyFixture(t)
+	*clk = clk.Add(5 * time.Minute) // lease long expired in the stale status
+	f.m.statusErr = errors.New("db locked")
+	if got := names(f.m.problems(f.m.clock())); got != "status" {
+		t.Fatalf("problems = %q, want only status", got)
+	}
+}
+
+func TestUnstampedVersionLabel(t *testing.T) {
+	f := newFixture(t)
+	old := mcpserver.Version
+	t.Cleanup(func() { mcpserver.Version = old })
+	mcpserver.Version = "dev"
+	if b := bar(f); !strings.Contains(b, "agentbus dev") || strings.Contains(b, "vdev") {
+		t.Errorf("unstamped bar: %q", b)
+	}
+	if h := ansi.Strip(strings.Join(f.m.healthLines(), "\n")); !strings.Contains(h, "agentbus dev") || strings.Contains(h, "vdev") {
+		t.Errorf("unstamped health: %s", h)
+	}
+	mcpserver.Version = "1.23.0"
+	if b := bar(f); !strings.Contains(b, "agentbus v1.23.0") {
+		t.Errorf("stamped bar: %q", b)
 	}
 }

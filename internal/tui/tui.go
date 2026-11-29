@@ -29,8 +29,8 @@ func Run(cfg config.Config, as string, stderr io.Writer) error {
 	go c.receiveLoop(p.Send)
 	stopHangup := watchHangup(p.Quit)
 	_, runErr := p.Run()
-	stopHangup()
 	closeErr := c.close()
+	stopHangup()
 	if runErr != nil {
 		return runErr
 	}

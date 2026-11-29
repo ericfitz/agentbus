@@ -229,3 +229,77 @@ func TestEmbeddingKeyMissing(t *testing.T) {
 		t.Fatal("endpoint with key must report false")
 	}
 }
+
+// A read of an expired row must not steal the lease after its holder renewed.
+func TestLeaseStaleReadCannotStealRenewedLease(t *testing.T) {
+	a, b := leasePair(t)
+	a.SetLeaseIdentity(LeaseKindMCP, "1.23.0")
+	b.SetLeaseIdentity(LeaseKindMCP, "1.23.0")
+	if !a.takeLease() {
+		t.Fatal("A must take")
+	}
+	var owner, hVer, hKind, hOwner string
+	var expires int64
+	if err := b.db.QueryRow("SELECT owner, expires_at, holder_version, holder_kind, holder_owner FROM leases WHERE name='maintenance'").
+		Scan(&owner, &expires, &hVer, &hKind, &hOwner); err != nil {
+		t.Fatal(err)
+	}
+	// B decides at a time when the row it read had expired; A then renews.
+	later := expires + 1
+	b.Now = func() time.Time { return time.UnixMilli(later) }
+	a.Now = func() time.Time { return time.UnixMilli(later) }
+	if !a.takeLease() {
+		t.Fatal("A must renew")
+	}
+	if b.claimLease(later, owner, expires, hVer, hKind, hOwner) {
+		t.Fatal("stale read stole a renewed lease")
+	}
+	if o, _, _, _, _, _ := leaseRow(t, a); o != a.owner {
+		t.Fatalf("owner = %q, want A", o)
+	}
+}
+
+func TestCloseWithoutTakingLeaseDoesNotWrite(t *testing.T) {
+	a, b := leasePair(t)
+	a.SetLeaseIdentity(LeaseKindMCP, "1.23.0")
+	a.takeLease()
+	// Expire the holder's lease; b never took it, so Close must not touch it.
+	if _, err := a.db.Exec("UPDATE leases SET expires_at=1 WHERE name='maintenance'"); err != nil {
+		t.Fatal(err)
+	}
+	// Even if b's owner matched, a bus that never took the lease must not write.
+	if _, err := a.db.Exec("UPDATE leases SET owner=? WHERE name='maintenance'", b.owner); err != nil {
+		t.Fatal(err)
+	}
+	if err := b.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if o, ver, _, _, _, _ := leaseRow(t, a); o != b.owner || ver != "1.23.0" {
+		t.Fatalf("Close of a never-holder wrote the lease: owner=%q version=%q", o, ver)
+	}
+}
+
+func TestLeaseDevHolderKeepsAgainstEqualDev(t *testing.T) {
+	a, b := leasePair(t)
+	a.SetLeaseIdentity(LeaseKindMCP, "dev")
+	b.SetLeaseIdentity(LeaseKindMCP, "dev")
+	if !a.takeLease() {
+		t.Fatal("A must take")
+	}
+	if b.takeLease() {
+		t.Fatal("equal dev challenger must not preempt")
+	}
+	if !a.takeLease() {
+		t.Fatal("dev holder must renew")
+	}
+}
+
+func TestLeaseStampedChallengerBeatsDevHolder(t *testing.T) {
+	a, b := leasePair(t)
+	a.SetLeaseIdentity(LeaseKindTUI, "dev")
+	b.SetLeaseIdentity(LeaseKindMCP, "1.0.0")
+	a.takeLease()
+	if !b.takeLease() {
+		t.Fatal("stamped challenger must outrank a dev holder")
+	}
+}

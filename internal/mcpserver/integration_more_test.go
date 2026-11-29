@@ -136,9 +136,8 @@ func openDirectDB(t *testing.T, dir string) *sql.DB {
 }
 
 // holdForeignLease sets the maintenance lease to a fake owner with an
-// expiry far in the future, so takeLease's conditional UPDATE (expires_at <
-// now OR owner=?) cannot succeed for any real process until release is
-// called. The holder is stamped as a 999.0.0 TUI so no real process outranks
+// expiry far in the future, so takeLease cannot succeed for any real process
+// (the lease is live and not outranked) until release is called. The holder is stamped as a 999.0.0 TUI so no real process outranks
 // it. Used to deterministically suppress every process's maintenance
 // tick around a step that must not race with it (priming a cursor, an
 // immediate-embedding-pass check) without depending on tick timing/jitter.

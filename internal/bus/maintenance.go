@@ -69,32 +69,48 @@ func outranks(aVer, aKind, bVer, bKind string) bool {
 // not its owner ranks as lowest, so any stamped process outranks it.
 func (b *Bus) takeLease() bool {
 	now := b.nowMs()
-	interval := int64(b.cfg.CleanupIntervalSeconds) * 1000
 	var owner, hVer, hKind, hOwner string
 	var expires int64
 	if err := b.db.QueryRow("SELECT owner, expires_at, holder_version, holder_kind, holder_owner FROM leases WHERE name='maintenance'").
 		Scan(&owner, &expires, &hVer, &hKind, &hOwner); err != nil {
 		return false
 	}
+	return b.claimLease(now, owner, expires, hVer, hKind, hOwner)
+}
+
+// claimLease decides from a read of the lease row and, if this process may
+// take it, applies one conditional update. A take from another owner also
+// requires expires_at to be unchanged since the read, so a stale read of an
+// expired row cannot steal a lease its holder just renewed; our own renewal
+// needs only the owner check.
+func (b *Bus) claimLease(now int64, owner string, expires int64, hVer, hKind, hOwner string) bool {
+	interval := int64(b.cfg.CleanupIntervalSeconds) * 1000
 	// Only a row some other binary rewrote (holder_owner stale) ranks as
 	// unstamped. A dev build records an empty version under its own owner;
 	// it keeps its kind so two dev processes of one kind do not flap.
 	if hOwner != owner {
 		hVer, hKind = "", ""
 	}
-	if owner != b.owner && expires >= now && !outranks(b.leaseVersion, string(b.leaseKind), hVer, hKind) {
+	own := owner == b.owner
+	if !own && expires >= now && !outranks(b.leaseVersion, string(b.leaseKind), hVer, hKind) {
 		return false
 	}
-	r, err := b.db.Exec("UPDATE leases SET owner=?, expires_at=?, holder_version=?, holder_kind=?, holder_pid=?, holder_owner=? WHERE name='maintenance' AND owner=?",
-		b.owner, now+2*interval, b.leaseVersion, string(b.leaseKind), os.Getpid(), b.owner, owner)
+	q := "UPDATE leases SET owner=?, expires_at=?, holder_version=?, holder_kind=?, holder_pid=?, holder_owner=? WHERE name='maintenance' AND owner=?"
+	args := []any{b.owner, now + 2*interval, b.leaseVersion, string(b.leaseKind), os.Getpid(), b.owner, owner}
+	if !own {
+		q += " AND expires_at=?"
+		args = append(args, expires)
+	}
+	r, err := b.db.Exec(q, args...)
 	if err != nil {
 		return false
 	}
 	n, err := r.RowsAffected()
-	if err != nil {
+	if err != nil || n != 1 {
 		return false
 	}
-	return n == 1
+	b.leaseTaken.Store(true)
+	return true
 }
 
 // Tick runs one maintenance pass if this process holds the lease. Every

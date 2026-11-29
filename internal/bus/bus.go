@@ -43,6 +43,7 @@ type Bus struct {
 	// leaseKind and leaseVersion identify this process in the maintenance
 	// lease (SetLeaseIdentity); the lease ranks them.
 	leaseKind    LeaseKind
+	leaseTaken   atomic.Bool // this process has held the lease; Close releases only then
 	leaseVersion string
 	// harness is the harness process SetHarness recorded, stamped on every
 	// session this process registers (ADR 0017); zero when unknown.
@@ -252,7 +253,10 @@ func (b *Bus) Close() error {
 	b.flushFailLog() // after in-flight embeds have stopped
 	// Release the lease only if this process holds it, so a process that lost
 	// it never clears the new holder. last_tick_at stays for the health check.
-	_, _ = b.db.Exec("UPDATE leases SET owner='', expires_at=0, holder_version='', holder_kind='', holder_pid=0, holder_owner='' WHERE name='maintenance' AND owner=?", b.owner)
+	// Read-only commands never took it and so never write here.
+	if b.leaseTaken.Load() {
+		_, _ = b.db.Exec("UPDATE leases SET owner='', expires_at=0, holder_version='', holder_kind='', holder_pid=0, holder_owner='' WHERE name='maintenance' AND owner=?", b.owner)
+	}
 	return b.db.Close()
 }
 

@@ -184,3 +184,12 @@ func TestStatusCLIPrintsMaintenance(t *testing.T) {
 		t.Fatalf("output %q", out.String())
 	}
 }
+
+func TestMaintenanceLineUnknownHolder(t *testing.T) {
+	now := time.Now()
+	m := bus.Maintenance{HolderKind: "unknown", ExpiresAt: now.Add(time.Minute).UnixMilli(), LastTickAt: now.UnixMilli()}
+	re := regexp.MustCompile(`^maintenance: unknown, last tick \d\d:\d\d:\d\d, lease until \d\d:\d\d:\d\d$`)
+	if got := maintenanceLine(m, now); !re.MatchString(got) {
+		t.Fatalf("line %q", got)
+	}
+}

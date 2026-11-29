@@ -63,8 +63,9 @@ func outranks(aVer, aKind, bVer, bKind string) bool {
 
 // takeLease claims or renews the maintenance lease. It takes the lease when
 // it is expired, already ours, or held by a lower-ranked process. The take is
-// one conditional update on the owner just read, so two processes racing
-// cannot both win. A schema-15 binary only ever overwrites owner and
+// one conditional update on the owner just read (a take from another owner
+// also requires the expires_at just read, as claimLease explains), so two
+// processes racing cannot both win. A schema-15 binary only ever overwrites owner and
 // expires_at, which leaves holder_owner stale; a row whose holder_owner is
 // not its owner ranks as lowest, so any stamped process outranks it.
 func (b *Bus) takeLease() bool {

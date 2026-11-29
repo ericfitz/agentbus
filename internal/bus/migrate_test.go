@@ -1470,8 +1470,8 @@ func TestMigrate14To15(t *testing.T) {
 	defer func() { _ = b.Close() }()
 	after := time.Now().UnixMilli()
 	var uv int
-	if err := b.db.QueryRow("PRAGMA user_version").Scan(&uv); err != nil || uv != 15 {
-		t.Fatalf("user_version = %d, %v, want 15", uv, err)
+	if err := b.db.QueryRow("PRAGMA user_version").Scan(&uv); err != nil || uv != schemaVersion {
+		t.Fatalf("user_version = %d, %v, want %d", uv, err, schemaVersion)
 	}
 	if n := memAccessCols(t, b); n != 12 {
 		t.Fatalf("memory_access has %d columns, want 12", n)
@@ -1564,5 +1564,64 @@ func TestMigrate14To15WithoutTable(t *testing.T) {
 	defer func() { _ = b.Close() }()
 	if n := memAccessCols(t, b); n != 12 {
 		t.Fatalf("memory_access has %d columns, want 12", n)
+	}
+}
+
+// shapeV15 opens a fresh database, applies stmts, stamps it 15 and closes.
+func shapeV15(t *testing.T, stmts ...string) config.Config {
+	t.Helper()
+	cfg := config.Default()
+	cfg.DataDirectory = t.TempDir()
+	cfg.Path = filepath.Join(cfg.DataDirectory, "config.json")
+	b, err := Open(cfg, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, s := range append(stmts, "PRAGMA user_version = 15") {
+		if _, err := b.db.Exec(s); err != nil {
+			t.Fatalf("%s: %v", s, err)
+		}
+	}
+	if err := b.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return cfg
+}
+
+// leasesDDLv15 is the leases table as schema 15 created it.
+const leasesDDLv15 = `CREATE TABLE leases (
+  name TEXT PRIMARY KEY,
+  owner TEXT NOT NULL,
+  expires_at INTEGER NOT NULL
+)`
+
+// TestMigrate15To16AddsLeaseColumns: a version-15 leases table gains the five
+// holder columns; the existing row keeps its owner and expiry, and the new
+// columns take their empty defaults. A second open changes nothing.
+func TestMigrate15To16AddsLeaseColumns(t *testing.T) {
+	cfg := shapeV15(t, "DROP TABLE leases", leasesDDLv15,
+		"INSERT INTO leases(name, owner, expires_at) VALUES('maintenance','old',777)")
+	for pass := 1; pass <= 2; pass++ {
+		b := reopenQuiet(t, cfg)
+		var uv int
+		if err := b.db.QueryRow("PRAGMA user_version").Scan(&uv); err != nil || uv != 16 {
+			t.Fatalf("pass %d: user_version = %d, %v, want 16", pass, uv, err)
+		}
+		var n int
+		if err := b.db.QueryRow("SELECT count(*) FROM pragma_table_info('leases')").Scan(&n); err != nil || n != 8 {
+			t.Fatalf("pass %d: leases has %d columns, %v, want 8", pass, n, err)
+		}
+		var owner, ver, kind, ho string
+		var exp, pid, tick int64
+		if err := b.db.QueryRow("SELECT owner, expires_at, holder_version, holder_kind, holder_pid, holder_owner, last_tick_at FROM leases WHERE name='maintenance'").
+			Scan(&owner, &exp, &ver, &kind, &pid, &ho, &tick); err != nil {
+			t.Fatal(err)
+		}
+		if owner != "old" || exp != 777 || ver != "" || kind != "" || pid != 0 || ho != "" || tick != 0 {
+			t.Fatalf("pass %d: row = %q %d %q %q %d %q %d", pass, owner, exp, ver, kind, pid, ho, tick)
+		}
+		if err := b.Close(); err != nil {
+			t.Fatal(err)
+		}
 	}
 }

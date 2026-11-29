@@ -168,7 +168,7 @@ func (b *Bus) Reset() error {
 	if _, err := tx.Exec("INSERT INTO messages_fts(messages_fts) VALUES('rebuild')"); err != nil {
 		return internal(err)
 	}
-	if _, err := tx.Exec("UPDATE leases SET owner='', expires_at=0"); err != nil {
+	if _, err := tx.Exec("UPDATE leases SET owner='', expires_at=0, holder_version='', holder_kind='', holder_pid=0, holder_owner='', last_tick_at=0"); err != nil {
 		return internal(err)
 	}
 	// A live process must not restore the sessions this wipe removed

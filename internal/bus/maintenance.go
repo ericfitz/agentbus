@@ -4,8 +4,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"strings"
 	"time"
+
+	"github.com/ericfitz/agentbus/internal/buildver"
 )
 
 const (
@@ -14,12 +17,76 @@ const (
 	embedBatchesPT = 4 // embedding batches per tick
 )
 
-// takeLease claims the maintenance lease with one conditional update.
+// LeaseKind says what kind of process holds the maintenance lease.
+type LeaseKind string
+
+const (
+	LeaseKindMCP LeaseKind = "mcp"
+	LeaseKindTUI LeaseKind = "tui"
+)
+
+// SetLeaseIdentity sets the kind and build version this process presents when
+// it competes for the maintenance lease. Call it before the first Tick. An
+// unknown kind is a programmer error and panics.
+func (b *Bus) SetLeaseIdentity(kind LeaseKind, version string) {
+	if kind != LeaseKindMCP && kind != LeaseKindTUI {
+		panic(fmt.Sprintf("bus: unknown lease kind %q", kind))
+	}
+	b.leaseKind, b.leaseVersion = kind, version
+}
+
+// EmbeddingKeyMissing reports whether an embedding endpoint is configured
+// but no API key resolved for it. A process in that state should not hold
+// the lease, because it cannot embed.
+func (b *Bus) EmbeddingKeyMissing() bool {
+	return b.cfg.EmbeddingEndpoint != "" && (b.embedder == nil || b.embedder.key == "")
+}
+
+func leaseKindRank(k string) int {
+	switch LeaseKind(k) {
+	case LeaseKindTUI:
+		return 2
+	case LeaseKindMCP:
+		return 1
+	}
+	return 0
+}
+
+// outranks reports whether holder A (version, kind) strictly outranks B:
+// version first, then kind. Equal rank never outranks.
+func outranks(aVer, aKind, bVer, bKind string) bool {
+	if c := buildver.Compare(aVer, bVer); c != 0 {
+		return c > 0
+	}
+	return leaseKindRank(aKind) > leaseKindRank(bKind)
+}
+
+// takeLease claims or renews the maintenance lease. It takes the lease when
+// it is expired, already ours, or held by a lower-ranked process. The take is
+// one conditional update on the owner just read, so two processes racing
+// cannot both win. A schema-15 binary only ever overwrites owner and
+// expires_at, which leaves holder_owner stale; a row whose holder_owner is
+// not its owner ranks as lowest, so any stamped process outranks it.
 func (b *Bus) takeLease() bool {
 	now := b.nowMs()
 	interval := int64(b.cfg.CleanupIntervalSeconds) * 1000
-	r, err := b.db.Exec("UPDATE leases SET owner=?, expires_at=? WHERE name='maintenance' AND (expires_at < ? OR owner=?)",
-		b.owner, now+2*interval, now, b.owner)
+	var owner, hVer, hKind, hOwner string
+	var expires int64
+	if err := b.db.QueryRow("SELECT owner, expires_at, holder_version, holder_kind, holder_owner FROM leases WHERE name='maintenance'").
+		Scan(&owner, &expires, &hVer, &hKind, &hOwner); err != nil {
+		return false
+	}
+	// Only a row some other binary rewrote (holder_owner stale) ranks as
+	// unstamped. A dev build records an empty version under its own owner;
+	// it keeps its kind so two dev processes of one kind do not flap.
+	if hOwner != owner {
+		hVer, hKind = "", ""
+	}
+	if owner != b.owner && expires >= now && !outranks(b.leaseVersion, string(b.leaseKind), hVer, hKind) {
+		return false
+	}
+	r, err := b.db.Exec("UPDATE leases SET owner=?, expires_at=?, holder_version=?, holder_kind=?, holder_pid=?, holder_owner=? WHERE name='maintenance' AND owner=?",
+		b.owner, now+2*interval, b.leaseVersion, string(b.leaseKind), os.Getpid(), b.owner, owner)
 	if err != nil {
 		return false
 	}
@@ -41,6 +108,11 @@ func (b *Bus) Tick(ctx context.Context) {
 	if !b.takeLease() {
 		return
 	}
+	// Stamp the tick even when the deadline cuts it short; the guard keeps a
+	// process that lost the lease mid-tick from writing.
+	defer func() {
+		_, _ = b.db.Exec("UPDATE leases SET last_tick_at=? WHERE name='maintenance' AND owner=?", b.nowMs(), b.owner)
+	}()
 	deadline := time.Now().Add(time.Duration(b.cfg.CleanupIntervalSeconds) * time.Second / 2)
 	tickCtx, cancel := context.WithDeadline(ctx, deadline)
 	defer cancel()

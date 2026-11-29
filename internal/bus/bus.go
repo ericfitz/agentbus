@@ -39,6 +39,11 @@ type Bus struct {
 	// failLog rate-limits repeated identical background-failure warnings.
 	failLog failLimiter
 	owner   string
+
+	// leaseKind and leaseVersion identify this process in the maintenance
+	// lease (SetLeaseIdentity); the lease ranks them.
+	leaseKind    LeaseKind
+	leaseVersion string
 	// harness is the harness process SetHarness recorded, stamped on every
 	// session this process registers (ADR 0017); zero when unknown.
 	harness procs.Ref
@@ -219,7 +224,7 @@ func Open(cfg config.Config, log *slog.Logger) (*Bus, error) {
 		_ = db.Close()
 		return nil, err
 	}
-	b := &Bus{db: db, cfg: cfg, log: log, owner: owner, Now: time.Now, Mono: monotonicSinceStart}
+	b := &Bus{db: db, cfg: cfg, log: log, owner: owner, leaseKind: LeaseKindMCP, Now: time.Now, Mono: monotonicSinceStart}
 	b.limits = newLimiter(cfg)
 	b.embedCtx, b.embedCancel = context.WithCancel(context.Background())
 	if cfg.EmbeddingEndpoint != "" {
@@ -245,6 +250,9 @@ func (b *Bus) Close() error {
 	b.embedMu.Lock()
 	defer b.embedMu.Unlock()
 	b.flushFailLog() // after in-flight embeds have stopped
+	// Release the lease only if this process holds it, so a process that lost
+	// it never clears the new holder. last_tick_at stays for the health check.
+	_, _ = b.db.Exec("UPDATE leases SET owner='', expires_at=0, holder_version='', holder_kind='', holder_pid=0, holder_owner='' WHERE name='maintenance' AND owner=?", b.owner)
 	return b.db.Close()
 }
 

@@ -138,17 +138,18 @@ func openDirectDB(t *testing.T, dir string) *sql.DB {
 // holdForeignLease sets the maintenance lease to a fake owner with an
 // expiry far in the future, so takeLease's conditional UPDATE (expires_at <
 // now OR owner=?) cannot succeed for any real process until release is
-// called. Used to deterministically suppress every process's maintenance
+// called. The holder is stamped as a 999.0.0 TUI so no real process outranks
+// it. Used to deterministically suppress every process's maintenance
 // tick around a step that must not race with it (priming a cursor, an
 // immediate-embedding-pass check) without depending on tick timing/jitter.
 func holdForeignLease(t *testing.T, db *sql.DB) (release func()) {
 	t.Helper()
 	farFuture := time.Now().Add(time.Hour).UnixMilli()
-	if _, err := db.Exec("UPDATE leases SET owner='test-holder', expires_at=? WHERE name='maintenance'", farFuture); err != nil {
+	if _, err := db.Exec("UPDATE leases SET owner='test-holder', expires_at=?, holder_version='999.0.0', holder_kind='tui', holder_pid=1, holder_owner='test-holder' WHERE name='maintenance'", farFuture); err != nil {
 		t.Fatalf("hold foreign lease: %v", err)
 	}
 	return func() {
-		if _, err := db.Exec("UPDATE leases SET owner='', expires_at=0 WHERE name='maintenance'"); err != nil {
+		if _, err := db.Exec("UPDATE leases SET owner='', expires_at=0, holder_version='', holder_kind='', holder_pid=0, holder_owner='' WHERE name='maintenance'"); err != nil {
 			t.Fatalf("release foreign lease: %v", err)
 		}
 	}

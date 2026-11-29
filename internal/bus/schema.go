@@ -1,6 +1,6 @@
 package bus
 
-const schemaVersion = 15
+const schemaVersion = 16
 
 // tagSubscriptionTagsDDL is shared by schema.go (fresh databases) and
 // migrate.go's splitTagSets step (v4 -> v5, #13): one row per tag of each
@@ -183,7 +183,12 @@ CREATE INDEX IF NOT EXISTS receipts_expires ON receipts(expires_at);
 CREATE TABLE IF NOT EXISTS leases (
   name TEXT PRIMARY KEY,
   owner TEXT NOT NULL,
-  expires_at INTEGER NOT NULL
+  expires_at INTEGER NOT NULL,
+  holder_version TEXT NOT NULL DEFAULT '',
+  holder_kind TEXT NOT NULL DEFAULT '',
+  holder_pid INTEGER NOT NULL DEFAULT 0,
+  holder_owner TEXT NOT NULL DEFAULT '',
+  last_tick_at INTEGER NOT NULL DEFAULT 0
 );
 INSERT OR IGNORE INTO leases(name, owner, expires_at) VALUES ('maintenance', '', 0);
 CREATE TABLE IF NOT EXISTS meta (

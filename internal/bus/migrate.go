@@ -35,6 +35,7 @@ var migrations = map[int]func(tx *sql.Tx) error{
 	12: addTables,                               // statuses (issue #43)
 	13: reindexTaskText,                         // FTS indexes task rows by subject and description (#52)
 	14: addMemoryHygiene,                        // memory_access serve, use, flag and prune columns (#53)
+	15: addLeaseHolder,                          // leases holder_version, holder_kind, holder_pid, holder_owner, last_tick_at (maintenance lease takeover)
 }
 
 // addTables is the step for a version that only adds tables: the schema DDL
@@ -267,6 +268,38 @@ func addMemoryHygiene(tx *sql.Tx) error {
 	}
 	_, err := tx.Exec("UPDATE memory_access SET grace_from=?, grace_served_base=served_count WHERE grace_from=0", time.Now().UnixMilli())
 	return err
+}
+
+// addLeaseHolder (schema 15 -> 16) adds the leases columns that record who
+// holds the maintenance lease and when it last ticked. A column the file
+// already has is skipped, so a second run or a failed run's leftovers change
+// nothing. Existing rows get the empty defaults, which rank as unstamped.
+func addLeaseHolder(tx *sql.Tx) error {
+	var exists int
+	if err := tx.QueryRow("SELECT count(*) FROM sqlite_master WHERE type='table' AND name='leases'").Scan(&exists); err != nil {
+		return err
+	}
+	if exists == 0 {
+		return nil
+	}
+	for _, c := range []struct{ name, decl string }{
+		{"holder_version", "TEXT NOT NULL DEFAULT ''"},
+		{"holder_kind", "TEXT NOT NULL DEFAULT ''"},
+		{"holder_pid", "INTEGER NOT NULL DEFAULT 0"},
+		{"holder_owner", "TEXT NOT NULL DEFAULT ''"},
+		{"last_tick_at", "INTEGER NOT NULL DEFAULT 0"},
+	} {
+		var has int
+		if err := tx.QueryRow("SELECT count(*) FROM pragma_table_info('leases') WHERE name=?", c.name).Scan(&has); err != nil {
+			return err
+		}
+		if has == 0 {
+			if _, err := tx.Exec("ALTER TABLE leases ADD COLUMN " + c.name + " " + c.decl); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
 }
 
 // addSessionHarness (schema 7 -> 8, ADR 0015) adds the sessions columns that

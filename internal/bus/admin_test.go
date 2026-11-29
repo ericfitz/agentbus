@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"sync"
 	"testing"
@@ -253,5 +254,43 @@ func TestResetDoesNotLetInFlightEmbeddingLandOnAReusedSeq(t *testing.T) {
 	}
 	if n != 0 {
 		t.Fatal("the new post-reset message must not carry the old in-flight batch's vector")
+	}
+}
+
+func TestStatusReportMaintenance(t *testing.T) {
+	b := newTestBus(t)
+	b.SetLeaseIdentity(LeaseKindMCP, "1.23.0")
+	other, _ := openSynced(b.cfg, b.log)
+	defer func() { _ = other.Close() }()
+
+	st, err := b.StatusReport()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if m := st.Maintenance; m.HolderKind != "" || m.Self || m.IntervalSeconds != b.cfg.CleanupIntervalSeconds {
+		t.Fatalf("unheld lease: %+v", m)
+	}
+
+	b.Tick(context.Background())
+	st, _ = b.StatusReport()
+	m := st.Maintenance
+	if m.HolderKind != "mcp" || m.HolderVersion != "1.23.0" || m.HolderPID != int64(os.Getpid()) || !m.Self {
+		t.Fatalf("holder view: %+v", m)
+	}
+	if m.LastTickAt == 0 || m.ExpiresAt <= m.LastTickAt {
+		t.Fatalf("times: %+v", m)
+	}
+	st, _ = other.StatusReport()
+	if o := st.Maintenance; o.Self || o.HolderKind != "mcp" || o.HolderVersion != "1.23.0" {
+		t.Fatalf("other bus view: %+v", o)
+	}
+
+	// A binary that does not know schema 16 rewrites owner only.
+	if _, err := b.db.Exec("UPDATE leases SET owner='old-binary' WHERE name='maintenance'"); err != nil {
+		t.Fatal(err)
+	}
+	st, _ = b.StatusReport()
+	if m := st.Maintenance; m.HolderKind != "unknown" || m.HolderVersion != "" || m.HolderPID != 0 || m.Self {
+		t.Fatalf("stale holder_owner must report unknown: %+v", m)
 	}
 }

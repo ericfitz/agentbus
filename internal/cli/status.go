@@ -43,6 +43,9 @@ func Status(cfg config.Config, out io.Writer) error {
 			return err
 		}
 	}
+	if _, err := fmt.Fprintln(out, maintenanceLine(st.Maintenance, time.Now())); err != nil {
+		return err
+	}
 	if _, err := fmt.Fprintf(out, "sessions (%d):\n", len(st.Sessions)); err != nil {
 		return err
 	}
@@ -60,4 +63,21 @@ func Status(cfg config.Config, out io.Writer) error {
 		}
 	}
 	return nil
+}
+
+// maintenanceLine summarizes the maintenance lease for the status output.
+func maintenanceLine(m bus.Maintenance, now time.Time) string {
+	if m.ExpiresAt < now.UnixMilli() {
+		return "maintenance: none (lease expired)"
+	}
+	const clock = "15:04:05"
+	holder := m.HolderKind
+	if m.HolderKind != "unknown" {
+		holder = fmt.Sprintf("%s %s pid %d", m.HolderKind, m.HolderVersion, m.HolderPID)
+	}
+	tick := "never"
+	if m.LastTickAt > 0 {
+		tick = time.UnixMilli(m.LastTickAt).Format(clock)
+	}
+	return fmt.Sprintf("maintenance: %s, last tick %s, lease until %s", holder, tick, time.UnixMilli(m.ExpiresAt).Format(clock))
 }

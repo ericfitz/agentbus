@@ -2,9 +2,12 @@ package cli
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"io"
 	"log/slog"
+	"os"
+	"regexp"
 	"strconv"
 	"strings"
 	"testing"
@@ -152,5 +155,32 @@ func TestStatusesBadSortWithName(t *testing.T) {
 		if err := Statuses(cfg, name, "age", false, io.Discard); err == nil || !strings.Contains(err.Error(), "time, name, tag") {
 			t.Fatalf("name %q: got %v", name, err)
 		}
+	}
+}
+
+func TestStatusCLIPrintsMaintenance(t *testing.T) {
+	cfg := config.Default()
+	cfg.DataDirectory = t.TempDir()
+	holder := peerBus(t, cfg, "Hal")
+	holder.SetLeaseIdentity(bus.LeaseKindMCP, "1.23.0")
+	holder.Tick(context.Background())
+	var out bytes.Buffer
+	if err := Status(cfg, &out); err != nil {
+		t.Fatal(err)
+	}
+	re := regexp.MustCompile(`(?m)^maintenance: mcp 1\.23\.0 pid ` + strconv.Itoa(os.Getpid()) + `, last tick \d\d:\d\d:\d\d, lease until \d\d:\d\d:\d\d$`)
+	if !re.MatchString(out.String()) {
+		t.Fatalf("output %q", out.String())
+	}
+
+	// A tick made an hour ago leaves an expired lease.
+	holder.Now = func() time.Time { return time.Now().Add(-time.Hour) }
+	holder.Tick(context.Background())
+	out.Reset()
+	if err := Status(cfg, &out); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out.String(), "maintenance: none (lease expired)\n") {
+		t.Fatalf("output %q", out.String())
 	}
 }

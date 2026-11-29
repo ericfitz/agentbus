@@ -27,6 +27,47 @@ type Status struct {
 	EmbeddingErrorAt int64  `json:"embedding_error_at,omitempty"`
 	ConfigPath       string `json:"config_path"`
 	DataDirectory    string `json:"data_directory"`
+	// Maintenance describes the maintenance lease and its recorded holder.
+	Maintenance Maintenance `json:"maintenance"`
+}
+
+// Maintenance is the state of the maintenance lease. The holder fields are
+// empty (and HolderKind is "unknown") when the recorded holder ranks as
+// unstamped: its holder_owner does not match the lease owner, so another
+// binary rewrote the row. Both are empty on a lease nobody has held.
+type Maintenance struct {
+	HolderKind      string `json:"holder_kind,omitempty"`
+	HolderVersion   string `json:"holder_version,omitempty"`
+	HolderPID       int64  `json:"holder_pid,omitempty"`
+	ExpiresAt       int64  `json:"expires_at"`
+	LastTickAt      int64  `json:"last_tick_at"`
+	Self            bool   `json:"self"`
+	IntervalSeconds int    `json:"interval_seconds"`
+}
+
+// maintenanceStatus reads the maintenance lease row.
+func (b *Bus) maintenanceStatus() (Maintenance, error) {
+	m := Maintenance{IntervalSeconds: b.cfg.CleanupIntervalSeconds}
+	var owner, hVer, hKind, hOwner string
+	var hPID int64
+	err := b.db.QueryRow("SELECT owner, expires_at, holder_version, holder_kind, holder_pid, holder_owner, last_tick_at FROM leases WHERE name='maintenance'").
+		Scan(&owner, &m.ExpiresAt, &hVer, &hKind, &hPID, &hOwner, &m.LastTickAt)
+	if errors.Is(err, sql.ErrNoRows) {
+		return m, nil
+	}
+	if err != nil {
+		return m, internal(err)
+	}
+	m.Self = owner != "" && owner == b.owner
+	switch {
+	case owner == "":
+		// Never held, or released: no holder to report.
+	case hOwner != owner:
+		m.HolderKind = "unknown"
+	default:
+		m.HolderKind, m.HolderVersion, m.HolderPID = hKind, hVer, hPID
+	}
+	return m, nil
 }
 
 // liveSessions is the shared query behind Discover and StatusReport.
@@ -143,6 +184,9 @@ func (b *Bus) StatusReport() (Status, error) {
 		if err != nil && !errors.Is(err, sql.ErrNoRows) {
 			return st, internal(err)
 		}
+	}
+	if st.Maintenance, err = b.maintenanceStatus(); err != nil {
+		return st, err
 	}
 	return st, nil
 }

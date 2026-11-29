@@ -650,18 +650,28 @@ The skill goes to `~/.grok/skills/using-agentbus/SKILL.md`. Inside a session,
 - `agentbus status` shows live identities, channels, usage against budget,
   any capacity notice, and a `maintenance:` line naming the process that
   holds the maintenance lease (kind, version, pid, last tick, lease expiry),
-  `none (lease expired)` when nobody does, or `unknown` for a holder that
-  predates the lease fields. The JSON report has the same data under
+  `none (lease expired)` when nobody does, or `unknown` for a holder whose lease
+  row an older binary rewrote (its recorded holder no longer matches the owner). The JSON report has the same data under
   `maintenance`. One process per data directory runs the maintenance tick;
   a higher version takes it from a lower one, and at equal version a TUI
-  takes it from an MCP server (ADR 0034). A TUI with an `embedding_endpoint`
+  takes it from an MCP server. Equal rank never preempts, and a row rewritten
+  by an older binary ranks lowest, so any stamped process takes it (ADR 0034). A TUI with an `embedding_endpoint`
   but no resolved key does not run the tick.
 - `agentbus tui` opens a live dashboard: channels with unread counts on the
   left with live sessions under them, the selected channel's stream in the
-  center, a compose line, and a status bar (your identity, a one-line health
-  summary, `● ok` or `▲` with the problem names, and the hints
-  `h health · ? help · / search · q quit`; the identity shrinks first on a
-  narrow terminal). It registers as `tui_name` from
+  center, a compose line, and a status bar (`agentbus v<version>`, `as <name>`, a one-line health
+  summary, and the command-mode hints `h health · ? help · / search · q quit`;
+  insert mode shows its own hints). The summary has three forms: `● ok`; with
+  one problem, its detail (`▲ embedding failing · h for health`); with
+  several, bare names (`▲ 2 problems: embedding, notice · h for health`). The
+  problems, in this order, are `embedding` (the last pass failed, or semantic
+  search is unreachable; only with an `embedding_endpoint`), `backlog` (above
+  zero and not decreasing for 5 minutes), `maintenance` (the lease expired or
+  the last tick is older than 3 cleanup intervals; suppressed for one cleanup
+  interval after the TUI starts or the machine wakes), `notice` (a capacity
+  notice is set), `status` (status unavailable) and `receive` (the receive
+  loop disconnected). On a narrow terminal the bar drops the version, then the
+  name, before it truncates the summary; the hints are truncated last). It registers as `tui_name` from
   the config (default: your OS user name; `--as <name>` overrides) and is an
   ordinary bus participant, so agents see your messages like any other.
   Press `esc` for the command keys and `?` for the full keymap. `tab` and

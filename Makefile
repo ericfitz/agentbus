@@ -1,8 +1,9 @@
 # agentbus build and verification targets. `make verify` is the done gate.
 .PHONY: build build-all fmt-check vet vet-cross lint test test-race verify release-check
 
-build: ## Build the agentbus binary the way release/release.sh does (no cgo)
-	CGO_ENABLED=0 go build -trimpath -o agentbus .
+build: ## Build the agentbus binary the way release/release.sh does (no cgo); stamps git describe, else dev
+	v=$$(git describe --tags --dirty 2>/dev/null | sed 's/^v//'); \
+	CGO_ENABLED=0 go build -trimpath -ldflags "-X github.com/ericfitz/agentbus/internal/mcpserver.Version=$${v:-dev}" -o agentbus .
 
 build-all: ## Compile every package, including cmd and test helpers
 	CGO_ENABLED=0 go build ./...

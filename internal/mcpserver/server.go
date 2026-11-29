@@ -24,9 +24,10 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
-// Version is the release version. Release builds override it with
+// Version is the build version; "dev" when unstamped. Release builds and
+// make build override it with
 // -ldflags "-X github.com/ericfitz/agentbus/internal/mcpserver.Version=<v>".
-var Version = "1.17.0"
+var Version = "dev"
 
 type registerIn struct {
 	Name    string `json:"name" jsonschema:"persistent identity name, for example Sam"`

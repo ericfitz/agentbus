@@ -392,7 +392,11 @@ func TestSearchTagsOnlyNeverEmbeds(t *testing.T) {
 	if _, err := b.CreateChannel(sam, "dev", "ordinary"); err != nil {
 		t.Fatal(err)
 	}
+	// Hold embedMu so Send's own background embedSoon pass (every kind is
+	// embedded, #52) no-ops: the fake must see only what Search sends (#57).
+	b.embedMu.Lock()
 	sendTagged(t, b, sam, "dev", "x", "foo")
+	b.embedMu.Unlock()
 	for _, mode := range []string{"semantic", "both"} {
 		r, err := b.Search(sam, SearchInput{Tags: []string{"foo"}, Mode: mode})
 		if err != nil || r.SemanticUnavailable || len(r.Hits) != 1 {

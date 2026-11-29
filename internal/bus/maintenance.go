@@ -529,6 +529,17 @@ func (b *Bus) embedSoon() {
 // memory_access row stay, so the TUI can still show it and ADR 0013's
 // expiry still removes it.
 func (b *Bus) memoryHygiene(ctx context.Context, now int64) error {
+	// A schema-14 binary still running after the upgrade inserts rows with
+	// grace_from=0 (#58 item 1). Read first: an idle tick takes no write lock.
+	var zero bool
+	if err := b.db.QueryRow("SELECT EXISTS(SELECT 1 FROM memory_access WHERE grace_from=0)").Scan(&zero); err != nil {
+		return err
+	}
+	if zero {
+		if _, err := b.db.Exec("UPDATE memory_access SET grace_from=?, grace_served_base=served_count WHERE grace_from=0", now); err != nil {
+			return err
+		}
+	}
 	if b.cfg.MemoryIncorrectPruneHours > 0 && b.cfg.MemoryIncorrectPruneServes > 0 {
 		cutoff := now - int64(b.cfg.MemoryIncorrectPruneHours)*3_600_000
 		err := b.loopChunks(ctx, func() (int, error) {

@@ -346,8 +346,8 @@ back to text results and set `semantic_unavailable`.
 inactivity periods: the TUI marks a task channel idle in its rail after
 `task_idle_hours` with no task activity; the maintenance tick deletes a
 task channel, with all its tasks, after `task_expiry_hours` with none; and
-it tombstones a memory that no `get_memory` call, `search` hit or `USED`
-report has touched for `memory_expiry_hours`. 0 disables the corresponding rule;
+it tombstones a memory that no `get_memory` call, `search` hit, `USED`
+report or TUI restore has touched for `memory_expiry_hours`. 0 disables the corresponding rule;
 negative values are rejected.
 
 Two more rules (#53, ADR 0033) soft-prune a memory: the maintenance tick marks
@@ -717,7 +717,8 @@ The skill goes to `~/.grok/skills/using-agentbus/SKILL.md`. Inside a session,
   `<icon>pruned` and a flagged hit `<icon>incorrect`, and the health overlay
   (`h`) shows `noise prune` and `incorrect prune` lines with each rule's hours
   and serves. `R` restores a pruned memory (clears the
-  pruned state and any incorrect flag and restarts its noise grace), `f`
+  pruned state and any incorrect flag and restarts its noise grace and its
+  `memory_expiry_hours` period), `f`
   clears an incorrect flag, and `x` deletes the memory, pruned or not, after
   a `y` confirmation. `R` on a memory that is not pruned and `f` on one that
   is not flagged show the bus error as a toast. `<` and `>` narrow and widen the

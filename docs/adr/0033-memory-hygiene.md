@@ -109,7 +109,18 @@ Human decision during execution (Eric, 2026-11-27):
   for the 1-year rule (a change to ADR 0013 item 6).
 - Pruning is soft: a pruned memory keeps its row, its embedding and its
   full-text row, so a TUI restore needs no re-embed. The 1-year rule still
-  hard-deletes a pruned memory, counted from its last access.
+  hard-deletes a pruned memory, counted from its last access or restore.
 - The human gets restore (`R`), clear-flag (`f`) and delete (`x`) in the TUI,
   and `agentbus export-memories` for later analysis of which memories pay off.
 - Known gaps accepted for a follow-up issue are listed in item 17 above.
+
+## Amendment (2026-11-29): pre-1.23.0 fixes
+
+Human decisions (Eric, 2026-11-29), from `docs/superpowers/specs/2026-11-29-pre-1.23-fixes-design.md`. Numbering continues the list above.
+
+19. **Restore refreshes `accessed_at`.** A TUI restore also sets `accessed_at` to now, so a restored memory gets a full ADR 0013 expiry period instead of being hard-deleted on the next tick. Item 12 in full: a TUI restore clears the pruned state and the INCORRECT flag, restarts the grace period (item 15) and refreshes `accessed_at`. Clearing the flag was in the spec's design section and missing from item 12.
+
+Implementation notes (not human decisions):
+
+- The maintenance tick backfills `memory_access` rows with `grace_from=0`.
+- Deleting a channel removes its memories' `memory_access` rows.

@@ -5,6 +5,11 @@ Items marked "orchestrator's call during planning" were added on 2026-11-27 whil
 implementation plan was written; they are not human decisions.
 Amends ADR 0013 items 6-7 (a new ADR records the amendment).
 
+Amended 2026-11-29: see `docs/superpowers/specs/2026-11-29-pre-1.23-fixes-design.md` and the
+amendment section of `docs/adr/0033-memory-hygiene.md`.
+
+- Item 12 and "nothing touches a pruned memory's `accessed_at`" (Maintenance tick): a restore now refreshes `accessed_at`.
+
 ## Intent
 
 Keep the memory channels accurate and small. Today a memory lives as long as

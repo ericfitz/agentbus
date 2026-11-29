@@ -827,3 +827,28 @@ func TestExportMemories(t *testing.T) {
 		t.Fatal("export changed the access rows")
 	}
 }
+
+// TestRestoreRefreshesAccessedAt (#58 item 1, decision 1): a restore also
+// refreshes accessed_at, so a memory restored near ADR 0013's expiry gets a
+// full period instead of being hard-deleted on the next tick.
+func TestRestoreRefreshesAccessedAt(t *testing.T) {
+	b, sam, _ := memBus(t)
+	t0 := time.Unix(1_800_000_000, 0)
+	clockAt(b, t0, 0)
+	id := remember(t, b, sam, "restore near expiry")
+	pruneRaw(t, b, id, "noise")
+	clockAt(b, t0, 8759*hygH) // one hour short of memory_expiry_hours (8760)
+	if err := b.Heartbeat(); err != nil {
+		t.Fatal(err)
+	}
+	if err := b.RestoreMemory(sam, id); err != nil {
+		t.Fatal(err)
+	}
+	if got, want := stats(t, b, id).AccessedAt, t0.Add(8759*hygH).UnixMilli(); got != want {
+		t.Fatalf("AccessedAt = %d, want %d", got, want)
+	}
+	hygieneTick(t, b, t0, 8761*hygH)
+	if _, err := b.GetMemory(sam, id); err != nil {
+		t.Fatalf("the restored memory must survive the expiry step: %v", err)
+	}
+}

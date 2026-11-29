@@ -289,7 +289,9 @@ func (b *Bus) deleteChannel(name, except string, expiryCutoff int64) (Channel, b
 		}
 	}
 	// The messages_ad trigger keeps messages_fts in sync; embeddings cascade.
-	for _, q := range []string{"DELETE FROM messages WHERE channel=?", "DELETE FROM subscriptions WHERE channel=?", "DELETE FROM channels WHERE name=?"} {
+	for _, q := range []string{
+		"DELETE FROM memory_access WHERE memory_id IN (SELECT memory_id FROM messages WHERE channel=? AND memory_id IS NOT NULL)",
+		"DELETE FROM messages WHERE channel=?", "DELETE FROM subscriptions WHERE channel=?", "DELETE FROM channels WHERE name=?"} {
 		if _, err := tx.Exec(q, name); err != nil {
 			return Channel{}, false, internal(err)
 		}

@@ -845,7 +845,12 @@ func TestIncorrectPrune(t *testing.T) {
 			clockAt(b, t0, 0)
 			id := remember(t, b, sam, "flagged fact")
 			// Keep the noise rule out of the way: it is tested on its own.
-			setAccess(t, b, id, "served_count=?, used_count=1, used_at=?, incorrect_at=?, incorrect_by='Kim', incorrect_served_base=10", c.served, c.usedAt, f)
+			b.cfg.MemoryNoiseServes = 0
+			used := 1
+			if c.usedAt == nil {
+				used = 0
+			}
+			setAccess(t, b, id, "served_count=?, used_count=?, used_at=?, incorrect_at=?, incorrect_by='Kim', incorrect_served_base=10", c.served, used, c.usedAt, f)
 			hygieneTick(t, b, t0, c.now)
 			p, r := isPruned(t, b, id)
 			if p != c.want || (p && r != "incorrect") {
@@ -891,7 +896,7 @@ func TestHygieneZeroDisables(t *testing.T) {
 			incorrect := remember(t, b, sam, "incorrect row")
 			setAccess(t, b, noise, "served_count=20, used_count=0")
 			f := t0.Add(hygH).UnixMilli()
-			setAccess(t, b, incorrect, "served_count=16, used_count=1, incorrect_at=?, incorrect_by='Kim', incorrect_served_base=10", f)
+			setAccess(t, b, incorrect, "served_count=16, used_count=1, used_at=?, incorrect_at=?, incorrect_by='Kim', incorrect_served_base=10", f-1, f)
 			tc.set(b)
 			hygieneTick(t, b, t0, 721*hygH)
 			np, _ := isPruned(t, b, noise)
@@ -1000,5 +1005,57 @@ func TestEditRestartsNoiseGrace(t *testing.T) {
 	hygieneTick(t, b, t0, e+722*hygH)
 	if p, r := isPruned(t, b, id); !p || r != "noise" {
 		t.Fatalf("20 serves since the edit must prune as noise: %v %q", p, r)
+	}
+}
+
+// TestTickBackfillsZeroGraceFrom (#58 item 1): a row an old binary wrote with
+// grace_from=0 gets its grace started by the tick instead of being pruned.
+func TestTickBackfillsZeroGraceFrom(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		set  func(*Bus)
+	}{
+		{"default rules", func(*Bus) {}},
+		{"rules disabled", func(b *Bus) {
+			b.cfg.MemoryNoiseGraceHours = 0
+			b.cfg.MemoryIncorrectPruneHours = 0
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			b, sam, _ := memBus(t)
+			t0 := time.Unix(1_800_000_000, 0)
+			clockAt(b, t0, 0)
+			tc.set(b)
+			id := remember(t, b, sam, "row an old binary wrote")
+			setAccess(t, b, id, "grace_from=0, grace_served_base=0, served_count=25")
+			hygieneTick(t, b, t0, hygH)
+			s := stats(t, b, id)
+			if s.PrunedAt != nil || s.GraceFrom != t0.Add(hygH).UnixMilli() || s.GraceServedBase != 25 {
+				t.Fatalf("after the first tick: %+v", s)
+			}
+			hygieneTick(t, b, t0, 2*hygH)
+			s2 := stats(t, b, id)
+			if s2.GraceFrom != s.GraceFrom || s2.GraceServedBase != s.GraceServedBase {
+				t.Fatalf("second tick changed the backfill: %+v -> %+v", s, s2)
+			}
+		})
+	}
+}
+
+// TestMemoryHygieneStopsOnCancelledContext: a cancelled context ends the
+// rule loops without error and without pruning (#58 item 11).
+func TestMemoryHygieneStopsOnCancelledContext(t *testing.T) {
+	b, sam, _ := memBus(t)
+	t0 := time.Unix(1_800_000_000, 0)
+	clockAt(b, t0, 0)
+	id := remember(t, b, sam, "noise row")
+	setAccess(t, b, id, "served_count=20, used_count=0")
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if err := b.memoryHygiene(ctx, t0.Add(721*hygH).UnixMilli()); err != nil {
+		t.Fatal(err)
+	}
+	if p, _ := isPruned(t, b, id); p {
+		t.Fatal("a cancelled context must not prune")
 	}
 }

@@ -206,13 +206,16 @@ func (b *Bus) ChannelMemoryStats(as, channel string) (map[int64]MemoryStats, err
 }
 
 // RestoreMemory clears pruned_at, pruned_reason and the INCORRECT flag (all
-// three columns), and restarts the grace period: grace_from=now and
-// grace_served_base=served_count. The counters stay. Human-facing only: never
-// registered as an MCP tool.
+// three columns), restarts the grace period (grace_from=now and
+// grace_served_base=served_count) and refreshes accessed_at, so the memory
+// gets a full ADR 0013 expiry period (ADR 0033 decision 1). The counters
+// stay. Human-facing only: never registered as an MCP tool.
 func (b *Bus) RestoreMemory(as string, id int64) error {
+	now := b.nowMs()
 	return b.memoryAccessWrite(as, id, `UPDATE memory_access SET pruned_at=NULL, pruned_reason=NULL,
-  incorrect_at=NULL, incorrect_by=NULL, incorrect_served_base=0, grace_from=?, grace_served_base=served_count
-  WHERE memory_id=? AND pruned_at IS NOT NULL`, []any{b.nowMs(), id},
+  incorrect_at=NULL, incorrect_by=NULL, incorrect_served_base=0, grace_from=?, grace_served_base=served_count,
+  accessed_at=?
+  WHERE memory_id=? AND pruned_at IS NOT NULL`, []any{now, now, id},
 		fmt.Sprintf("memory %d is not pruned", id))
 }
 

@@ -130,3 +130,24 @@ func TestReceiveDropsOrphanedSubscription(t *testing.T) {
 		t.Fatalf("orphaned subscription still present (%d rows)", n)
 	}
 }
+
+// TestDeleteChannelDropsMemoryAccess (#58 item 5): deleting a memory channel
+// removes its memories' memory_access rows, pruned or not, and only those.
+func TestDeleteChannelDropsMemoryAccess(t *testing.T) {
+	b, sam, _ := memBus(t)
+	if _, err := b.CreateChannel(sam, "keep", "memory"); err != nil {
+		t.Fatal(err)
+	}
+	remember(t, b, sam, "live on mem")
+	pruned := remember(t, b, sam, "pruned on mem")
+	pruneRaw(t, b, pruned, "noise")
+	if _, err := b.Send(sam, SendInput{Channel: "keep", Content: "kept memory"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := b.DeleteChannel("mem", ""); err != nil {
+		t.Fatal(err)
+	}
+	if n := countRows(t, b, "SELECT count(*) FROM memory_access"); n != 1 {
+		t.Fatalf("memory_access rows = %d, want 1 (the keep row)", n)
+	}
+}

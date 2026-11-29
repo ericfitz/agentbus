@@ -112,12 +112,18 @@ func (b *Bus) liveSessions(db dbOrTx) ([]Session, error) {
 }
 
 // listChannels is the shared query behind ListChannels and StatusReport.
+// hidePruned drops pruned memories from the message count: true for agents
+// (ListChannels), false for the human count (StatusReport), ADR 0033 item 21.
 // last_activity (ADR 0013) is computed only for a task channel, via
 // taskLastActivitySQL; NULL (so Channel.LastActivity's zero value, omitted
 // by omitempty) for every other channel.
-func (b *Bus) listChannels(db *sql.DB) ([]Channel, error) {
+func (b *Bus) listChannels(db *sql.DB, hidePruned bool) ([]Channel, error) {
+	countFilter := ""
+	if hidePruned {
+		countFilter = notPruned("m")
+	}
 	rows, err := db.Query(`SELECT c.name, c.kind,
-	  (SELECT count(*) FROM messages m WHERE m.channel=c.name AND m.tombstone=0),
+	  (SELECT count(*) FROM messages m WHERE m.channel=c.name AND m.tombstone=0` + countFilter + `),
 	  (SELECT coalesce(max(seq),0) FROM messages m WHERE m.channel=c.name),
 	  CASE WHEN c.name='tasks' OR c.name LIKE 'tasks/%' THEN ` + taskLastActivitySQL("c") + ` ELSE NULL END
 	  FROM channels c ORDER BY c.name`)
@@ -167,7 +173,7 @@ func (b *Bus) StatusReport() (Status, error) {
 	if st.Sessions, err = b.liveSessions(b.db); err != nil {
 		return st, err
 	}
-	if st.Channels, err = b.listChannels(b.db); err != nil {
+	if st.Channels, err = b.listChannels(b.db, false); err != nil {
 		return st, err
 	}
 	if err := b.db.QueryRow("SELECT message FROM notices WHERE kind='capacity'").Scan(&st.Notice); err != nil && !errors.Is(err, sql.ErrNoRows) {

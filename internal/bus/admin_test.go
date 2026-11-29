@@ -294,3 +294,35 @@ func TestStatusReportMaintenance(t *testing.T) {
 		t.Fatalf("stale holder_owner must report unknown: %+v", m)
 	}
 }
+
+// TestStatusReportCountIncludesPruned (#56, ADR 0033 item 21): the human
+// count (TUI header, agentbus status, channel-delete prompts) keeps pruned
+// memories, unlike the agent-facing list_channels count.
+func TestStatusReportCountIncludesPruned(t *testing.T) {
+	b, sam, _ := memBus(t)
+	a, c := remember(t, b, sam, "a"), remember(t, b, sam, "c")
+	remember(t, b, sam, "d")
+	count := func() int64 {
+		st, err := b.StatusReport()
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, ch := range st.Channels {
+			if ch.Name == "mem" {
+				return ch.Messages
+			}
+		}
+		t.Fatal("mem channel not listed")
+		return 0
+	}
+	pruneRaw(t, b, a, "noise")
+	if n := count(); n != 3 {
+		t.Fatalf("after prune: %d, want 3", n)
+	}
+	if err := b.DeleteMemory(sam, c, ""); err != nil {
+		t.Fatal(err)
+	}
+	if n := count(); n != 2 {
+		t.Fatalf("after delete: %d, want 2", n)
+	}
+}

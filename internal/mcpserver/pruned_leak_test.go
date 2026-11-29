@@ -2,6 +2,7 @@ package mcpserver
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
 	"log/slog"
@@ -134,10 +135,52 @@ func TestPrunedMemoryNeverLeaksThroughAnyTool(t *testing.T) {
 
 		"register":       clean("register", map[string]any{"name": "Sam"}),
 		"create_channel": clean("create_channel", as(map[string]any{"name": "chat", "kind": "ordinary"})),
-		"list_channels":  clean("list_channels", as(map[string]any{})),
 		"subscribe":      clean("subscribe", as(map[string]any{"channel": "chat"})),
 		"unsubscribe":    clean("unsubscribe", as(map[string]any{"channel": "chat"})),
-		"send":           clean("send", as(map[string]any{"channel": "chat", "content": "hello"})),
+		"send": func(t *testing.T) {
+			clean("send", as(map[string]any{"channel": "chat", "content": "hello"}))(t)
+			// reply_to a pruned memory's seq fails like a seq that never existed.
+			var pseq int64
+			if err := raw.QueryRow("SELECT seq FROM messages WHERE memory_id=? AND tombstone=0", p).Scan(&pseq); err != nil {
+				t.Fatal(err)
+			}
+			const missing = int64(987654)
+			replyTo := func(seq int64) map[string]any {
+				return as(map[string]any{"channel": "chat", "content": "re", "reply_to": seq})
+			}
+			_, rp := call(t, cs, "send", replyTo(pseq))
+			_, rm := call(t, cs, "send", replyTo(missing))
+			if !rp.IsError || !rm.IsError {
+				t.Fatalf("send reply_to: pruned error=%v, missing error=%v; both must be refused", rp.IsError, rm.IsError)
+			}
+			if a, b := norm(text(rp), pseq), norm(text(rm), missing); a != b {
+				t.Fatalf("send reply_to: pruned answers %q, missing answers %q", a, b)
+			}
+		},
+		"list_channels": func(t *testing.T) {
+			clean("list_channels", as(map[string]any{}))(t)
+			var want int64
+			if err := raw.QueryRow("SELECT count(*) FROM messages m WHERE m.channel='mem' AND m.tombstone=0 AND NOT EXISTS (SELECT 1 FROM memory_access a WHERE a.memory_id=m.memory_id AND a.pruned_at IS NOT NULL)").Scan(&want); err != nil {
+				t.Fatal(err)
+			}
+			_, res := call(t, cs, "list_channels", as(map[string]any{}))
+			var chans []struct {
+				Name     string `json:"name"`
+				Messages int64  `json:"messages"`
+			}
+			if err := json.Unmarshal([]byte(text(res)), &chans); err != nil {
+				t.Fatalf("list_channels result %q: %v", text(res), err)
+			}
+			for _, c := range chans {
+				if c.Name == "mem" {
+					if c.Messages != want || want != 1 {
+						t.Fatalf("list_channels mem count = %d, raw non-pruned count = %d, want 1", c.Messages, want)
+					}
+					return
+				}
+			}
+			t.Fatalf("mem not listed: %s", text(res))
+		},
 		"discover":       clean("discover", as(map[string]any{})),
 		"task_create":    clean("task_create", as(map[string]any{"channel": "tasks/work", "subject": "ship it"})),
 		"task_list":      clean("task_list", as(map[string]any{"channel": "tasks/work"})),

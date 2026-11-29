@@ -188,18 +188,18 @@ func (b *Bus) ListChannels(as string) ([]Channel, error) {
 	if err := b.auth(b.db, as); err != nil {
 		return nil, err
 	}
-	chans, err := b.listChannels(b.db)
+	chans, err := b.listChannels(b.db, true)
 	if err != nil {
 		return nil, err
 	}
 	// DM inboxes are not ordinary channels: they never appear here (or in
 	// discover/create_channel), only in StatusReport for the TUI. listChannels
-	// is also StatusReport's source, so the filter happens here, not inside
-	// the shared query.
+	// is also StatusReport's source (which keeps pruned memories in its
+	// counts), so the DM filter happens here, not inside the shared query.
 	chans = slices.DeleteFunc(chans, func(c Channel) bool { _, dm := dmOwner(c.Name); return dm })
 	// listChannels is also StatusReport's source (the local, human-facing
 	// status command, not an MCP tool result), so trimming happens here,
-	// not inside the shared query.
+	// not inside the shared query. hidePruned is true only on this agent path.
 	return trimToBytes(chans, channelBytes, min(b.cfg.ResultDefaultKiB*1024, trimHardCeilingBytes)), nil
 }
 

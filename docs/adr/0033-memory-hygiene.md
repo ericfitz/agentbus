@@ -122,6 +122,8 @@ Human decisions (Eric, 2026-11-29), from `docs/superpowers/specs/2026-11-29-pre-
 
 20. **Human decision (Eric, 2026-11-29): the inspection hook runs on feedback, restore and clear-flag.** `memory_feedback` (operation `memory_feedback`), TUI restore (`restore_memory`) and TUI clear-flag (`clear_memory_incorrect`) all run the configured inspection hook before writing; a denial aborts the write, like the TUI delete. Supersedes the third clause of item 17.
 
+21. **Human decisions (Eric, 2026-11-29): `reply_to` a pruned memory is rejected; pruned memories leave agent counts only.** (a) **`reply_to` a pruned memory is rejected.** `send` treats a pruned memory like a missing seq: `not_found`, same message text as a missing seq, so it reveals nothing. A restored memory is a valid target again. Supersedes the second clause of item 17. (b) Decision 7: **Pruned memories leave agent counts only.** MCP `list_channels` excludes pruned memories from message counts; the human counts (`StatusReport`: TUI header, `agentbus status`, the channel-delete prompt) keep them. Supersedes the first clause of item 17.
+
 Implementation notes (not human decisions):
 
 - The maintenance tick backfills `memory_access` rows with `grace_from=0`.

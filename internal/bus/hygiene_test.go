@@ -959,3 +959,93 @@ func TestRestoreAndClearRunInspectionHook(t *testing.T) {
 		t.Fatal("state changed despite unavailable hook")
 	}
 }
+
+// TestReplyToPrunedMemoryIsNotFound (#56): a send whose reply_to names a
+// pruned memory's seq, live or tombstoned revision, fails exactly like a
+// seq that never existed; a restore makes it a valid target again.
+func TestReplyToPrunedMemoryIsNotFound(t *testing.T) {
+	b, sam, _ := memBus(t)
+	first, err := b.Send(sam, SendInput{Channel: "mem", Content: "v1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := b.EditMemory(sam, EditInput{ID: *first.MemoryID, Content: "v2"}); err != nil {
+		t.Fatal(err)
+	}
+	var live int64
+	if err := b.db.QueryRow("SELECT seq FROM messages WHERE memory_id=? AND tombstone=0", *first.MemoryID).Scan(&live); err != nil {
+		t.Fatal(err)
+	}
+	if live == first.Seq {
+		t.Fatal("edit must produce a new live seq")
+	}
+	if _, err := b.CreateChannel(sam, "dev", "ordinary"); err != nil {
+		t.Fatal(err)
+	}
+	reply := func(seq int64, key string) (SendResult, error) {
+		return b.Send(sam, SendInput{Channel: "dev", Content: "re", ReplyTo: &seq, IdempotencyKey: key})
+	}
+	// Keyed send replying to the live seq succeeds before the prune.
+	r1, err := reply(live, "k1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	pruneRaw(t, b, *first.MemoryID, "noise")
+
+	const missing = int64(987654)
+	_, errMissing := reply(missing, "")
+	_, errLive := reply(live, "")
+	sameErr(t, "reply_to live", errLive, errMissing, live, missing)
+	_, errTomb := reply(first.Seq, "")
+	sameErr(t, "reply_to tombstoned", errTomb, errMissing, first.Seq, missing)
+	var be *Error
+	if !errors.As(errLive, &be) || be.Code != "not_found" || be.Message != fmt.Sprintf("reply_to %d does not exist", live) {
+		t.Fatalf("unexpected error: %v", errLive)
+	}
+
+	// A keyed retry replays the stored result even though the target is now pruned.
+	if r2, err := reply(live, "k1"); err != nil || r2.Seq != r1.Seq {
+		t.Fatalf("keyed replay after prune: r1=%+v r2=%+v err=%v", r1, r2, err)
+	}
+
+	if err := b.RestoreMemory(sam, *first.MemoryID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := reply(live, ""); err != nil {
+		t.Fatalf("reply_to a restored memory must succeed: %v", err)
+	}
+}
+
+// TestListChannelsCountExcludesPruned (#56, ADR 0033 item 21): the agent
+// count skips pruned memories; deleted ones were never counted.
+func TestListChannelsCountExcludesPruned(t *testing.T) {
+	b, sam, _ := memBus(t)
+	a, c := remember(t, b, sam, "a"), remember(t, b, sam, "c")
+	remember(t, b, sam, "d")
+	count := func() int64 {
+		chans, err := b.ListChannels(sam)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, ch := range chans {
+			if ch.Name == "mem" {
+				return ch.Messages
+			}
+		}
+		t.Fatal("mem channel not listed")
+		return 0
+	}
+	if n := count(); n != 3 {
+		t.Fatalf("before prune: %d, want 3", n)
+	}
+	pruneRaw(t, b, a, "noise")
+	if n := count(); n != 2 {
+		t.Fatalf("after prune: %d, want 2", n)
+	}
+	if err := b.DeleteMemory(sam, c, ""); err != nil {
+		t.Fatal(err)
+	}
+	if n := count(); n != 1 {
+		t.Fatalf("after delete: %d, want 1", n)
+	}
+}

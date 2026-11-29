@@ -351,7 +351,9 @@ report or TUI restore has touched for `memory_expiry_hours`. 0 disables the corr
 negative values are rejected.
 
 Two more rules (#53, ADR 0033) soft-prune a memory: the maintenance tick marks
-it pruned, agents then get `not_found` for it exactly as for a deleted one,
+it pruned, agents then get `not_found` for it exactly as for a deleted one (a
+`send` whose `reply_to` names it is refused like a missing seq, and
+`list_channels` does not count it),
 and the TUI still shows it, dimmed, with `R` to restore and `x` to delete. A
 pruned memory is still hard-deleted by the `memory_expiry_hours` rule.
 `memory_noise_grace_hours` (default 720, 30 days) and `memory_noise_serves`

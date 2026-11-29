@@ -2,6 +2,8 @@
 
 - A restored memory gets a full expiry period: a TUI restore now refreshes the memory's last-access time, so it is no longer deleted by the next maintenance tick when it was close to `memory_expiry_hours`.
 - `memory_feedback`, the TUI restore and the TUI clear-flag now run the inspection hook (operations `memory_feedback`, `restore_memory`, `clear_memory_incorrect`); a denial leaves the memory unchanged. A rejected feedback verdict is echoed at most 64 characters.
+- A `send` whose `reply_to` names a pruned memory is now refused with `not_found`, like a missing seq; restoring the memory makes it a valid target again.
+- MCP `list_channels` no longer counts pruned memories in a channel's message count; the TUI header, `agentbus status` and the channel-delete prompt still do.
 
 ## Upgrading
 

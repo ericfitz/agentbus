@@ -134,7 +134,8 @@ func normalizeSubject(s string) (string, error) {
 
 // validateSendRefs checks the mutable state a send depends on: the channel
 // must exist (its kind decides memory vs ordinary), and reply_to, if set,
-// must name a real message. Kept separate from validateSendShape so it runs
+// must name a real message; a pruned memory counts as missing (#56, ADR
+// 0033 item 21), so the same not_found reveals nothing. Kept separate from validateSendShape so it runs
 // only after the idempotency receipt lookup (R2).
 func (b *Bus) validateSendRefs(q queryRower, in SendInput) (kind string, err error) {
 	switch err := q.QueryRow("SELECT kind FROM channels WHERE name=?", in.Channel).Scan(&kind); {
@@ -148,7 +149,7 @@ func (b *Bus) validateSendRefs(q queryRower, in SendInput) (kind string, err err
 	}
 	if in.ReplyTo != nil {
 		var n int
-		if err := q.QueryRow("SELECT count(*) FROM messages WHERE seq=?", *in.ReplyTo).Scan(&n); err != nil {
+		if err := q.QueryRow("SELECT count(*) FROM messages WHERE seq=?"+notPruned("messages"), *in.ReplyTo).Scan(&n); err != nil {
 			return "", internal(err)
 		}
 		if n == 0 {

@@ -53,7 +53,7 @@ func assertStatusBarIsLastLine(t *testing.T, v string, height int) {
 	if len(lines) > height {
 		t.Fatalf("view is %d lines for height %d:\n%s", len(lines), height, v)
 	}
-	if last := lines[len(lines)-1]; !strings.Contains(last, "db ") {
+	if last := lines[len(lines)-1]; !strings.Contains(last, "agentbus v") {
 		t.Fatalf("status bar must be the last line, got %q:\n%s", last, v)
 	}
 }
@@ -61,7 +61,7 @@ func assertStatusBarIsLastLine(t *testing.T, v string, height int) {
 func TestStatusBarShowsVersion(t *testing.T) {
 	f := newFixture(t)
 	bar := ansi.Strip(f.m.renderStatusBar())
-	if !strings.HasPrefix(bar, "agentbus v"+mcpserver.Version+"  db ") {
+	if !strings.HasPrefix(bar, "agentbus v"+mcpserver.Version+"  as ") {
 		t.Fatalf("status bar: %q", bar)
 	}
 	for _, w := range []int{60, 40} {

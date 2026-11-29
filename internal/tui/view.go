@@ -1037,34 +1037,32 @@ func (m Model) renderCompose() string {
 
 func (m Model) renderStatusBar() string {
 	th := m.theme
-	embed := "unset"
-	if m.c.cfg.EmbeddingEndpoint != "" {
-		embed = th.Style(th.Health).Render("ok")
-		switch {
-		case m.status.EmbeddingError != "": // the embedding pass itself fails (ADR 0018)
-			embed = th.Style(th.Warn).Render("failing")
-		case m.search.semanticDown:
-			embed = th.Style(th.Warn).Render("unreachable")
-		}
+	left := th.Style(th.Dim).Render("agentbus v"+mcpserver.Version) + "  as " + th.Style(th.User).Render(m.c.as)
+	ps := m.problems(m.clock())
+	summary := summaryText(ps)
+	sumStyle := th.Style(th.Warn)
+	if len(ps) == 0 {
+		sumStyle = th.Style(th.Health)
 	}
-	left := th.Style(th.Dim).Render("agentbus v"+mcpserver.Version) + "  " + fmt.Sprintf("db %s / %s  embed %s  backlog %d  as %s", fmtBytes(m.status.UsageBytes), fmtBytes(m.status.BudgetBytes), embed, m.status.EmbeddingBacklog, th.Style(th.User).Render(m.c.as))
-	if m.statusErr != nil {
-		left += "  " + th.Style(th.Error).Render("status: "+errText(m.statusErr))
-	}
-	help := m.hints("?", "help", "/", "search", "h", "health", "q", "quit")
+	help := m.hints("h", "health", "?", "help", "/", "search", "q", "quit")
 	if m.mode == modeInsert {
 		help = m.hints("esc", "commands", "tab", "next pane", "alt+enter", "newline")
 	}
-	// The status bar must stay exactly one row: a narrow terminal or a long
-	// left side can make help too wide to fit; MaxWidth truncates it instead
-	// of letting Width's word-wrap add a row that MaxHeight would then have
-	// to clip from somewhere else on screen.
-	avail := m.width - lipgloss.Width(left) - 1
+	// The status bar must stay exactly one row. Width is spent on the hints
+	// first (they are truncated last); the health summary shrinks before the
+	// version and identity do. MaxWidth truncates instead of word-wrapping,
+	// which would add a row that MaxHeight would then clip from elsewhere.
+	helpW := lipgloss.Width(help)
+	avail := m.width - helpW - 1
 	if avail <= 0 {
-		return lipgloss.NewStyle().MaxWidth(m.width).Render(left)
+		return lipgloss.NewStyle().MaxWidth(m.width).Render(help)
 	}
-	help = lipgloss.NewStyle().MaxWidth(avail).Render(help)
-	gap := max(m.width-lipgloss.Width(left)-lipgloss.Width(help), 1)
+	if budget := avail - lipgloss.Width(left) - 2; budget > 0 {
+		left += "  " + sumStyle.MaxWidth(budget).Render(summary)
+	} else {
+		left = lipgloss.NewStyle().MaxWidth(avail).Render(left)
+	}
+	gap := max(m.width-lipgloss.Width(left)-helpW, 1)
 	return left + strings.Repeat(" ", gap) + help
 }
 

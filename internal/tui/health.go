@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
@@ -75,6 +76,14 @@ func (m Model) healthLines() []string {
 	th := m.theme
 	dim, ok, warn := th.Style(th.Dim), th.Style(th.Health), th.Style(th.Warn)
 	st := m.status
+	ps := m.problems(m.clock())
+	// mark prefixes a line with ▲ when that problem is active.
+	mark := func(name string) string {
+		if hasProblem(ps, name) {
+			return warn.Render("▲") + " "
+		}
+		return ""
+	}
 	var b strings.Builder
 	p := func(format string, a ...any) { _, _ = fmt.Fprintf(&b, format, a...) }
 	p("%s %s\n", dim.Render("version"), "agentbus v"+mcpserver.Version)
@@ -89,7 +98,11 @@ func (m Model) healthLines() []string {
 	if st.Notice != "" {
 		notice = warn.Render(st.Notice)
 	}
-	p("%s %s\n", dim.Render("notice"), notice)
+	p("%s%s %s\n", mark("notice"), dim.Render("notice"), notice)
+	if m.statusErr != nil {
+		p("%s%s %s\n", mark("status"), dim.Render("status"), th.Style(th.Error).Render("unavailable: "+errText(m.statusErr)))
+	}
+	m.maintenanceLines(p, mark, ps)
 	memCh := 0
 	for _, c := range st.Channels {
 		if c.Kind == "memory" {
@@ -120,7 +133,7 @@ func (m Model) healthLines() []string {
 		case m.search.semanticDown:
 			state = warn.Render("unreachable")
 		}
-		p("%s %s · %s · %s\n", dim.Render("embeddings"), state, cfg.EmbeddingModel, cfg.EmbeddingEndpoint)
+		p("%s%s %s · %s · %s\n", mark("embedding"), dim.Render("embeddings"), state, cfg.EmbeddingModel, cfg.EmbeddingEndpoint)
 		// The last embedding pass's error, from whichever process ran it
 		// (ADR 0018), wrapped so a long endpoint message stays readable.
 		// ansi.Wrap, not Wordwrap: an error body without spaces (JSON, a
@@ -147,7 +160,7 @@ func (m Model) healthLines() []string {
 			lastQ += warn.Render("text only")
 		}
 	}
-	p("%s %d · %s %d · %s %v s · %s %s\n", dim.Render("backlog"), st.EmbeddingBacklog, dim.Render("rejected"), st.EmbeddingRejected, dim.Render("query timeout"), cfg.EmbeddingQueryTimeoutSeconds, dim.Render("last query"), lastQ)
+	p("%s%s %d · %s %d · %s %v s · %s %s\n", mark("backlog"), dim.Render("backlog"), st.EmbeddingBacklog, dim.Render("rejected"), st.EmbeddingRejected, dim.Render("query timeout"), cfg.EmbeddingQueryTimeoutSeconds, dim.Render("last query"), lastQ)
 	p("%s %d h\n", dim.Render("task idle"), cfg.TaskIdleHours)
 	p("%s %d h\n", dim.Render("task expiry"), cfg.TaskExpiryHours)
 	p("%s %d h\n", dim.Render("memory expiry"), cfg.MemoryExpiryHours)
@@ -161,7 +174,7 @@ func (m Model) healthLines() []string {
 	if !m.lastBatchAt.IsZero() {
 		lastB = m.lastBatchAt.Format("15:04:05")
 	}
-	p("%s %s · %s %s · %d gaps\n", dim.Render("receive"), recv, dim.Render("last batch"), lastB, m.gapCount)
+	p("%s%s %s · %s %s · %d gaps\n", mark("receive"), dim.Render("receive"), recv, dim.Render("last batch"), lastB, m.gapCount)
 	p("%s %s\n\n", dim.Render("log ·"), mcpserver.LogPath(cfg))
 	p("%s %s\n", dim.Render("theme ·"), th.Name)
 	for _, kv := range config.DefaultTheme().Colors() {
@@ -176,6 +189,44 @@ func (m Model) healthLines() []string {
 		b.WriteString("  " + string(js) + "\n")
 	}
 	return strings.Split(strings.TrimSuffix(b.String(), "\n"), "\n")
+}
+
+// maintenanceLines writes the maintenance section: who holds the lease, how
+// it is doing, and whether this TUI ticks at all.
+func (m Model) maintenanceLines(p func(string, ...any), mark func(string) string, ps []problem) {
+	th := m.theme
+	dim, warn := th.Style(th.Dim), th.Style(th.Warn)
+	mt := m.status.Maintenance
+	holder := "none"
+	if mt.HolderKind != "" {
+		holder = mt.HolderKind
+		if mt.HolderKind != "unknown" {
+			v := mt.HolderVersion
+			if v == "" {
+				v = "unstamped"
+			}
+			holder += " v" + v + " pid " + strconv.FormatInt(mt.HolderPID, 10)
+		}
+		if mt.Self {
+			holder += " (this TUI)"
+		}
+	}
+	p("%s%s %s\n", mark("maintenance"), dim.Render("maintenance"), holder)
+	for _, pr := range ps {
+		if pr.name == "maintenance" {
+			p("  %s\n", warn.Render(pr.detail))
+		}
+	}
+	if mt.IntervalSeconds > 0 {
+		last := "never"
+		if mt.LastTickAt > 0 {
+			last = time.UnixMilli(mt.LastTickAt).Format("15:04:05")
+		}
+		p("  %s %d s · %s %s · %s %s\n", dim.Render("interval"), mt.IntervalSeconds, dim.Render("last tick"), last, dim.Render("lease expires"), time.UnixMilli(mt.ExpiresAt).Format("15:04:05"))
+	}
+	if !m.c.ticking {
+		p("  %s\n", warn.Render("not ticking: embedding key missing"))
+	}
 }
 
 func (m Model) viewHealth() string {

@@ -113,6 +113,14 @@ type Model struct {
 	gapCount     int
 	receiveErr   error
 
+	now           func() time.Time // the clock; nil means time.Now (tests inject one)
+	startedAt     time.Time        // when this TUI started, for the maintenance grace
+	wakeAt        time.Time        // last detected wake (a refresh gap over two intervals)
+	lastRefreshAt time.Time
+	backlogSince  time.Time // when the embedding backlog last decreased or was empty
+	backlogLast   int64
+	backlogSeen   bool
+
 	toast      string
 	toastSeq   int
 	toastHint  bool      // the toast is a hint (text color, no error prefix), not an error
@@ -168,6 +176,8 @@ func New(c *client, th Theme) Model {
 		sessionsSeen: map[string]time.Time{},
 		stream:       viewport.New(80, 20),
 		compose:      ta,
+		now:          time.Now,
+		startedAt:    time.Now(),
 	}
 }
 
@@ -1344,8 +1354,9 @@ func (m *Model) onStatus(msg statusMsg) tea.Cmd {
 	if msg.err != nil {
 		return nil
 	}
+	now := m.clock()
+	m.trackStatus(now, msg.st.EmbeddingBacklog, msg.st.Maintenance.IntervalSeconds)
 	m.status = msg.st
-	now := time.Now()
 	for _, s := range msg.st.Sessions {
 		m.sessionsSeen[s.Sender] = now
 	}

@@ -93,6 +93,8 @@ All have defaults, so the migration is a plain `ALTER TABLE`:
 - A TUI without an embedding key never holds maintenance; the health page says
   why it is not ticking.
 - Development builds (`go run`, tests) never take maintenance from installed
-  releases.
+  releases. Unstamped ranks below every stamped *holder*, not below a row an
+  old schema-15 binary rewrote: such a row has an unranked holder, so a `dev`
+  build's kind beats it and the `dev` build takes it.
 - Other processes that open the bus (CLI commands, hooks, `wait`) never tick
   and never hold the lease.

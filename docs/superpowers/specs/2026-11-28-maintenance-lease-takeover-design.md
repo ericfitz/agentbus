@@ -144,10 +144,10 @@ exit. (Builder-check finding; my call.)
 
 ### Ticking from the TUI
 
-The MCP server's tick loop (server.go: random first delay, then every
-`cleanup_interval_seconds`) moves into the `bus` package as one function both
-callers use, taking the kind. The TUI starts it when it opens the bus and
-stops it before `Close`. The TUI's bus builds the embedder from config
+Correction found while planning: the TUI already runs the MCP server's tick
+loop (`mcpserver.StartBackgroundLoops`, called from `internal/tui/client.go`),
+so it already competes for the lease today. Each process declares its kind and
+version to the bus; the loop itself does not move. The TUI's bus builds the embedder from config
 (env key or key file).
 
 A TUI that cannot embed does not tick at all and never competes for the

@@ -124,6 +124,8 @@ Human decisions (Eric, 2026-11-29), from `docs/superpowers/specs/2026-11-29-pre-
 
 21. **Human decisions (Eric, 2026-11-29): `reply_to` a pruned memory is rejected; pruned memories leave agent counts only.** (a) **`reply_to` a pruned memory is rejected.** `send` treats a pruned memory like a missing seq: `not_found`, same message text as a missing seq, so it reveals nothing. A restored memory is a valid target again. Supersedes the second clause of item 17. (b) Decision 7: **Pruned memories leave agent counts only.** MCP `list_channels` excludes pruned memories from message counts; the human counts (`StatusReport`: TUI header, `agentbus status`, the channel-delete prompt) keep them. Supersedes the first clause of item 17.
 
+22. **Human decisions (Eric, 2026-11-29; decisions 5 and 8): flagged-last is applied before the candidate ceiling in every mode.** Text, tags-only and semantic search all order flagged memories last before the `searchPageMax` (1000) cut, so flagged rows never displace unflagged ones; `both` mode inherits it. Supersedes the fourth clause of item 17.
+
 Implementation notes (not human decisions):
 
 - The maintenance tick backfills `memory_access` rows with `grace_from=0`.

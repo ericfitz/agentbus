@@ -50,6 +50,11 @@ func normalizeKinds(kinds []string) ([]string, error) {
 	return out, nil
 }
 
+// flaggedExpr is true for a memory flagged INCORRECT and not yet corrected
+// (alias m is the messages row). Every search orders it last before its
+// searchPageMax cut, so flagged rows never displace unflagged ones.
+const flaggedExpr = "EXISTS(SELECT 1 FROM memory_access fa WHERE fa.memory_id=m.memory_id AND fa.incorrect_at IS NOT NULL)"
+
 // kindsPredicate returns the AND clause narrowing m.channel to kinds, or ""
 // when kinds is empty or names all three. It must agree with IsTaskChannel.
 func kindsPredicate(kinds []string) string {
@@ -66,7 +71,7 @@ func kindsPredicate(kinds []string) string {
 		case "memories":
 			ps = append(ps, "("+memKind+" AND NOT "+tasks+")")
 		case "chat":
-			ps = append(ps, "(m.channel NOT IN (SELECT name FROM channels WHERE kind='memory'))")
+			ps = append(ps, "(m.channel NOT IN (SELECT name FROM channels WHERE kind='memory') AND NOT "+tasks+")")
 		}
 	}
 	return " AND (" + strings.Join(ps, " OR ") + ")"
@@ -204,17 +209,19 @@ func (b *Bus) searchFilters(as string, in SearchInput) (string, []any) {
 }
 
 // textSearch runs the FTS5 query joined back to messages (excluding
-// tombstones) and returns hits ranked by bm25, best match first. Every
+// tombstones) and returns hits ranked by bm25, best match first, with flagged
+// memories after every unflagged one before the limit cut. Every
 // caller reaches this through Search, which sends a query left with no terms
 // (blank, or star-only words, ADR 0019) to tagsOnlySearch or rejects it, so
 // fq (derived from in.Query) is never empty here.
 func (b *Bus) textSearch(as string, in SearchInput, limit int) ([]SearchHit, error) {
 	fq := ftsQuery(in.Query)
 	filters, fargs := b.searchFilters(as, in)
-	// ORDER BY rank is FTS5's own alias for bm25(messages_fts) with default
-	// weights; used here instead of repeating the bm25() call so the sort
-	// and the scored column read the same value by construction.
-	q := "SELECT " + messageCols("m") + ", bm25(messages_fts) FROM messages_fts JOIN messages m ON m.seq=messages_fts.rowid WHERE messages_fts MATCH ? AND m.tombstone=0" + filters + " ORDER BY rank LIMIT ?"
+	// rank is FTS5's own alias for bm25(messages_fts) with default weights;
+	// used here instead of repeating the bm25() call so the sort and the
+	// scored column read the same value by construction. Flagged rows sort
+	// after every unflagged one, so the LIMIT cut drops them first.
+	q := "SELECT " + messageCols("m") + ", bm25(messages_fts) FROM messages_fts JOIN messages m ON m.seq=messages_fts.rowid WHERE messages_fts MATCH ? AND m.tombstone=0" + filters + " ORDER BY " + flaggedExpr + ", rank LIMIT ?"
 	args := append([]any{fq}, fargs...)
 	args = append(args, limit)
 	rows, err := b.db.Query(q, args...)
@@ -248,11 +255,12 @@ func (b *Bus) textSearch(as string, in SearchInput, limit int) ([]SearchHit, err
 }
 
 // tagsOnlySearch serves a search with tags and no query terms: the live
-// messages matching the filters, newest first, each with Score 0. Search
+// messages matching the filters, newest first (flagged memories after every
+// unflagged one, before the limit cut), each with Score 0. Search
 // has validated the filters and tags; nothing is embedded.
 func (b *Bus) tagsOnlySearch(as string, in SearchInput, limit int) ([]SearchHit, error) {
 	filters, fargs := b.searchFilters(as, in)
-	q := "SELECT " + messageCols("m") + " FROM messages m WHERE m.tombstone=0" + filters + " ORDER BY m.seq DESC LIMIT ?"
+	q := "SELECT " + messageCols("m") + " FROM messages m WHERE m.tombstone=0" + filters + " ORDER BY " + flaggedExpr + ", m.seq DESC LIMIT ?"
 	rows, err := b.db.Query(q, append(fargs, limit)...)
 	if err != nil {
 		return nil, internal(err)
@@ -340,6 +348,7 @@ func (b *Bus) search(as string, in SearchInput) (SearchResult, error) {
 	case tagsOnly:
 		ranked, err = b.tagsOnlySearch(as, in, searchPageMax)
 	case in.Mode == "text":
+		// Text order puts flagged memories last before the cut (flaggedExpr).
 		// ponytail: every page re-runs and re-decodes the full top-1000-candidate
 		// query (searchPageMax), then slices to the requested page in Go; fine
 		// at this ceiling, add real cursor-based paging in SQL if 1000 rows per
@@ -463,6 +472,8 @@ func (b *Bus) rankedSearch(as string, in SearchInput) ([]SearchHit, bool, error)
 
 // semanticSearch ranks live rows of every kind by dot product against the query
 // embedding, brute-force in Go over candidates selected by the SQL filters.
+// Flagged memories sort after every unflagged one before the searchPageMax
+// cut; the flag is read in SQL and applied in the sort here.
 func (b *Bus) semanticSearch(ctx context.Context, as string, in SearchInput) ([]SearchHit, error) {
 	qv, err := b.embedder.embed(ctx, []string{semanticQuery(in.Query)})
 	if err != nil {
@@ -471,19 +482,22 @@ func (b *Bus) semanticSearch(ctx context.Context, as string, in SearchInput) ([]
 	filters, fargs := b.searchFilters(as, in)
 	candidateWhere := " FROM embeddings e JOIN messages m ON m.seq=e.seq WHERE e.model=? AND m.tombstone=0" + filters
 
-	vecRows, err := b.db.Query("SELECT e.seq, e.vector"+candidateWhere, append([]any{b.embedder.model}, fargs...)...)
+	vecRows, err := b.db.Query("SELECT e.seq, e.vector, "+flaggedExpr+candidateWhere, append([]any{b.embedder.model}, fargs...)...)
 	if err != nil {
 		return nil, internal(err)
 	}
 	vectors := map[int64][]byte{}
+	flagged := map[int64]bool{}
 	for vecRows.Next() {
 		var seq int64
 		var vec []byte
-		if err := vecRows.Scan(&seq, &vec); err != nil {
+		var fl bool
+		if err := vecRows.Scan(&seq, &vec, &fl); err != nil {
 			_ = vecRows.Close()
 			return nil, internal(err)
 		}
 		vectors[seq] = vec
+		flagged[seq] = fl
 	}
 	if err := vecRows.Err(); err != nil {
 		_ = vecRows.Close()
@@ -506,9 +520,12 @@ func (b *Bus) semanticSearch(ctx context.Context, as string, in SearchInput) ([]
 		if !ok {
 			continue
 		}
-		hits = append(hits, SearchHit{Message: m, Score: dot(qv[0], decodeVec(vec))})
+		hits = append(hits, SearchHit{Message: m, Score: dot(qv[0], decodeVec(vec)), Incorrect: flagged[m.Seq]})
 	}
 	sort.Slice(hits, func(i, j int) bool {
+		if hits[i].Incorrect != hits[j].Incorrect {
+			return !hits[i].Incorrect
+		}
 		if hits[i].Score == hits[j].Score {
 			return hits[i].Seq < hits[j].Seq
 		}

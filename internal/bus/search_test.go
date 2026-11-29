@@ -2,6 +2,7 @@ package bus
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -779,5 +780,140 @@ func TestEditedMemoryLosesFlagInSearch(t *testing.T) {
 	r, err := b.Search(sam, SearchInput{Query: "corrected", Mode: "text"})
 	if err != nil || len(r.Hits) != 1 || *r.Hits[0].MemoryID != a || r.Hits[0].Incorrect {
 		t.Fatalf("%+v %v", r, err)
+	}
+}
+
+// seedMemoryRaw inserts one live memory row on "mem" with an explicit seq and
+// memory id (revision 1) and its memory_access row, flagged INCORRECT when
+// flagged. Raw rows keep the send rate limit out of it; the messages_ai
+// trigger indexes them. The caller owns the transaction.
+func seedMemoryRaw(t *testing.T, tx *sql.Tx, seq, id int64, content string, flagged bool) {
+	t.Helper()
+	if _, err := tx.Exec("INSERT INTO messages(seq,channel,sender,context,created_at,type,content,memory_id,revision) VALUES(?,?,?,?,?,?,?,?,1)",
+		seq, "mem", "Sam", "r", 1, "", content, id); err != nil {
+		t.Fatal(err)
+	}
+	var err error
+	if flagged {
+		_, err = tx.Exec("INSERT INTO memory_access(memory_id,accessed_at,incorrect_at,incorrect_by) VALUES(?,?,?,?)", id, 1, 2, "Kim")
+	} else {
+		_, err = tx.Exec("INSERT INTO memory_access(memory_id,accessed_at) VALUES(?,?)", id, 1)
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+// seedFlaggedFlood seeds, in one transaction, the unflagged row at seq 1 and
+// searchPageMax flagged rows after it; mk runs per row for extra inserts.
+func seedFlaggedFlood(t *testing.T, b *Bus, unflaggedContent, flaggedContent string, extra func(tx *sql.Tx, seq int64, flagged bool)) {
+	t.Helper()
+	tx, err := b.db.Begin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	seedMemoryRaw(t, tx, 1, 1001, unflaggedContent, false)
+	if extra != nil {
+		extra(tx, 1, false)
+	}
+	for i := int64(1); i <= searchPageMax; i++ {
+		seedMemoryRaw(t, tx, 1+i, 2000+i, flaggedContent, true)
+		if extra != nil {
+			extra(tx, 1+i, true)
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func wantUnflaggedFirst(t *testing.T, r SearchResult) {
+	t.Helper()
+	if len(r.Hits) != 1 || *r.Hits[0].MemoryID != 1001 || r.Hits[0].Incorrect {
+		t.Fatalf("hits = %+v, want the unflagged memory 1001 first", r.Hits)
+	}
+}
+
+func TestSearchFlaggedDoNotDisplaceUnflaggedText(t *testing.T) {
+	b, sam, _ := memBus(t)
+	seedFlaggedFlood(t, b, "widget plus several filler words so it ranks last", "widget", nil)
+	r, err := b.Search(sam, SearchInput{Query: "widget", Mode: "text", Count: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantUnflaggedFirst(t, r)
+}
+
+func TestSearchFlaggedDoNotDisplaceUnflaggedTagsOnly(t *testing.T) {
+	b, sam, _ := memBus(t)
+	seedFlaggedFlood(t, b, "one", "two", func(tx *sql.Tx, seq int64, _ bool) {
+		if _, err := tx.Exec("INSERT INTO message_tags(seq,tag) VALUES(?,?)", seq, "kind:gotcha"); err != nil {
+			t.Fatal(err)
+		}
+	})
+	r, err := b.Search(sam, SearchInput{Tags: []string{"kind:gotcha"}, Count: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantUnflaggedFirst(t, r)
+}
+
+func TestSearchFlaggedDoNotDisplaceUnflaggedSemantic(t *testing.T) {
+	srv := fakeEmbeddings(t)
+	defer srv.Close()
+	b := newEmbedBus(t, srv.URL)
+	sam := reg(t, b, "Sam")
+	if _, err := b.CreateChannel(sam, "mem", "memory"); err != nil {
+		t.Fatal(err)
+	}
+	seedFlaggedFlood(t, b, "unflagged", "flagged", func(tx *sql.Tx, seq int64, flagged bool) {
+		v := []float32{0.6, 0.8, 0}
+		if flagged {
+			v = []float32{1, 0, 0}
+		}
+		if _, err := tx.Exec("INSERT INTO embeddings(seq,model,vector) VALUES(?,?,?)", seq, "fake-1", encodeVec(v)); err != nil {
+			t.Fatal(err)
+		}
+	})
+	r, err := b.Search(sam, SearchInput{Query: "roses are red", Mode: "semantic", Count: 1})
+	if err != nil || r.SemanticUnavailable {
+		t.Fatalf("%+v %v", r, err)
+	}
+	wantUnflaggedFirst(t, r)
+}
+
+func TestSearchKindsChatExcludesTaskRowsExplicitly(t *testing.T) {
+	b, _, sam, _ := searchKindsFixture(t)
+	if _, err := b.TaskCreate(sam, TaskCreateInput{Channel: "tasks/w", Subject: "zorblax job"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := b.db.Exec("UPDATE channels SET kind='ordinary' WHERE name='tasks/w'"); err != nil {
+		t.Fatal(err)
+	}
+	r, err := b.Search(sam, SearchInput{Query: "zorblax", Kinds: []string{"chat"}})
+	if err != nil || len(r.Hits) != 0 {
+		t.Fatalf("chat kind returned task rows: %+v %v", r.Hits, err)
+	}
+}
+
+func TestSearchFlaggedLastSemanticOnly(t *testing.T) {
+	srv := fakeEmbeddings(t)
+	defer srv.Close()
+	b := newEmbedBus(t, srv.URL)
+	sam := reg(t, b, "Sam")
+	kim := reg(t, b, "Kim")
+	if _, err := b.CreateChannel(sam, "mem", "memory"); err != nil {
+		t.Fatal(err)
+	}
+	red := remember(t, b, sam, "roses are red")
+	blue := remember(t, b, sam, "violets are blue")
+	drainEmbed(t, b)
+	flag(t, b, kim, red)
+	r, err := b.Search(sam, SearchInput{Query: "roses are red", Mode: "semantic"})
+	if err != nil || r.SemanticUnavailable || len(r.Hits) != 2 {
+		t.Fatalf("%+v %v", r, err)
+	}
+	if got := hitIDs(r.Hits); !slices.Equal(got, []int64{blue, red}) || !r.Hits[1].Incorrect {
+		t.Fatalf("order = %v, want flagged %d last", got, red)
 	}
 }

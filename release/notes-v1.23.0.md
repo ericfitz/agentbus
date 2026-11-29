@@ -5,6 +5,10 @@
 - A `send` whose `reply_to` names a pruned memory is now refused with `not_found`, like a missing seq; restoring the memory makes it a valid target again.
 - MCP `list_channels` no longer counts pruned memories in a channel's message count; the TUI header, `agentbus status` and the channel-delete prompt still do.
 
+## Search
+
+- Search orders memories flagged INCORRECT last before its 1000-row cut in every mode (text, tags-only and semantic), so flagged memories no longer push unflagged ones out of the results. The `chat` kind now also excludes task channels explicitly.
+
 ## Upgrading
 
 - Restart every harness session and the TUI after upgrading. A pre-1.22.0 binary that is still running writes memory rows without a grace period, which the maintenance tick now repairs, and it still serves pruned memories until it is restarted.

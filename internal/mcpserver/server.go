@@ -624,6 +624,7 @@ func Run(ctx context.Context, cfg config.Config) error {
 		log.Error("bus open failed", "err", err)
 		return err
 	}
+	b.SetLeaseIdentity(bus.LeaseKindMCP, Version)
 	defer func() {
 		if cerr := b.Close(); cerr != nil {
 			log.Warn("bus close failed", "err", cerr)
@@ -647,7 +648,7 @@ func Run(ctx context.Context, cfg config.Config) error {
 	// against a closed bus. Defers run LIFO, so registering wg.Wait before
 	// cancel's defer makes cancel fire first, then wg.Wait, then the
 	// b.Close deferred above.
-	wg := StartBackgroundLoops(ctx, b, cfg, log, 10*time.Second)
+	wg := StartBackgroundLoops(ctx, b, cfg, log, 10*time.Second, true)
 	defer wg.Wait()
 	defer cancel()
 	log.Info("agentbus mcp started", "version", Version, "config", cfg.Path, "data", cfg.DataDirectory)
@@ -662,13 +663,15 @@ func Run(ctx context.Context, cfg config.Config) error {
 }
 
 // StartBackgroundLoops starts the heartbeat and maintenance-tick goroutines
-// and returns a WaitGroup that completes once both have exited. Both loops
+// and returns a WaitGroup that completes once both have exited. With tick
+// false the maintenance-tick goroutine is not started (the process never
+// competes for the maintenance lease) and only the heartbeat runs. Both loops
 // exit promptly when ctx is canceled; the caller must wg.Wait() after
 // canceling ctx and before closing b, or an in-flight Heartbeat/Tick call
 // can run against a closed bus.
-func StartBackgroundLoops(ctx context.Context, b *bus.Bus, cfg config.Config, log *slog.Logger, heartbeatEvery time.Duration) *sync.WaitGroup {
+func StartBackgroundLoops(ctx context.Context, b *bus.Bus, cfg config.Config, log *slog.Logger, heartbeatEvery time.Duration, tick bool) *sync.WaitGroup {
 	var wg sync.WaitGroup
-	wg.Add(2)
+	wg.Add(1)
 	go func() {
 		defer wg.Done()
 		t := time.NewTicker(heartbeatEvery)
@@ -684,6 +687,10 @@ func StartBackgroundLoops(ctx context.Context, b *bus.Bus, cfg config.Config, lo
 			}
 		}
 	}()
+	if !tick {
+		return &wg
+	}
+	wg.Add(1)
 	go func() {
 		defer wg.Done()
 		interval := time.Duration(cfg.CleanupIntervalSeconds) * time.Second

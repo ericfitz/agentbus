@@ -27,7 +27,9 @@ func Run(cfg config.Config, as string, stderr io.Writer) error {
 	}
 	p := tea.NewProgram(New(c, theme), tea.WithAltScreen())
 	go c.receiveLoop(p.Send)
+	stopHangup := watchHangup(p.Quit)
 	_, runErr := p.Run()
+	stopHangup()
 	closeErr := c.close()
 	if runErr != nil {
 		return runErr

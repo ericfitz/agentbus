@@ -101,3 +101,31 @@ func TestReceiveLoopDeliversBatchesAndStopsOnClose(t *testing.T) {
 		t.Fatal("receive loop did not stop after close")
 	}
 }
+
+func TestTUIClientWithoutKeyDoesNotTick(t *testing.T) {
+	cfg := testConfig(t)
+	cfg.EmbeddingEndpoint = "http://127.0.0.1:1/v1/embeddings"
+	cfg.EmbeddingModel = "m"
+	cfg.EmbeddingAPIKeyEnv = "AGENTBUS_TEST_NO_SUCH_KEY"
+	cfg.EmbeddingAPIKeyFile = ""
+	c, err := newClient(cfg, "eric", discardLog())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = c.close() }()
+	if c.ticking {
+		t.Fatal("a TUI with an endpoint and no key must not tick")
+	}
+}
+
+func TestTUIClientWithoutEndpointTicks(t *testing.T) {
+	cfg := testConfig(t)
+	c, err := newClient(cfg, "eric", discardLog())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = c.close() }()
+	if !c.ticking {
+		t.Fatal("a TUI with no embedding endpoint must tick")
+	}
+}

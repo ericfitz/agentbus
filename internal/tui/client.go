@@ -24,6 +24,9 @@ type client struct {
 	wg         *sync.WaitGroup
 	mu         sync.Mutex
 	subscribed map[string]bool
+	// ticking is false when this TUI cannot embed (endpoint set, no key), so
+	// it does not compete for the maintenance lease; the health page says so.
+	ticking bool
 }
 
 // newClient opens the bus, registers name (resuming an earlier session of
@@ -43,9 +46,11 @@ func newClient(cfg config.Config, name string, log *slog.Logger) (*client, error
 	// inbox to show the direct-message rail. No MCP tool grants this, so no
 	// agent can obtain it.
 	b.SetObserver(reg.Sender)
+	b.SetLeaseIdentity(bus.LeaseKindTUI, mcpserver.Version)
+	tick := !b.EmbeddingKeyMissing()
 	ctx, cancel := context.WithCancel(context.Background())
-	c := &client{b: b, cfg: cfg, as: reg.Sender, ctx: ctx, cancel: cancel, subscribed: map[string]bool{}}
-	c.wg = mcpserver.StartBackgroundLoops(ctx, b, cfg, log, 10*time.Second)
+	c := &client{b: b, cfg: cfg, as: reg.Sender, ctx: ctx, cancel: cancel, subscribed: map[string]bool{}, ticking: tick}
+	c.wg = mcpserver.StartBackgroundLoops(ctx, b, cfg, log, 10*time.Second, tick)
 	chans, err := b.ListChannels(c.as)
 	if err != nil {
 		_ = c.close()

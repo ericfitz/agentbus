@@ -1037,7 +1037,8 @@ func (m Model) renderCompose() string {
 
 func (m Model) renderStatusBar() string {
 	th := m.theme
-	left := th.Style(th.Dim).Render("agentbus v"+mcpserver.Version) + "  as " + th.Style(th.User).Render(m.c.as)
+	ver := th.Style(th.Dim).Render("agentbus v" + mcpserver.Version)
+	who := "as " + th.Style(th.User).Render(m.c.as)
 	ps := m.problems(m.clock())
 	summary := summaryText(ps)
 	sumStyle := th.Style(th.Warn)
@@ -1057,10 +1058,20 @@ func (m Model) renderStatusBar() string {
 	if avail <= 0 {
 		return lipgloss.NewStyle().MaxWidth(m.width).Render(help)
 	}
-	if budget := avail - lipgloss.Width(left) - 2; budget > 0 {
-		left += "  " + sumStyle.MaxWidth(budget).Render(summary)
+	// Identity yields to the summary: drop the version, then the name, before
+	// the summary is truncated.
+	sumW := lipgloss.Width(summary)
+	left := ""
+	for _, c := range []string{ver + "  " + who, who, ""} {
+		if c == "" || lipgloss.Width(c)+2+sumW <= avail {
+			left = c
+			break
+		}
+	}
+	if left == "" {
+		left = sumStyle.MaxWidth(avail).Render(summary)
 	} else {
-		left = lipgloss.NewStyle().MaxWidth(avail).Render(left)
+		left += "  " + sumStyle.Render(summary)
 	}
 	gap := max(m.width-lipgloss.Width(left)-helpW, 1)
 	return left + strings.Repeat(" ", gap) + help

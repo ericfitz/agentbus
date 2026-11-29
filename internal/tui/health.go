@@ -222,7 +222,11 @@ func (m Model) maintenanceLines(p func(string, ...any), mark func(string) string
 		if mt.LastTickAt > 0 {
 			last = time.UnixMilli(mt.LastTickAt).Format("15:04:05")
 		}
-		p("  %s %d s · %s %s · %s %s\n", dim.Render("interval"), mt.IntervalSeconds, dim.Render("last tick"), last, dim.Render("lease expires"), time.UnixMilli(mt.ExpiresAt).Format("15:04:05"))
+		expires := "none"
+		if mt.ExpiresAt > 0 {
+			expires = time.UnixMilli(mt.ExpiresAt).Format("15:04:05")
+		}
+		p("  %s %d s · %s %s · %s %s\n", dim.Render("interval"), mt.IntervalSeconds, dim.Render("last tick"), last, dim.Render("lease expires"), expires)
 	}
 	if !m.c.ticking {
 		p("  %s\n", warn.Render("not ticking: embedding key missing"))

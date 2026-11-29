@@ -43,6 +43,7 @@ func (m *Model) trackStatus(now time.Time, backlog int64, intervalSeconds int) {
 	}
 	if !m.lastRefreshAt.IsZero() && interval > 0 && now.Sub(m.lastRefreshAt) > 2*interval {
 		m.wakeAt = now
+		m.backlogSince = now // the time asleep is not time stuck
 	}
 	m.lastRefreshAt = now
 	if backlog == 0 || !m.backlogSeen || backlog < m.backlogLast {

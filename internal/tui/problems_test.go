@@ -89,8 +89,8 @@ func TestProblemsBacklogStuck(t *testing.T) {
 	f, clk := healthyFixture(t)
 	mt := f.m.status.Maintenance
 	f.m.onStatus(statusWith(mt, 10))
-	for range 6 { // one-minute refreshes keep the lease fresh and are no wake
-		*clk = clk.Add(time.Minute)
+	for range 11 { // 30 s refreshes (under 2 intervals) keep the lease fresh and are no wake
+		*clk = clk.Add(30 * time.Second)
 		mt.ExpiresAt, mt.LastTickAt = clk.Add(time.Minute).UnixMilli(), clk.UnixMilli()
 		f.m.onStatus(statusWith(mt, 10))
 	}
@@ -223,5 +223,82 @@ func TestHealthShowsMaintenance(t *testing.T) {
 	f.m.c.ticking = true
 	if strings.Contains(ansi.Strip(strings.Join(f.m.healthLines(), "\n")), "not ticking") {
 		t.Error("ticking TUI reported as not ticking")
+	}
+}
+
+func TestProblemsBacklogWakeResetsClock(t *testing.T) {
+	f, clk := healthyFixture(t)
+	mt := f.m.status.Maintenance
+	refresh := func(d time.Duration, backlog int64) {
+		*clk = clk.Add(d)
+		mt.ExpiresAt, mt.LastTickAt = clk.Add(time.Minute).UnixMilli(), clk.UnixMilli()
+		f.m.onStatus(statusWith(mt, backlog))
+	}
+	f.m.onStatus(statusWith(mt, 10))
+	refresh(30*time.Second, 10)
+	refresh(10*time.Minute, 10) // asleep
+	if hasProblem(f.m.problems(f.m.clock()), "backlog") {
+		t.Fatal("backlog fired right after wake")
+	}
+	for range 10 {
+		refresh(30*time.Second, 10)
+	}
+	if !hasProblem(f.m.problems(f.m.clock()), "backlog") {
+		t.Fatal("backlog should fire after 5 minutes of refreshes post-wake")
+	}
+}
+
+func TestStatusBarDropsIdentityBeforeTruncatingSummary(t *testing.T) {
+	f, _ := healthyFixture(t)
+	f.m.width = 80
+	f.m.c.cfg.EmbeddingEndpoint = "http://embeddings.invalid"
+	f.m.status.EmbeddingError = "boom"
+	b := bar(f)
+	if !strings.Contains(b, "▲ embedding failing · h for health") {
+		t.Fatalf("summary truncated: %q", b)
+	}
+	last := -1
+	for _, w := range []string{"h health", "? help", "/ search", "q quit"} {
+		i := strings.LastIndex(b, w)
+		if i <= last {
+			t.Fatalf("hint %q out of order or missing in %q", w, b)
+		}
+		last = i
+	}
+	if lipgloss.Width(b) > 80 || strings.Contains(b, "agentbus v") {
+		t.Fatalf("bar: %q", b)
+	}
+	f.m.status.EmbeddingError = ""
+	f.m.c.cfg.EmbeddingEndpoint = ""
+	if b := bar(f); !strings.Contains(b, "agentbus v") || !strings.Contains(b, "as eric") || !strings.Contains(b, "● ok") {
+		t.Fatalf("no-problem bar: %q", b)
+	}
+}
+
+func TestHealthLeaseExpiresNoneWhenNeverHeld(t *testing.T) {
+	f, _ := healthyFixture(t)
+	f.m.status.Maintenance = bus.Maintenance{IntervalSeconds: 20}
+	h := ansi.Strip(strings.Join(f.m.healthLines(), "\n"))
+	if !strings.Contains(h, "lease expires none") || strings.Contains(h, "1970") {
+		t.Fatalf("health:\n%s", h)
+	}
+}
+
+func TestHealthMarksMaintenanceAndEmbedding(t *testing.T) {
+	f, clk := healthyFixture(t)
+	f.m.c.cfg.EmbeddingEndpoint = "http://embeddings.invalid"
+	f.m.status.EmbeddingError = "boom"
+	*clk = clk.Add(5 * time.Minute) // lease expired
+	lines := ansi.Strip(strings.Join(f.m.healthLines(), "\n"))
+	for _, key := range []string{"maintenance ", "embeddings "} {
+		found := false
+		for _, l := range strings.Split(lines, "\n") {
+			if strings.Contains(l, key) && strings.HasPrefix(strings.TrimSpace(l), "▲") {
+				found = true
+			}
+		}
+		if !found {
+			t.Errorf("no ▲ line for %q:\n%s", key, lines)
+		}
 	}
 }

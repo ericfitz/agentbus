@@ -364,7 +364,7 @@ days) and `memory_incorrect_prune_serves` (default 5) are the incorrect rule:
 a memory flagged `INCORRECT` for more than that many hours, served more than
 that many times since the flag, with no `USED` since, is pruned with reason
 `incorrect`; an `edit_memory` clears the flag. Hours range 0-87600 and serves
-0-1000000. Either key of a rule at 0 disables that rule.
+0-1000000. Either key of a rule at 0 disables that rule. `memory_feedback`, the TUI restore and the TUI clear-flag run the inspection hook (operations `memory_feedback`, `restore_memory` and `clear_memory_incorrect`) before writing; a denial leaves the memory unchanged.
 
 `status_history_count` (default 20, range 1-200) is how many statuses
 `set_status` keeps per identity; older ones are dropped, and the TUI's status

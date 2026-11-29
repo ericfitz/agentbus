@@ -5,10 +5,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 )
 
 // memBus is a test bus with Sam and Kim registered and a memory channel
@@ -850,5 +853,109 @@ func TestRestoreRefreshesAccessedAt(t *testing.T) {
 	hygieneTick(t, b, t0, 8761*hygH)
 	if _, err := b.GetMemory(sam, id); err != nil {
 		t.Fatalf("the restored memory must survive the expiry step: %v", err)
+	}
+}
+
+// denyHook configures a hook that records its stdin to the returned file and
+// denies every operation.
+func denyHook(t *testing.T, b *Bus) string {
+	t.Helper()
+	capture := filepath.Join(t.TempDir(), "stdin.json")
+	b.cfg.InspectionCommand = []string{hookScript(t, fmt.Sprintf(`cat >%q; echo '{"allow":false,"reason":"no"}'`, capture))}
+	return capture
+}
+
+func readCapture(t *testing.T, path string) string {
+	t.Helper()
+	got, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(got)
+}
+
+// TestFeedbackEchoCapsVerdict (#58 item 6): a rejected verdict is echoed at
+// most 64 runes, quoted, so the error stays small and valid UTF-8.
+func TestFeedbackEchoCapsVerdict(t *testing.T) {
+	b, sam, _ := memBus(t)
+	id := remember(t, b, sam, "fact")
+	_, err := b.MemoryFeedback(sam, []FeedbackItem{{MemoryID: id, Verdict: strings.Repeat("é\n", 5000)}})
+	wantCode(t, err, "validation")
+	var be *Error
+	if !errors.As(err, &be) {
+		t.Fatal(err)
+	}
+	if len(be.Message) >= 1024 || !utf8.ValidString(be.Message) ||
+		!strings.Contains(be.Message, "…") || !strings.Contains(be.Message, "(use USED or INCORRECT)") {
+		t.Fatalf("message (%d bytes) = %q", len(be.Message), be.Message)
+	}
+	_, err = b.MemoryFeedback(sam, []FeedbackItem{{MemoryID: id, Verdict: "used"}})
+	if !errors.As(err, &be) || !strings.Contains(be.Message, `unknown verdict "used" (use USED or INCORRECT)`) {
+		t.Fatalf("short verdict: %v", err)
+	}
+}
+
+// TestFeedbackRunsInspectionHook (decision 4): memory_feedback reaches the
+// hook after validation and before any write or rate-limit charge.
+func TestFeedbackRunsInspectionHook(t *testing.T) {
+	b, sam, _ := memBus(t)
+	id := remember(t, b, sam, "fact")
+	calls := b.inspectCalls.Load()
+	if _, err := b.MemoryFeedback(sam, []FeedbackItem{{MemoryID: id, Verdict: "USED"}}); err != nil {
+		t.Fatal(err)
+	}
+	if got := b.inspectCalls.Load(); got != calls+1 {
+		t.Fatalf("valid call: inspectCalls = %d, want %d", got, calls+1)
+	}
+	calls = b.inspectCalls.Load()
+	_, err := b.MemoryFeedback(sam, []FeedbackItem{{MemoryID: id, Verdict: "USED"}, {MemoryID: id, Verdict: "bogus"}})
+	wantCode(t, err, "validation")
+	if got := b.inspectCalls.Load(); got != calls {
+		t.Fatalf("bad item: inspectCalls = %d, want %d (validation precedes the hook)", got, calls)
+	}
+
+	capture := denyHook(t, b)
+	before := stats(t, b, id).UsedCount
+	_, err = b.MemoryFeedback(sam, []FeedbackItem{{MemoryID: id, Verdict: "USED"}})
+	wantCode(t, err, "inspection_rejected")
+	if got := stats(t, b, id).UsedCount; got != before {
+		t.Fatalf("used_count = %d, want %d", got, before)
+	}
+	in := readCapture(t, capture)
+	if !strings.Contains(in, `"operation":"memory_feedback"`) || !strings.Contains(in, `"items"`) {
+		t.Fatalf("hook stdin = %s", in)
+	}
+}
+
+// TestRestoreAndClearRunInspectionHook (decision 4): the TUI restore and
+// clear-flag run the hook before writing.
+func TestRestoreAndClearRunInspectionHook(t *testing.T) {
+	b, sam, _ := memBus(t)
+	pruned := remember(t, b, sam, "pruned")
+	pruneRaw(t, b, pruned, "noise")
+	flagged := remember(t, b, sam, "flagged")
+	setAccess(t, b, flagged, "incorrect_at=?, incorrect_by=?", b.nowMs(), sam)
+
+	capture := denyHook(t, b)
+	wantCode(t, b.RestoreMemory(sam, pruned), "inspection_rejected")
+	if stats(t, b, pruned).PrunedAt == nil {
+		t.Fatal("pruned_at cleared despite denial")
+	}
+	if in := readCapture(t, capture); !strings.Contains(in, `"operation":"restore_memory"`) {
+		t.Fatalf("restore stdin = %s", in)
+	}
+	wantCode(t, b.ClearMemoryIncorrect(sam, flagged), "inspection_rejected")
+	if stats(t, b, flagged).IncorrectAt == nil {
+		t.Fatal("incorrect_at cleared despite denial")
+	}
+	if in := readCapture(t, capture); !strings.Contains(in, `"operation":"clear_memory_incorrect"`) {
+		t.Fatalf("clear stdin = %s", in)
+	}
+
+	b.cfg.InspectionCommand = []string{hookScript(t, `cat >/dev/null`)}
+	wantCode(t, b.RestoreMemory(sam, pruned), "inspection_unavailable")
+	wantCode(t, b.ClearMemoryIncorrect(sam, flagged), "inspection_unavailable")
+	if stats(t, b, pruned).PrunedAt == nil || stats(t, b, flagged).IncorrectAt == nil {
+		t.Fatal("state changed despite unavailable hook")
 	}
 }

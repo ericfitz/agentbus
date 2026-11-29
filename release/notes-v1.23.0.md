@@ -1,6 +1,7 @@
 ## Memory hygiene
 
 - A restored memory gets a full expiry period: a TUI restore now refreshes the memory's last-access time, so it is no longer deleted by the next maintenance tick when it was close to `memory_expiry_hours`.
+- `memory_feedback`, the TUI restore and the TUI clear-flag now run the inspection hook (operations `memory_feedback`, `restore_memory`, `clear_memory_incorrect`); a denial leaves the memory unchanged. A rejected feedback verdict is echoed at most 64 characters.
 
 ## Upgrading
 

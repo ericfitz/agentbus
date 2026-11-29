@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"strconv"
 	"strings"
 )
 
@@ -72,13 +73,27 @@ type FeedbackResult struct {
 // FeedbackMaxItems caps one memory_feedback call.
 const FeedbackMaxItems = 50
 
+// feedbackVerdictEchoRunes caps how much of a rejected verdict an error
+// repeats, so a hostile verdict cannot bloat the message (#58 item 6).
+const feedbackVerdictEchoRunes = 64
+
+// verdictEcho quotes at most feedbackVerdictEchoRunes runes of v, with "…"
+// inside the quotes when it cut.
+func verdictEcho(v string) string {
+	r := []rune(v)
+	if len(r) > feedbackVerdictEchoRunes {
+		v = string(r[:feedbackVerdictEchoRunes]) + "…"
+	}
+	return strconv.Quote(v)
+}
+
 // feedbackReason returns why item cannot take feedback, or "" when it can.
 // An unknown id, a deleted or pruned memory, a chat or DM seq and a memory
 // without a live memory_access row all read "not found", so a pruned memory
 // answers like a deleted one.
 func feedbackReason(q queryRower, item FeedbackItem) (string, error) {
 	if item.Verdict != "USED" && item.Verdict != "INCORRECT" {
-		return fmt.Sprintf("unknown verdict %q (use USED or INCORRECT)", item.Verdict), nil
+		return fmt.Sprintf("unknown verdict %s (use USED or INCORRECT)", verdictEcho(item.Verdict)), nil
 	}
 	_, _, channel, err := liveRevisionAny(q, item.MemoryID)
 	if err != nil {
@@ -102,10 +117,30 @@ func feedbackReason(q queryRower, item FeedbackItem) (string, error) {
 	return "", nil
 }
 
+// feedbackValidate checks every item and returns one validation error naming
+// all the bad ones, or nil.
+func feedbackValidate(q queryRower, items []FeedbackItem) error {
+	var bad []string
+	for i, item := range items {
+		reason, err := feedbackReason(q, item)
+		if err != nil {
+			return err
+		}
+		if reason != "" {
+			bad = append(bad, fmt.Sprintf("item %d (memory %d): %s", i, item.MemoryID, reason))
+		}
+	}
+	if len(bad) > 0 {
+		return errf("validation", false, "no feedback applied: %s", strings.Join(bad, "; "))
+	}
+	return nil
+}
+
 // MemoryFeedback records USED and INCORRECT verdicts on memories the caller
 // was served (#53). Nothing is applied unless every item is valid; items
 // apply in list order under one timestamp, so a duplicated id counts each
-// time. USED counts a use; INCORRECT flags the memory with who, when and the
+// time. The inspection hook runs after validation and before the rate limit
+// is charged. USED counts a use; INCORRECT flags the memory with who, when and the
 // serve count at that moment, replacing an earlier flag. One call costs one
 // rate-limit operation.
 func (b *Bus) MemoryFeedback(as string, items []FeedbackItem) (FeedbackResult, error) {
@@ -118,6 +153,12 @@ func (b *Bus) MemoryFeedback(as string, items []FeedbackItem) (FeedbackResult, e
 	if len(items) > FeedbackMaxItems {
 		return FeedbackResult{}, errf("validation", false, "at most %d items per call, got %d", FeedbackMaxItems, len(items))
 	}
+	if err := feedbackValidate(b.db, items); err != nil {
+		return FeedbackResult{}, err
+	}
+	if err := b.inspect("memory_feedback", as, map[string]any{"items": items}); err != nil {
+		return FeedbackResult{}, err
+	}
 	tx, err := b.db.Begin()
 	if err != nil {
 		return FeedbackResult{}, internal(err)
@@ -126,18 +167,8 @@ func (b *Bus) MemoryFeedback(as string, items []FeedbackItem) (FeedbackResult, e
 	if err := b.auth(tx, as); err != nil {
 		return FeedbackResult{}, err
 	}
-	var bad []string
-	for i, item := range items {
-		reason, err := feedbackReason(tx, item)
-		if err != nil {
-			return FeedbackResult{}, err
-		}
-		if reason != "" {
-			bad = append(bad, fmt.Sprintf("item %d (memory %d): %s", i, item.MemoryID, reason))
-		}
-	}
-	if len(bad) > 0 {
-		return FeedbackResult{}, errf("validation", false, "no feedback applied: %s", strings.Join(bad, "; "))
+	if err := feedbackValidate(tx, items); err != nil {
+		return FeedbackResult{}, err
 	}
 	if !b.limits.allow(as, 0, b.Now()) {
 		return FeedbackResult{}, errf("rate_limited", true, "send_messages_per_second rate limit exceeded for %s", as)
@@ -166,17 +197,32 @@ type FlaggedMemory struct {
 	Incorrect bool `json:"incorrect,omitempty"`
 }
 
-// GetMemoryFlagged is GetMemory plus one memory_access lookup; a row with
-// no memory_access entry (a task) is never flagged.
+// GetMemoryFlagged is GetMemory plus the incorrect flag, read in the same
+// statement so the flag matches the revision returned; a row with no
+// memory_access entry (a task) is never flagged.
 func (b *Bus) GetMemoryFlagged(as string, id int64) (FlaggedMemory, error) {
-	m, err := b.GetMemory(as, id)
-	if err != nil {
+	if err := b.auth(b.db, as); err != nil {
 		return FlaggedMemory{}, err
 	}
+	var m Message
+	var meta, tags *string
 	var flagged bool
-	err = b.db.QueryRow("SELECT incorrect_at IS NOT NULL FROM memory_access WHERE memory_id=?", id).Scan(&flagged)
-	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+	err := b.db.QueryRow("SELECT "+messageCols("messages")+`, EXISTS(SELECT 1 FROM memory_access fa
+  WHERE fa.memory_id=messages.memory_id AND fa.incorrect_at IS NOT NULL)
+  FROM messages WHERE memory_id=? AND tombstone=0`+notPruned("messages")+" ORDER BY revision DESC LIMIT 1", id).
+		Scan(&m.Seq, &m.Channel, &m.Sender, &m.Context, &m.CreatedAt, &m.Type, &m.Subject, &m.Content, &m.ReplyTo, &meta, &m.MemoryID, &m.Revision, &tags, &flagged)
+	if errors.Is(err, sql.ErrNoRows) {
+		return FlaggedMemory{}, errf("not_found", false, "memory %d has no live revision", id)
+	}
+	if err != nil {
 		return FlaggedMemory{}, internal(err)
+	}
+	m, err = decodeJSONFields(m, meta)
+	if err != nil {
+		return FlaggedMemory{}, internal(err)
+	}
+	if tags != nil {
+		m.Tags = strings.Fields(*tags)
 	}
 	return FlaggedMemory{Message: m, Incorrect: flagged}, nil
 }
@@ -212,7 +258,7 @@ func (b *Bus) ChannelMemoryStats(as, channel string) (map[int64]MemoryStats, err
 // stay. Human-facing only: never registered as an MCP tool.
 func (b *Bus) RestoreMemory(as string, id int64) error {
 	now := b.nowMs()
-	return b.memoryAccessWrite(as, id, `UPDATE memory_access SET pruned_at=NULL, pruned_reason=NULL,
+	return b.memoryAccessWrite(as, id, "restore_memory", map[string]any{"restore": id}, `UPDATE memory_access SET pruned_at=NULL, pruned_reason=NULL,
   incorrect_at=NULL, incorrect_by=NULL, incorrect_served_base=0, grace_from=?, grace_served_base=served_count,
   accessed_at=?
   WHERE memory_id=? AND pruned_at IS NOT NULL`, []any{now, now, id},
@@ -223,7 +269,7 @@ func (b *Bus) RestoreMemory(as string, id int64) error {
 // incorrect_served_base on any live memory, pruned or not; the pruned state
 // stays. Human-facing only: never registered as an MCP tool.
 func (b *Bus) ClearMemoryIncorrect(as string, id int64) error {
-	return b.memoryAccessWrite(as, id, `UPDATE memory_access SET incorrect_at=NULL, incorrect_by=NULL,
+	return b.memoryAccessWrite(as, id, "clear_memory_incorrect", map[string]any{"clear_incorrect": id}, `UPDATE memory_access SET incorrect_at=NULL, incorrect_by=NULL,
   incorrect_served_base=0 WHERE memory_id=? AND incorrect_at IS NOT NULL`, []any{id},
 		fmt.Sprintf("memory %d is not flagged incorrect", id))
 }
@@ -231,8 +277,11 @@ func (b *Bus) ClearMemoryIncorrect(as string, id int64) error {
 // memoryAccessWrite runs one guarded memory_access UPDATE for a live memory,
 // pruned or not, in one transaction. A guard that matches no row means the
 // memory is not in the required state: a validation error with notState.
-func (b *Bus) memoryAccessWrite(as string, id int64, update string, args []any, notState string) error {
+func (b *Bus) memoryAccessWrite(as string, id int64, op string, payload any, update string, args []any, notState string) error {
 	if err := b.auth(b.db, as); err != nil {
+		return err
+	}
+	if err := b.inspect(op, as, payload); err != nil {
 		return err
 	}
 	tx, err := b.db.Begin()

@@ -9,6 +9,7 @@ Amended 2026-11-29: see `docs/superpowers/specs/2026-11-29-pre-1.23-fixes-design
 amendment section of `docs/adr/0033-memory-hygiene.md`.
 
 - Item 12 and "nothing touches a pruned memory's `accessed_at`" (Maintenance tick): a restore now refreshes `accessed_at`.
+- Item 17, third clause: the hook now runs on all three (ADR 0033 item 20).
 
 ## Intent
 

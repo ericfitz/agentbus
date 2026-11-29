@@ -371,3 +371,20 @@ func TestUnstampedVersionLabel(t *testing.T) {
 		t.Errorf("stamped bar: %q", b)
 	}
 }
+
+// The bus treats a lease as live through its expires_at millisecond
+// (Maintenance.Live); the health page and problem list must agree.
+func TestLeaseLiveAtExactExpiry(t *testing.T) {
+	f, clk := healthyFixture(t)
+	*clk = time.UnixMilli(f.m.status.Maintenance.ExpiresAt)
+	if _, bad := f.m.maintenanceProblem(*clk); bad {
+		t.Error("lease at its exact expiry reported as a problem")
+	}
+	if h := ansi.Strip(strings.Join(f.m.healthLines(), "\n")); strings.Contains(h, "lease expired") {
+		t.Errorf("lease at its exact expiry shown as expired:\n%s", h)
+	}
+	*clk = clk.Add(time.Millisecond)
+	if _, bad := f.m.maintenanceProblem(*clk); !bad {
+		t.Error("lease 1 ms past expiry not reported")
+	}
+}

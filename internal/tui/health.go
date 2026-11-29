@@ -198,7 +198,7 @@ func (m Model) maintenanceLines(p func(string, ...any), mark func(string) string
 	dim, warn := th.Style(th.Dim), th.Style(th.Warn)
 	mt := m.status.Maintenance
 	holder := "none"
-	if mt.ExpiresAt > 0 && m.clock().UnixMilli() >= mt.ExpiresAt {
+	if mt.ExpiresAt > 0 && !mt.Live(m.clock().UnixMilli()) {
 		holder = "none (lease expired)" // the recorded holder is gone
 	} else if mt.HolderKind != "" {
 		holder = mt.HolderKind

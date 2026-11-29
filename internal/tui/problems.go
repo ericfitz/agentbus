@@ -124,7 +124,7 @@ func (m Model) maintenanceProblem(now time.Time) (problem, bool) {
 		return problem{}, false
 	}
 	switch {
-	case now.UnixMilli() >= mt.ExpiresAt:
+	case !mt.Live(now.UnixMilli()):
 		return problem{"maintenance", "no maintenance holder"}, true
 	case now.Sub(time.UnixMilli(mt.LastTickAt)) > 3*interval:
 		return problem{"maintenance", "maintenance stalled"}, true

@@ -29,6 +29,17 @@ import (
 // -ldflags "-X github.com/ericfitz/agentbus/internal/mcpserver.Version=<v>".
 var Version = "dev"
 
+// An empty -X stamp (-X ...Version=) would otherwise show a blank version.
+func init() { Version = normalizeVersion(Version) }
+
+// normalizeVersion maps a blank version stamp to "dev".
+func normalizeVersion(v string) string {
+	if strings.TrimSpace(v) == "" {
+		return "dev"
+	}
+	return v
+}
+
 type registerIn struct {
 	Name    string `json:"name" jsonschema:"persistent identity name, for example Sam"`
 	Parent  string `json:"parent,omitempty" jsonschema:"display name of the parent identity when registering a subagent"`

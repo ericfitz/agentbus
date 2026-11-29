@@ -93,7 +93,7 @@ func (b *Bus) claimLease(now int64, owner string, expires int64, hVer, hKind, hO
 		hVer, hKind = "", ""
 	}
 	own := owner == b.owner
-	if !own && expires >= now && !outranks(b.leaseVersion, string(b.leaseKind), hVer, hKind) {
+	if !own && leaseLive(expires, now) && !outranks(b.leaseVersion, string(b.leaseKind), hVer, hKind) {
 		return false
 	}
 	q := "UPDATE leases SET owner=?, expires_at=?, holder_version=?, holder_kind=?, holder_pid=?, holder_owner=? WHERE name='maintenance' AND owner=?"

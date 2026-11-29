@@ -67,7 +67,10 @@ func Status(cfg config.Config, out io.Writer) error {
 
 // maintenanceLine summarizes the maintenance lease for the status output.
 func maintenanceLine(m bus.Maintenance, now time.Time) string {
-	if m.ExpiresAt < now.UnixMilli() {
+	if !m.Live(now.UnixMilli()) {
+		if m.ExpiresAt == 0 { // released, or never held
+			return "maintenance: none"
+		}
 		return "maintenance: none (lease expired)"
 	}
 	const clock = "15:04:05"

@@ -45,6 +45,13 @@ type Maintenance struct {
 	IntervalSeconds int    `json:"interval_seconds"`
 }
 
+// Live reports whether the lease is still held at nowMs. A lease is live
+// through its expires_at millisecond: the same rule takeLease applies.
+func (m Maintenance) Live(nowMs int64) bool { return leaseLive(m.ExpiresAt, nowMs) }
+
+// leaseLive is the one expiry rule for the maintenance lease.
+func leaseLive(expiresAt, nowMs int64) bool { return expiresAt >= nowMs }
+
 // maintenanceStatus reads the maintenance lease row.
 func (b *Bus) maintenanceStatus() (Maintenance, error) {
 	m := Maintenance{IntervalSeconds: b.cfg.CleanupIntervalSeconds}

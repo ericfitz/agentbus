@@ -651,7 +651,8 @@ The skill goes to `~/.grok/skills/using-agentbus/SKILL.md`. Inside a session,
 - `agentbus status` shows live identities, channels, usage against budget, any
   capacity notice, and a `maintenance:` line naming the process that holds the
   maintenance lease (kind, version, pid, last tick, lease expiry),
-  `none (lease expired)` when nobody does, or `unknown` for a holder whose
+  `none` when its holder released it or nobody has taken it yet,
+  `none (lease expired)` when its holder stopped renewing it, or `unknown` for a holder whose
   lease row an older binary rewrote (its recorded holder no longer matches the
   owner). One process per data directory runs the maintenance tick; a higher
   version takes it from a lower one, and at equal version a TUI takes it from

@@ -193,3 +193,21 @@ func TestMaintenanceLineUnknownHolder(t *testing.T) {
 		t.Fatalf("line %q", got)
 	}
 }
+
+func TestMaintenanceLineReleasedOrNeverHeld(t *testing.T) {
+	if got := maintenanceLine(bus.Maintenance{}, time.Now()); got != "maintenance: none" {
+		t.Fatalf("line %q", got)
+	}
+}
+
+// A lease is live through its expires_at millisecond, as the bus decides.
+func TestMaintenanceLineExactExpiry(t *testing.T) {
+	now := time.Now()
+	m := bus.Maintenance{HolderKind: "mcp", HolderVersion: "1.23.0", HolderPID: 7, ExpiresAt: now.UnixMilli(), LastTickAt: now.UnixMilli()}
+	if got := maintenanceLine(m, time.UnixMilli(m.ExpiresAt)); !strings.HasPrefix(got, "maintenance: mcp 1.23.0 pid 7") {
+		t.Fatalf("at expiry: %q", got)
+	}
+	if got := maintenanceLine(m, time.UnixMilli(m.ExpiresAt+1)); got != "maintenance: none (lease expired)" {
+		t.Fatalf("past expiry: %q", got)
+	}
+}

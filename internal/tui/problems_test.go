@@ -29,6 +29,11 @@ func healthyFixture(t *testing.T) (*fixture, *time.Time) {
 		IntervalSeconds: 20, ExpiresAt: t0.Add(40 * time.Second).UnixMilli(), LastTickAt: t0.UnixMilli(),
 	}}
 	f.m.statusErr, f.m.receiveErr = nil, nil
+	// newFixture's first refresh ran on the wall clock. Its tracking state
+	// would put backlogSince in this fake clock's future once the real time
+	// passes t0, so start the fake clock with none.
+	f.m.lastRefreshAt, f.m.backlogSince, f.m.wakeAt = time.Time{}, time.Time{}, time.Time{}
+	f.m.backlogSeen, f.m.backlogLast = false, 0
 	return f, &clk
 }
 

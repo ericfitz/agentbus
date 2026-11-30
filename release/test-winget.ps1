@@ -331,14 +331,16 @@ function Get-PeMachine([string]$Path) {
 function Get-Limit([int]$Seconds) { return [int][Math]::Ceiling($Seconds * $TimeoutScale) }
 
 # Start-Step prints the "==> name" progress line and returns a stopwatch for
-# Stop-Step, which prints how long the step took.
+# Stop-Step, which prints how long the step took (or, when TimedOut is true, that it
+# timed out after that long).
 function Start-Step([string]$Name) {
     Write-Host "==> $Name"
     return [Diagnostics.Stopwatch]::StartNew()
 }
-function Stop-Step($Watch) {
+function Stop-Step($Watch, [bool]$TimedOut = $false) {
     $Watch.Stop()
-    Write-Host ('    done in {0}s' -f [int][Math]::Round($Watch.Elapsed.TotalSeconds))
+    $word = if ($TimedOut) { 'timed out after' } else { 'done in' }
+    Write-Host ('    {0} {1}s' -f $word, [int][Math]::Round($Watch.Elapsed.TotalSeconds))
 }
 
 # ConvertTo-CommandLineArg quotes one argument by the Windows command-line
@@ -459,17 +461,23 @@ function Get-InstalledState {
     $left = Get-Leftovers $env:LOCALAPPDATA (Get-UserPath)
     $w = Start-Step 'winget list'
     $list = Invoke-Winget @('list', '--id', $PackageId, '-e', '--disable-interactivity', '--accept-source-agreements')
-    Stop-Step $w
+    Stop-Step $w $list.TimedOut
     if ($list.TimedOut) { throw "test-winget: step 'winget list --id $PackageId' timed out after $($list.Limit)s, so whether $PackageId is installed is unknown; rerun (-TimeoutScale raises the limit)" }
     if ($list.Code -eq 0 -and $list.Out -match [regex]::Escape($PackageId)) { $left += "winget list shows $PackageId" }
     return , $left
 }
 
-function Invoke-Uninstall([string]$Dir) {
+# With -InstallUnknown (the install timed out, so nothing may have been
+# installed), "no package found" is expected and not a failure.
+function Invoke-Uninstall([string]$Dir, [switch]$InstallUnknown) {
     $w = Start-Step 'winget uninstall'
     $r = Invoke-Winget @('uninstall', '--manifest', $Dir, '--purge', '--disable-interactivity', '--accept-source-agreements') 600
-    Stop-Step $w
+    Stop-Step $w $r.TimedOut
     if (-not (Assert-NotTimedOut 'winget uninstall --manifest --purge' $r)) { return }
+    if ($InstallUnknown -and $r.Code -eq $NoPackageFound) {
+        Write-Host '    winget has no install record for the package, so the timed-out install installed nothing; the leftover check below decides'
+        return
+    }
     Assert "winget uninstall --manifest --purge (exit $(Format-Code $r.Code))" ($r.Code -eq 0)
     if ($r.Code -ne 0) { Show-Failure $r; return }
     # winget removes the package folder but leaves the user PATH entry it
@@ -497,7 +505,7 @@ function Test-Preconditions {
     if ($null -eq $mp) { throw 'test-winget: MpCmdRun.exe not found under ProgramData\Microsoft\Windows Defender\Platform or Program Files\Windows Defender; is Microsoft Defender installed and on?' }
     $w = Start-Step 'winget settings export'
     $exp = Invoke-Winget @('settings', 'export')
-    Stop-Step $w
+    Stop-Step $w $exp.TimedOut
     if ($exp.TimedOut) { throw "test-winget: step 'winget settings export' timed out after $($exp.Limit)s; rerun (-TimeoutScale raises the limit)" }
     $setting = Get-LocalManifestSetting $exp.Out
     if ($setting -eq $false) { throw 'test-winget: winget local manifests are disabled; run once from an elevated terminal: winget settings --enable LocalManifestFiles' }
@@ -520,16 +528,18 @@ function Invoke-ArchCase([string]$Arch, [string]$Dir, [string]$Version, [string]
     Write-Host "==> $Arch"
     $before = @(Get-PackageDirs $env:LOCALAPPDATA)
     $installed = $false
+    $installUnknown = $false
     try {
         # --scope user: the checks below look under LocalAppData.
         $w = Start-Step "$Arch winget install"
         $r = Invoke-Winget @('install', '--manifest', $Dir, '--architecture', $Arch, '--scope', 'user', '--accept-package-agreements', '--accept-source-agreements', '--disable-interactivity') 600
-        Stop-Step $w
+        Stop-Step $w $r.TimedOut
         if (-not (Assert-NotTimedOut "$Arch winget install --manifest" $r)) {
             # The install may have finished or half-finished; the finally
             # block uninstalls whatever is there. Not decided by a winget list
             # here: it may hang right after the kill.
             $installed = $true
+            $installUnknown = $true
             return
         }
         Assert "$Arch winget install --manifest (exit $(Format-Code $r.Code))" ($r.Code -eq 0)
@@ -551,7 +561,7 @@ function Invoke-ArchCase([string]$Arch, [string]$Dir, [string]$Version, [string]
         Assert "$Arch PE machine is $Arch (got $m)" ($m -eq $Arch)
         $w = Start-Step "$Arch bare agentbus.exe"
         $bare = Invoke-Exe $exe -TimeoutSec (Get-Limit 60)
-        Stop-Step $w
+        Stop-Step $w $bare.TimedOut
         if (-not (Assert-NotTimedOut "$Arch bare agentbus.exe" $bare)) { return }
         Assert "$Arch bare agentbus.exe exits 0 (exit $(Format-Code $bare.Code))" ($bare.Code -eq 0)
         if ($bare.Code -ne 0) { Show-Failure $bare }
@@ -565,14 +575,14 @@ function Invoke-ArchCase([string]$Arch, [string]$Dir, [string]$Version, [string]
         }
         $w = Start-Step "$Arch agentbus version"
         $v = Invoke-Exe $exe @('version') -TimeoutSec (Get-Limit 60)
-        Stop-Step $w
+        Stop-Step $w $v.TimedOut
         if (-not (Assert-NotTimedOut "$Arch agentbus version" $v)) { return }
         Assert "$Arch agentbus version prints $Version (got '$($v.Out.Trim())')" (($v.Code -eq 0) -and ($v.Out.Trim() -eq $Version))
         $copy = Join-Path $ScanDir "agentbus-$Arch.exe"
         Copy-Item -LiteralPath $exe -Destination $copy
         $ScanNames[$copy] = $Arch
     } finally {
-        if ($installed) { Invoke-Uninstall $Dir }
+        if ($installed) { Invoke-Uninstall $Dir -InstallUnknown:$installUnknown }
         $left = Get-Leftovers $env:LOCALAPPDATA (Get-UserPath)
         Assert "$Arch nothing left after uninstall ($($left -join '; '))" ($left.Count -eq 0)
         $script:Leftover = ($left.Count -gt 0)
@@ -589,7 +599,7 @@ function Invoke-Run {
     if ($check.Problems.Count -gt 0) { return }
     $w = Start-Step 'winget validate'
     $r = Invoke-Winget @('validate', '--manifest', $dir, '--disable-interactivity') 120
-    Stop-Step $w
+    Stop-Step $w $r.TimedOut
     if (-not (Assert-NotTimedOut 'winget validate --manifest' $r)) { return }
     Assert "winget validate --manifest (exit $(Format-Code $r.Code))" ($r.Code -eq 0)
     if ($r.Code -ne 0) { Show-Failure $r; return }
@@ -618,7 +628,7 @@ function Invoke-CleanupRun {
     if ($state.Count -eq 0) { Write-Host "nothing to clean up: $PackageId is not installed"; return }
     $w = Start-Step 'winget uninstall (cleanup)'
     $r = Invoke-Winget @('uninstall', '--manifest', (Resolve-Path -LiteralPath $ManifestDir).Path, '--purge', '--disable-interactivity', '--accept-source-agreements') 600
-    Stop-Step $w
+    Stop-Step $w $r.TimedOut
     if ($r.TimedOut) {
         $null = Assert-NotTimedOut 'winget uninstall --manifest --purge' $r
     } elseif ($r.Code -eq $NoPackageFound) {

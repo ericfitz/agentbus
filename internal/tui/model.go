@@ -131,6 +131,7 @@ type Model struct {
 	search     searchState
 	mem        memView
 	memStats   map[string]map[int64]bus.MemoryStats // by channel, then memory id; each memStatsMsg replaces its channel's map
+	taskBusy   bool                                 // a task claim or update is running off the update loop; runTaskWrite refuses another until its taskWriteMsg lands
 	quitWarned bool                                 // quit was refused once while memBusy; the next quit goes through
 	memBusy    bool                                 // a restore, clear-flag or delete is running off the update loop; askMemory refuses another until its memActionMsg lands
 	confirmMem struct {
@@ -381,6 +382,8 @@ func (m Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		cmds = append(cmds, m.applyMemStats(msg))
 	case memActionMsg:
 		cmds = append(cmds, m.applyMemAction(msg))
+	case taskWriteMsg:
+		cmds = append(cmds, m.applyTaskWrite(msg))
 	}
 	switch m.mode {
 	case modeInsert:

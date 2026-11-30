@@ -1,9 +1,13 @@
 package tui
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
+	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
 	"github.com/charmbracelet/x/ansi"
 	"github.com/ericfitz/agentbus/internal/bus"
@@ -413,5 +417,80 @@ func TestAssignPicker(t *testing.T) {
 	pick(f.sam)
 	if got := f.task(t, tasks[0].ID); got.Owner != f.sam {
 		t.Fatalf("the TUI hands its own task to an agent: %+v toast=%q", got, f.m.toast)
+	}
+}
+
+// The task writes (t, u, a, enter) must hand the bus call, and so the
+// inspection hook, to a command instead of running it inline (#64); a second
+// write while one is pending is refused, and quit warns once.
+func TestTaskWriteRunsOffTheUpdateLoop(t *testing.T) {
+	release := filepath.Join(t.TempDir(), "release")
+	cfg := testConfig(t)
+	cfg.InspectionCommand = []string{hookScriptTUI(t, `in=$(cat)
+case "$in" in *task_update*|*task_claim*)
+  i=0
+  while [ ! -f '`+release+`' ] && [ $i -lt 200 ]; do sleep 0.05; i=$((i+1)); done ;;
+esac
+echo '{"allow": true}'
+`)}
+	f := newFixtureWith(t, cfg)
+	a := f.openTasks(t, "a")[0]
+	start := time.Now()
+	cmd := f.press("t")
+	if d := time.Since(start); d > 2*time.Second {
+		t.Fatalf("Update blocked %v on the hook", d)
+	}
+	if cmd == nil || !f.m.taskBusy {
+		t.Fatalf("cmd=%v busy=%v", cmd != nil, f.m.taskBusy)
+	}
+	// A second write is refused with a toast, not queued.
+	if again := f.press("t"); again != nil && f.m.toast == "" {
+		t.Fatal("a second write ran while one was pending")
+	}
+	if !strings.Contains(f.m.toast, "still running") {
+		t.Fatalf("toast=%q", f.m.toast)
+	}
+	if f.press("q"); !strings.Contains(f.m.toast, "quit again") {
+		t.Fatalf("quit while pending: toast=%q", f.m.toast)
+	}
+	done := make(chan tea.Msg, 1)
+	go func() { done <- cmd() }()
+	select {
+	case <-done:
+		t.Fatal("the command finished before the hook was released")
+	case <-time.After(200 * time.Millisecond):
+	}
+	if err := os.WriteFile(release, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var res tea.Msg
+	select {
+	case res = <-done:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the command never finished")
+	}
+	if _, ok := res.(taskWriteMsg); !ok {
+		t.Fatalf("result %T", res)
+	}
+	f.send(res)
+	if f.m.taskBusy {
+		t.Fatal("still busy after the result")
+	}
+	if got := f.task(t, a.ID); got.Owner != f.c.as {
+		t.Fatalf("take not applied: %+v", got)
+	}
+}
+
+// A refused saved draft keeps the draft for esc and frees the busy flag.
+func TestTaskWriteRefusalKeepsDraft(t *testing.T) {
+	f := newFixture(t)
+	a := f.openTasks(t, "a")[0]
+	f.key(" ")
+	if f.m.draft.id != a.ID {
+		t.Fatal("setup: no draft")
+	}
+	f.send(taskWriteMsg{ch: "tasks/work", draftID: a.ID, err: &bus.Error{Code: "conflict", Message: "nope"}})
+	if f.m.draft.id != a.ID || f.m.taskBusy || !strings.Contains(f.m.toast, "nope") {
+		t.Fatalf("draft=%d busy=%v toast=%q", f.m.draft.id, f.m.taskBusy, f.m.toast)
 	}
 }

@@ -126,23 +126,52 @@ func (m *Model) cycleTaskState() tea.Cmd {
 // progress is a claim (TaskClaim, so the lease follows the TUI's
 // heartbeat like an agent's), anything else a task_update carrying the
 // drafted status and owner (both, so the saved task matches the row: a
-// bare status pending would make the bus drop the assignment). The call
-// is synchronous, like toggleSubscribe's, so no receive batch can race it.
-// A refusal shows the bus's message and keeps the draft for esc.
+// bare status pending would make the bus drop the assignment). Like every
+// task write it runs off the update loop (runTaskWrite); taskWriteMsg
+// applies the result. A refusal shows the bus's message and keeps the
+// draft for esc.
 func (m *Model) saveDraft() tea.Cmd {
 	d := m.draft
-	var err error
-	if d.status == "in_progress" {
-		_, err = m.c.b.TaskClaim(m.c.as, d.id, 0, "")
-	} else {
+	return m.runTaskWrite(d.ch, d.id, func(b *bus.Bus, as string) error {
+		if d.status == "in_progress" {
+			_, err := b.TaskClaim(as, d.id, 0, "")
+			return err
+		}
 		status, owner := d.status, d.owner
-		_, err = m.c.b.TaskUpdate(m.c.as, bus.TaskPatch{ID: d.id, Status: &status, Owner: &owner})
+		_, err := b.TaskUpdate(as, bus.TaskPatch{ID: d.id, Status: &status, Owner: &owner})
+		return err
+	})
+}
+
+// runTaskWrite runs one task write (claim or update) in a tea.Cmd: the
+// inspection hook runs inside the bus call and may take up to
+// inspection_timeout_seconds, which must not freeze Update (#64). One task
+// write at a time: a second key while the first is in flight is dropped
+// with a toast, not queued. draftID is the draft the write saves (0 for
+// the immediate t, u and a writes); taskWriteMsg clears it on success.
+func (m *Model) runTaskWrite(ch string, draftID int64, run func(b *bus.Bus, as string) error) tea.Cmd {
+	if m.taskBusy {
+		return m.showToast("a task write is still running")
 	}
-	if err != nil {
-		return m.showToast("task: " + errText(err))
+	m.taskBusy = true
+	c := m.c
+	return func() tea.Msg {
+		return taskWriteMsg{ch: ch, draftID: draftID, err: run(c.b, c.as)}
 	}
-	m.draft = taskDraft{}
-	return m.loadTasks(d.ch)
+}
+
+// applyTaskWrite applies a finished task write: a refusal toasts the bus's
+// message (a saved draft stays for esc), success drops the saved draft and
+// reloads the list.
+func (m *Model) applyTaskWrite(msg taskWriteMsg) tea.Cmd {
+	m.taskBusy = false
+	if msg.err != nil {
+		return m.showToast("task: " + errText(msg.err))
+	}
+	if msg.draftID != 0 && m.draft.id == msg.draftID {
+		m.draft = taskDraft{}
+	}
+	return m.loadTasks(msg.ch)
 }
 
 // dropDraft discards the draft with the "change discarded" hint.
@@ -182,11 +211,11 @@ func (m *Model) takeTask() tea.Cmd {
 	if t.Owner != "" {
 		return nil // already yours
 	}
-	as := m.c.as
-	if _, err := m.c.b.TaskUpdate(as, bus.TaskPatch{ID: t.ID, Owner: &as}); err != nil {
-		return m.showToast("task: " + errText(err))
-	}
-	return m.loadTasks(m.selName())
+	id := t.ID
+	return m.runTaskWrite(m.selName(), 0, func(b *bus.Bus, as string) error {
+		_, err := b.TaskUpdate(as, bus.TaskPatch{ID: id, Owner: &as})
+		return err
+	})
 }
 
 // unassignTask (u in a task list) clears the owner of the TUI's own
@@ -208,11 +237,12 @@ func (m *Model) unassignTask() tea.Cmd {
 	if t.Status != "pending" {
 		return m.showToast(unassignRefusedToast)
 	}
-	none := ""
-	if _, err := m.c.b.TaskUpdate(m.c.as, bus.TaskPatch{ID: t.ID, Owner: &none}); err != nil {
-		return m.showToast("task: " + errText(err))
-	}
-	return m.loadTasks(m.selName())
+	id := t.ID
+	return m.runTaskWrite(m.selName(), 0, func(b *bus.Bus, as string) error {
+		none := ""
+		_, err := b.TaskUpdate(as, bus.TaskPatch{ID: id, Owner: &none})
+		return err
+	})
 }
 
 // assignPicker is a's overlay (#19): the identities the cursor task can go
@@ -266,10 +296,11 @@ func (m *Model) updateAssign(msg tea.Msg) tea.Cmd {
 		if owner == p.owner {
 			return nil
 		}
-		if _, err := m.c.b.TaskUpdate(m.c.as, bus.TaskPatch{ID: p.id, Owner: &owner}); err != nil {
-			return m.showToast("task: " + errText(err))
-		}
-		return m.loadTasks(p.ch)
+		id := p.id
+		return m.runTaskWrite(p.ch, 0, func(b *bus.Bus, as string) error {
+			_, err := b.TaskUpdate(as, bus.TaskPatch{ID: id, Owner: &owner})
+			return err
+		})
 	}
 	return nil
 }

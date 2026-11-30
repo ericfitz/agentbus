@@ -62,6 +62,14 @@ type (
 		action memAction
 		err    error
 	}
+	// taskWriteMsg is the result of a task claim or update run off the
+	// update loop (the inspection hook may be slow); draftID is the saved
+	// draft, 0 for the immediate t, u and a writes.
+	taskWriteMsg struct {
+		ch      string
+		draftID int64
+		err     error
+	}
 	configEditedMsg struct{ err error }
 	toastClearMsg   struct{ seq int }
 	subscribedMsg   struct {

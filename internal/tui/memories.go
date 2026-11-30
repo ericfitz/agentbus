@@ -251,11 +251,15 @@ func (m *Model) updateConfirmMemory(msg tea.Msg) tea.Cmd {
 
 // quit ends the TUI. A memory action still running off the update loop would
 // be abandoned silently (close() ends the bus under it), so the first quit
-// while memBusy only toasts; asking again quits anyway.
+// while memBusy or taskBusy only toasts; asking again quits anyway.
 func (m *Model) quit() tea.Cmd {
-	if m.memBusy && !m.quitWarned {
+	if (m.memBusy || m.taskBusy) && !m.quitWarned {
 		m.quitWarned = true
-		return m.showToast("a memory action is still running; quit again to abandon it")
+		what := "a memory action"
+		if !m.memBusy {
+			what = "a task write"
+		}
+		return m.showToast(what + " is still running; quit again to abandon it")
 	}
 	return tea.Quit
 }

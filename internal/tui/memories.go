@@ -175,32 +175,42 @@ func memTitle(x bus.Message) string {
 	return t
 }
 
-func (m *Model) restoreMemory() tea.Cmd {
+// memAction is what the memory confirm prompt will do after y.
+type memAction int
+
+const (
+	memDelete memAction = iota
+	memRestore
+	memClearFlag
+)
+
+// askMemory opens the confirm prompt for action on the cursor memory. When
+// the loaded stats show a restore or clear-flag cannot act, it toasts the
+// error at once instead, without a prompt or a bus call. With no stats
+// loaded for the row it prompts and lets the bus decide after y.
+func (m *Model) askMemory(action memAction) tea.Cmd {
 	r, ok := m.cursorMemory()
 	if !ok {
 		return nil
 	}
 	id := *r.MemoryID
-	if err := m.c.b.RestoreMemory(m.c.as, id); err != nil {
-		return m.showToast("restore: " + errText(err))
+	if st, loaded := m.memStats[r.Channel][id]; loaded {
+		switch {
+		case action == memRestore && st.PrunedAt == nil:
+			return m.showToast(fmt.Sprintf("restore: memory #%d is not pruned", id))
+		case action == memClearFlag && st.IncorrectAt == nil:
+			return m.showToast(fmt.Sprintf("clear flag: memory #%d is not flagged incorrect", id))
+		}
 	}
-	return tea.Batch(m.showHint("restored memory #"+strconv.FormatInt(id, 10)), m.loadMemStats(r.Channel))
+	m.confirmMem.id, m.confirmMem.ch = id, r.Channel
+	m.confirmMem.title = memTitle(r)
+	m.confirmMem.action = action
+	m.mode = modeConfirmMemory
+	return nil
 }
 
-func (m *Model) clearIncorrect() tea.Cmd {
-	r, ok := m.cursorMemory()
-	if !ok {
-		return nil
-	}
-	id := *r.MemoryID
-	if err := m.c.b.ClearMemoryIncorrect(m.c.as, id); err != nil {
-		return m.showToast("clear flag: " + errText(err))
-	}
-	return tea.Batch(m.showHint("cleared the incorrect flag on memory #"+strconv.FormatInt(id, 10)), m.loadMemStats(r.Channel))
-}
-
-// updateConfirmMemory answers the delete-memory prompt: y deletes, any other
-// key cancels.
+// updateConfirmMemory answers the memory prompt: y runs the action chosen
+// by askMemory, any other key cancels.
 func (m *Model) updateConfirmMemory(msg tea.Msg) tea.Cmd {
 	k := keyString(msg)
 	if k == "" {
@@ -211,21 +221,43 @@ func (m *Model) updateConfirmMemory(msg tea.Msg) tea.Cmd {
 		return nil
 	}
 	id, ch := m.confirmMem.id, m.confirmMem.ch
-	if err := m.c.b.DeleteMemoryAny(m.c.as, id); err != nil {
-		return m.showToast("delete: " + errText(err))
+	idStr := strconv.FormatInt(id, 10)
+	switch m.confirmMem.action {
+	case memRestore:
+		if err := m.c.b.RestoreMemory(m.c.as, id); err != nil {
+			return m.showToast("restore: " + errText(err))
+		}
+		return tea.Batch(m.showHint("restored memory #"+idStr), m.loadMemStats(ch))
+	case memClearFlag:
+		if err := m.c.b.ClearMemoryIncorrect(m.c.as, id); err != nil {
+			return m.showToast("clear flag: " + errText(err))
+		}
+		return tea.Batch(m.showHint("cleared the incorrect flag on memory #"+idStr), m.loadMemStats(ch))
+	case memDelete:
+		if err := m.c.b.DeleteMemoryAny(m.c.as, id); err != nil {
+			return m.showToast("delete: " + errText(err))
+		}
+		m.msgs[ch] = slices.DeleteFunc(m.msgs[ch], func(x bus.Message) bool { return x.MemoryID != nil && *x.MemoryID == id })
+		delete(m.memStats[ch], id)
+		if n := len(m.rows(m.selName())); m.cursor >= n {
+			m.cursor = n - 1
+		}
+		m.refreshStream()
+		return tea.Batch(m.showHint("deleted memory #"+idStr), m.loadMemStats(ch))
 	}
-	m.msgs[ch] = slices.DeleteFunc(m.msgs[ch], func(x bus.Message) bool { return x.MemoryID != nil && *x.MemoryID == id })
-	delete(m.memStats[ch], id)
-	if n := len(m.rows(m.selName())); m.cursor >= n {
-		m.cursor = n - 1
-	}
-	m.refreshStream()
-	return tea.Batch(m.showHint("deleted memory #"+strconv.FormatInt(id, 10)), m.loadMemStats(ch))
+	return nil
 }
 
 // confirmMemoryLine is the compose-row text while modeConfirmMemory is up.
 func (m Model) confirmMemoryLine() string {
-	return m.theme.Style(m.theme.Error).Render(fmt.Sprintf("delete memory #%d \"%s\" PERMANENTLY? no undo · y yes  any other key no", m.confirmMem.id, m.confirmMem.title))
+	c := m.confirmMem
+	switch c.action {
+	case memRestore:
+		return m.theme.Style(m.theme.Warn).Render(fmt.Sprintf("restore memory #%d \"%s\"? agents will see it again · y yes  any other key no", c.id, c.title))
+	case memClearFlag:
+		return m.theme.Style(m.theme.Warn).Render(fmt.Sprintf("clear the incorrect flag on memory #%d \"%s\"? · y yes  any other key no", c.id, c.title))
+	}
+	return m.theme.Style(m.theme.Error).Render(fmt.Sprintf("delete memory #%d \"%s\" PERMANENTLY? no undo · y yes  any other key no", c.id, c.title))
 }
 
 // dimKeepingIcon renders s in one dim style, dropping its own colors, but

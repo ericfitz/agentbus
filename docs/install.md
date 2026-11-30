@@ -721,9 +721,10 @@ The skill goes to `~/.grok/skills/using-agentbus/SKILL.md`. Inside a session,
   and serves. `R` restores a pruned memory (clears the
   pruned state and any incorrect flag and restarts its noise grace and its
   `memory_expiry_hours` period), `f`
-  clears an incorrect flag, and `x` deletes the memory, pruned or not, after
-  a `y` confirmation. `R` on a memory that is not pruned and `f` on one that
-  is not flagged show the bus error as a toast. `<` and `>` narrow and widen the
+  clears an incorrect flag, and `x` deletes the memory, pruned or not; each
+  acts only after a `y` confirmation. `R` on a memory that is not pruned and
+  `f` on one that is not flagged show an error toast at once, with no prompt;
+  a denial by the inspection hook shows as a toast too. `<` and `>` narrow and widen the
   channel rail two columns at a time; the width is saved as `tui_rail_width`
   in the config file (0 or absent is a fifth of the screen), stepping from the
   saved width; the width drawn is clamped to the terminal, keeping the rail at least 16 columns and the messages

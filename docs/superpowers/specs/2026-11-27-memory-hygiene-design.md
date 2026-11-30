@@ -12,6 +12,7 @@ amendment section of `docs/adr/0033-memory-hygiene.md`.
 - Item 17, first and second clauses: `send` with `reply_to` naming a pruned memory is now `not_found`, and MCP `list_channels` counts skip pruned memories (the human counts keep them; ADR 0033 item 21).
 - Item 17, third clause: the hook now runs on all three (ADR 0033 item 20).
 - Item 17, fourth clause: every search mode now also orders flagged rows last before its 1000-row cut (ADR 0033 item 22). Search ranking and the flag: every search mode now also orders flagged rows last before its 1000-row cut.
+- TUI: `R` (restore) and `f` (clear the incorrect flag) now ask for a `y` confirmation like `x`; on a memory that is not pruned or not flagged the TUI toasts the error at once with no prompt (ADR 0033 item 23).
 
 ## Intent
 

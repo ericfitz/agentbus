@@ -9,6 +9,10 @@
 
 - Search orders memories flagged INCORRECT last before its 1000-row cut in every mode (text, tags-only and semantic), so flagged memories no longer push unflagged ones out of the results. The `chat` kind now also excludes task channels explicitly.
 
+## TUI
+
+- `R` (restore) and `f` (clear the incorrect flag) now ask for a `y` confirmation before acting, like `x` (delete). On a memory that is not pruned or not flagged, the TUI shows the error at once without a prompt, and a denial by the inspection hook shows as a toast.
+
 ## Upgrading
 
 - Restart every harness session and the TUI after upgrading. A pre-1.22.0 binary that is still running writes memory rows without a grace period, which the maintenance tick now repairs, and it still serves pruned memories until it is restarted.

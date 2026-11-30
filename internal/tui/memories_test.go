@@ -4,6 +4,9 @@ import (
 	"context"
 	"database/sql"
 	"io"
+	"os"
+	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -19,7 +22,13 @@ import (
 // memory, and puts the stream cursor on the three-revision one.
 func onMemory(t *testing.T) (f *fixture, id int64) {
 	t.Helper()
-	f = newFixture(t)
+	return onMemoryWith(t, testConfig(t))
+}
+
+// onMemoryWith is onMemory on a caller-shaped config.
+func onMemoryWith(t *testing.T, cfg config.Config) (f *fixture, id int64) {
+	t.Helper()
+	f = newFixtureWith(t, cfg)
 	first := f.agentSend(t, "dev-notes", "Release v1")
 	f.agentSend(t, "dev-notes", "Reviewer checklist")
 	for _, c := range []string{"Release v2", "Release v3"} {
@@ -333,16 +342,49 @@ func TestPrunedMemoryShownDimmedAndLabeled(t *testing.T) {
 	}
 }
 
-func TestRestoreKey(t *testing.T) {
-	f, id := onMemory(t)
-	f.key("R")
-	if !strings.Contains(f.m.toast, "is not pruned") {
-		t.Fatalf("toast=%q", f.m.toast)
-	}
+func (f *fixture) pruneMem(t *testing.T, id int64) {
+	t.Helper()
 	rawExec(t, f, "UPDATE memory_access SET pruned_at=?, pruned_reason='noise' WHERE memory_id=?", time.Now().UnixMilli(), id)
 	f.run(f.m.loadMemStats("dev-notes"))
 	f.streamHas(t, "pruned (noise)")
+}
+
+func (f *fixture) flagMem(t *testing.T, id int64) {
+	t.Helper()
+	if _, err := f.ab.MemoryFeedback(f.sam, []bus.FeedbackItem{{MemoryID: id, Verdict: "INCORRECT"}}); err != nil {
+		t.Fatal(err)
+	}
+	f.run(f.m.loadMemStats("dev-notes"))
+	f.streamHas(t, "incorrect by")
+}
+
+func TestRestoreKey(t *testing.T) {
+	f, id := onMemory(t)
 	f.key("R")
+	if f.m.mode != modeNormal || !strings.Contains(f.m.toast, "restore: memory #") || !strings.Contains(f.m.toast, "is not pruned") || strings.Contains(ansi.Strip(f.m.View()), "restore memory #") {
+		t.Fatalf("unpruned: mode=%v toast=%q", f.m.mode, f.m.toast)
+	}
+	f.pruneMem(t, id)
+	f.key("R")
+	if f.m.mode != modeConfirmMemory || !strings.Contains(ansi.Strip(f.m.View()), "restore memory #") {
+		t.Fatalf("R: mode=%v view=%s", f.m.mode, f.m.View())
+	}
+	f.key("n")
+	if f.m.mode != modeNormal {
+		t.Fatalf("n: mode=%v", f.m.mode)
+	}
+	var at sql.NullInt64
+	if err := rawDB(t, f.c.cfg).QueryRow("SELECT pruned_at FROM memory_access WHERE memory_id=?", id).Scan(&at); err != nil || !at.Valid {
+		t.Fatalf("cancel restored the memory: pruned_at=%v err=%v", at, err)
+	}
+	if _, err := f.ab.GetMemory(f.sam, id); err == nil {
+		t.Fatal("cancel restored the memory")
+	}
+	f.key("R")
+	f.key("y")
+	if f.m.mode != modeNormal {
+		t.Fatalf("y: mode=%v", f.m.mode)
+	}
 	if _, err := f.ab.GetMemory(f.sam, id); err != nil {
 		t.Fatalf("restore did not unprune: %v", err)
 	}
@@ -357,22 +399,104 @@ func TestRestoreKey(t *testing.T) {
 func TestClearFlagKey(t *testing.T) {
 	f, id := onMemory(t)
 	f.key("f")
-	if !strings.Contains(f.m.toast, "is not flagged incorrect") {
-		t.Fatalf("toast=%q", f.m.toast)
+	if f.m.mode != modeNormal || !strings.Contains(f.m.toast, "clear flag: memory #") || !strings.Contains(f.m.toast, "is not flagged incorrect") || strings.Contains(ansi.Strip(f.m.View()), "clear the incorrect flag") {
+		t.Fatalf("unflagged: mode=%v toast=%q", f.m.mode, f.m.toast)
 	}
-	if _, err := f.ab.MemoryFeedback(f.sam, []bus.FeedbackItem{{MemoryID: id, Verdict: "INCORRECT"}}); err != nil {
-		t.Fatal(err)
+	f.flagMem(t, id)
+	incorrectAt := func() sql.NullInt64 {
+		var at sql.NullInt64
+		if err := rawDB(t, f.c.cfg).QueryRow("SELECT incorrect_at FROM memory_access WHERE memory_id=?", id).Scan(&at); err != nil {
+			t.Fatal(err)
+		}
+		return at
 	}
-	f.run(f.m.loadMemStats("dev-notes"))
-	f.streamHas(t, "incorrect by")
 	f.key("f")
-	var at sql.NullInt64
-	if err := rawDB(t, f.c.cfg).QueryRow("SELECT incorrect_at FROM memory_access WHERE memory_id=?", id).Scan(&at); err != nil || at.Valid {
-		t.Fatalf("incorrect_at=%v err=%v", at, err)
+	if f.m.mode != modeConfirmMemory || !strings.Contains(ansi.Strip(f.m.View()), "clear the incorrect flag on memory #") {
+		t.Fatalf("f: mode=%v view=%s", f.m.mode, f.m.View())
+	}
+	f.key("n")
+	if f.m.mode != modeNormal || !incorrectAt().Valid {
+		t.Fatalf("n: mode=%v incorrect_at=%v", f.m.mode, incorrectAt())
+	}
+	f.key("f")
+	f.key("y")
+	if f.m.mode != modeNormal || incorrectAt().Valid {
+		t.Fatalf("y: mode=%v incorrect_at=%v", f.m.mode, incorrectAt())
 	}
 	if strings.Contains(ansi.Strip(f.m.renderStream()), "incorrect") {
 		t.Fatal("stream still shows the flag")
 	}
+}
+
+func TestRestoreAndClearPromptWithoutLoadedStats(t *testing.T) {
+	for _, key := range []string{"R", "f"} {
+		f, _ := onMemory(t)
+		delete(f.m.memStats, "dev-notes")
+		f.key(key)
+		if f.m.mode != modeConfirmMemory {
+			t.Fatalf("%s: mode=%v toast=%q", key, f.m.mode, f.m.toast)
+		}
+	}
+}
+
+func TestRestoreConfirmAfterMemoryDeleted(t *testing.T) {
+	f, id := onMemory(t)
+	f.pruneMem(t, id)
+	f.key("R")
+	if f.m.mode != modeConfirmMemory {
+		t.Fatalf("mode=%v", f.m.mode)
+	}
+	if err := f.ab.DeleteMemoryAny(f.sam, id); err != nil {
+		t.Fatal(err)
+	}
+	f.key("y")
+	if f.m.mode != modeNormal || !strings.HasPrefix(f.m.toast, "restore:") {
+		t.Fatalf("mode=%v toast=%q", f.m.mode, f.m.toast)
+	}
+}
+
+func TestRestoreAndClearDeniedByHookToast(t *testing.T) {
+	cfg := testConfig(t)
+	cfg.InspectionCommand = []string{hookScriptTUI(t, `if grep -q -e restore_memory -e clear_memory_incorrect; then
+  echo '{"allow": false, "reason": "no way"}'
+else
+  echo '{"allow": true}'
+fi
+`)}
+	f, id := onMemoryWith(t, cfg)
+	f.pruneMem(t, id)
+	f.key("R")
+	f.key("y")
+	if !strings.Contains(f.m.toast, "rejected by inspection hook") {
+		t.Fatalf("restore toast=%q", f.m.toast)
+	}
+	if _, err := f.ab.GetMemory(f.sam, id); err == nil {
+		t.Fatal("denied restore unpruned the memory")
+	}
+	f2, id2 := onMemoryWith(t, cfg)
+	f2.flagMem(t, id2)
+	f2.key("f")
+	f2.key("y")
+	if !strings.Contains(f2.m.toast, "rejected by inspection hook") {
+		t.Fatalf("clear toast=%q", f2.m.toast)
+	}
+	var at sql.NullInt64
+	if err := rawDB(t, f2.c.cfg).QueryRow("SELECT incorrect_at FROM memory_access WHERE memory_id=?", id2).Scan(&at); err != nil || !at.Valid {
+		t.Fatalf("denied clear removed the flag: %v err=%v", at, err)
+	}
+}
+
+// hookScriptTUI writes an inspection hook script (skipped on Windows).
+func hookScriptTUI(t *testing.T, body string) string {
+	t.Helper()
+	if runtime.GOOS == "windows" {
+		t.Skip("inspection command fixtures are /bin/sh scripts")
+	}
+	p := filepath.Join(t.TempDir(), "hook.sh")
+	if err := os.WriteFile(p, []byte("#!/bin/sh\n"+body), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	return p
 }
 
 func TestDeleteMemoryKeyConfirms(t *testing.T) {

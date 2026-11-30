@@ -27,7 +27,7 @@ const (
 	modeHelp
 	modeConfirmChannel // d on the channel list; y deletes, anything else cancels
 	modeAssign         // a in a task list: pick who the cursor task goes to
-	modeConfirmMemory  // x on a memory row; y deletes, anything else cancels
+	modeConfirmMemory  // x, R or f on a memory row; y deletes, restores or clears the flag, anything else cancels
 )
 
 // pane is the focused main-screen region; tab and shift+tab cycle them
@@ -134,6 +134,7 @@ type Model struct {
 	confirmMem struct {
 		id        int64
 		ch, title string
+		action    memAction
 	}
 	health     healthState
 	helpScroll int
@@ -663,15 +664,11 @@ func (m *Model) updateNormal(msg tea.Msg) tea.Cmd {
 	case "/":
 		return m.openSearch()
 	case "R":
-		return m.restoreMemory()
+		return m.askMemory(memRestore)
 	case "f":
-		return m.clearIncorrect()
+		return m.askMemory(memClearFlag)
 	case "x":
-		if r, ok := m.cursorMemory(); ok {
-			m.confirmMem.id, m.confirmMem.ch = *r.MemoryID, r.Channel
-			m.confirmMem.title = memTitle(r)
-			m.mode = modeConfirmMemory
-		}
+		return m.askMemory(memDelete)
 	case ".":
 		return m.stepVersion(true)
 	case ",":

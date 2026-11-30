@@ -126,6 +126,8 @@ Human decisions (Eric, 2026-11-29), from `docs/superpowers/specs/2026-11-29-pre-
 
 22. **Human decisions (Eric, 2026-11-29; decisions 5 and 8): flagged-last is applied before the candidate ceiling in every mode.** Text, tags-only and semantic search all order flagged memories last before the `searchPageMax` (1000) cut, so flagged rows never displace unflagged ones; `both` mode inherits it. Supersedes the fourth clause of item 17.
 
+23. **Human decisions (Eric, 2026-11-29; decisions 2 and 9): TUI `R` and `f` both confirm.** Restore (`R`) and clear the INCORRECT flag (`f`) ask for confirmation the same way delete (`x`) does. On a memory that is not pruned (`R`) or not flagged (`f`), the TUI shows the error at once and does not prompt.
+
 Implementation notes (not human decisions):
 
 - The maintenance tick backfills `memory_access` rows with `grace_from=0`.

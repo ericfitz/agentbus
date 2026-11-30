@@ -66,6 +66,18 @@ func mountFSType(mountinfo, dir string) (fstype string, ok bool) {
 	return fstype, ok
 }
 
+// wslMountRefusal is the Linux half of the boundary check once WSL is known:
+// it refuses abs (absolute, symlink-resolved) when its mount in mountinfo is
+// a Windows drive, 9p or drvfs. A directory no mount matches is allowed.
+// It is not Linux-only code so that macOS runs its tests.
+func wslMountRefusal(mountinfo, abs string) (fs, suggestion string, refused bool) {
+	t, ok := mountFSType(mountinfo, abs)
+	if ok && (t == "9p" || t == "drvfs") {
+		return t + " (a Windows drive mounted in WSL)", "$HOME/.local/share/agentbus", true
+	}
+	return "", "", false
+}
+
 // unescapeMount decodes mountinfo's octal escapes for space, tab, newline
 // and backslash.
 func unescapeMount(s string) string {

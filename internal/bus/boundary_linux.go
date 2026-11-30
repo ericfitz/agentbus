@@ -37,9 +37,5 @@ func platformBoundary(dir string) (fs, suggestion string, refused bool) {
 	if err != nil {
 		return "", "", false
 	}
-	t, ok := mountFSType(string(mi), abs)
-	if ok && (t == "9p" || t == "drvfs") {
-		return t + " (a Windows drive mounted in WSL)", "$HOME/.local/share/agentbus", true
-	}
-	return "", "", false
+	return wslMountRefusal(string(mi), abs)
 }

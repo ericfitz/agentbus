@@ -104,3 +104,41 @@ func TestBoundaryErrorText(t *testing.T) {
 		}
 	}
 }
+
+// TestWSLMountRefusal covers what the Linux platformBoundary decides once
+// WSL is known (#47): a directory on a 9p or drvfs mount is refused with the
+// text the windows-checklist expects, everything else is allowed.
+func TestWSLMountRefusal(t *testing.T) {
+	cases := []struct {
+		dir     string
+		refused bool
+		fs      string
+	}{
+		{"/mnt/c/Users/pat/agentbus-test", true, "9p"},
+		{"/mnt/d/agentbus-test", true, "drvfs"},
+		{"/home/pat/agentbus-test", false, ""},
+		{"/mnt/c/nested/agentbus-test", false, ""}, // ext4 mount nested under 9p
+		{"/mnt/cx/agentbus-test", false, ""},       // not under /mnt/c, falls to /
+	}
+	for _, c := range cases {
+		fs, sug, refused := wslMountRefusal(recordedMountinfo, c.dir)
+		if refused != c.refused {
+			t.Errorf("wslMountRefusal(%q) refused = %v, want %v", c.dir, refused, c.refused)
+			continue
+		}
+		if !refused {
+			continue
+		}
+		if !strings.HasPrefix(fs, c.fs+" (a Windows drive mounted in WSL)") || sug != "$HOME/.local/share/agentbus" {
+			t.Errorf("wslMountRefusal(%q) = %q, %q", c.dir, fs, sug)
+		}
+	}
+	if _, _, refused := wslMountRefusal("", "/mnt/c/x"); refused {
+		t.Fatal("unreadable or empty mountinfo must allow")
+	}
+	err := error(&BoundaryError{Dir: "/mnt/c/x", Filesystem: "9p (a Windows drive mounted in WSL)", Suggestion: "$HOME/.local/share/agentbus"})
+	want := "data directory /mnt/c/x is on 9p (a Windows drive mounted in WSL), across the Windows-WSL boundary: the database must stay on one side (SQLite locking does not work between Windows and WSL processes on one file); use a directory on this side's own disk, for example $HOME/.local/share/agentbus"
+	if err.Error() != want {
+		t.Fatalf("error text changed (update docs/windows-checklist.md):\n got %q\nwant %q", err, want)
+	}
+}

@@ -33,21 +33,110 @@ Passed 2026-10-20 (Eric, Windows 11 ARM VM).
       wake line for a message sent to the session, a newer `wait` for the
       identity ends the older one with exit code 3, and closing the harness
       ends it.
+
+  Setup: two Claude Code sessions, A and B, started in two different
+  repository folders (each registers from its SessionStart hook). Then:
+
+  1. In A: `agentbus status` lists both sessions under `sessions (2):`
+     (`<name> (<context>) since <time>`). Ask A to run `agentbus wait` as a
+     background command (no flags) and to report when it ends.
+  2. In B: send a message to A's inbox with the `send` tool, channel
+     `dm/<A's name>`. A's wait ends with exit code 0 and prints one JSON
+     line (`{"seq":...,"channel":"dm/<A's name>","sender":"<B's name>",...}`).
+     A direct message's `content` and `subject` are blank in that line by
+     design; a message to a subscribed shared channel prints them. A calls
+     `receive` to read it.
+  3. Ask A to start `agentbus wait` in the background, then a second
+     `agentbus wait` in the background. The first ends with exit code 3 and
+     prints nothing.
+  4. Close A (`/exit`, or close its window with a wait still running).
+     From B, check the wait is gone:
+
+     ```powershell
+     Get-Process agentbus -ErrorAction SilentlyContinue | Select-Object Id, StartTime
+     ```
+
+     Only B's MCP server (`agentbus mcp`) and B's waits may remain. A's
+     wait ended with exit code 4 and printed nothing. Exit codes, from
+     `main.go`: 0 woke, 1 `-timeout` elapsed, 2 error, 3 replaced, 4
+     harness gone.
+  5. Independent check of exit 3 without a harness (two PowerShell
+     windows): window 1 runs
+     `agentbus wait -as winprobe -timeout 10m; "exit $LASTEXITCODE"`, then
+     window 2 runs the same command. Window 1 prints `exit 3` and nothing
+     else.
 - [ ] `agentbus unpark` runs as the Claude Code UserPromptSubmit hook that
       `agentbus install` installs: on each prompt it reads the hook JSON from
       stdin, prints nothing, exits 0, and ends a park left by `agentbus park`.
+
+  ```powershell
+  Select-String -Path "$env:USERPROFILE\.claude\settings.json" -Pattern 'agentbus unpark'   # one UserPromptSubmit match
+  $park = Join-Path $env:LOCALAPPDATA 'agentbus\park'    # default data directory; `agentbus status` "data:" shows the real one
+  ```
+
+  In session A (registered): run `agentbus park` (prints `parked <A's
+  name>: only direct messages wake it until it is unparked`, exit 0).
+  `Get-ChildItem $park` shows one file, named by the lowercase base32 of
+  A's name. Submit any prompt in A: `Get-ChildItem $park` now shows no file
+  (the hook ran). Replay the hook by hand from a PowerShell started in A's
+  folder: `'{"cwd":"C:\path\to\A"}' | agentbus unpark; "exit $LASTEXITCODE"`
+  prints only `exit 0`. A terminal stdin is never read, so a bare
+  `agentbus unpark` typed by hand returns at once.
 - [ ] `agentbus park` and `agentbus unpark` without `-as`, run from the
       session's own terminal, resolve that session (`agentbus status` and
       `agentbus identity` agree) and park and unpark it; `park -as <unregistered
       name>` exits 2.
+
+  "The session's own terminal" means a command run by the session itself
+  (ask Claude Code to run it, or type `! agentbus park` at its prompt), so
+  the harness ancestry matches. In A:
+
+  ```powershell
+  agentbus identity          # contains: the name parameter set to "<name>"
+  agentbus status            # sessions list includes <name>
+  agentbus park; "exit $LASTEXITCODE"      # parked <name>: only direct messages wake it ...   exit 0
+  Get-ChildItem (Join-Path $env:LOCALAPPDATA 'agentbus\park')   # one file
+  agentbus unpark; "exit $LASTEXITCODE"    # prints nothing, exit 0; the file is gone
+  agentbus park -as no-such-session; "exit $LASTEXITCODE"
+  ```
+
+  The last command prints `agentbus: "no-such-session" has no live session;
+  register first (or check the name)` to stderr and `exit 2`.
 - [ ] A session started in `%USERPROFILE%` itself registers as
       `<user>-home` (check the case of `<user>` against `whoami`), not the
       bare user name.
+
+  ```powershell
+  cd $env:USERPROFILE
+  claude                      # then, in the session:
+  # ! agentbus identity       -> ... the name parameter set to "<user>-home" ...
+  # ! agentbus status         -> sessions: "  <user>-home (<context>) since ..."
+  whoami                      # DOMAIN\user: <user> is the part after the backslash, same case
+  ```
+
+  `<user>` is `user.Current().Username` after the last backslash
+  (`config.DefaultTUIName`), or `human` if the lookup fails. A
+  `.local\agentbus.json` in the home folder overrides the name, and then
+  this check does not apply.
 - [ ] Sleep and wake (ADR 0023; Windows wake detection is unit-tested
       only): a Claude Code session claims a task, Windows itself sleeps
       (Start, Power, Sleep; not a VM suspend) for over a minute, and after
       the wake the task is still claimed and `agentbus status` shows the
       same names.
+
+  1. In a registered session, create `tasks/winsleep` (`create_channel`),
+     add one task and claim it (`task_claim`). Keep the session running:
+     ADR 0023 detects the wake from a long-running process (its MCP
+     server).
+  2. `agentbus status > $env:TEMP\before.txt`, then put Windows to sleep for
+     more than a minute.
+  3. After the wake, wait about 15 seconds (heartbeat interval 10 s), then
+     `agentbus status > $env:TEMP\after.txt; fc.exe $env:TEMP\before.txt $env:TEMP\after.txt`.
+     The `sessions (n):` names are the same (the `since` times and the
+     maintenance line may differ). Ask the session to run `task_list` on
+     `tasks/winsleep`: the task is still `in_progress`, owned by the
+     session. Failure signature: the task is `pending` again, or a session
+     name gained a numeric suffix.
 
 ## Harness checks (park, ADR 0025)
 
@@ -86,41 +175,180 @@ Hypervisor.framework; enable it for the Windows 11 ARM guest in UTM 4.7.4
 and confirm `wsl --install` succeeds. If UTM does not expose it, use a physical Windows
 machine or a cloud Windows VM with nested virtualization.
 
+Source: `internal/bus/boundary*.go`. `bus.Open` creates the directory and
+then refuses it, so a refused run leaves an empty `agentbus-test` folder
+(delete it). The refusal goes to stderr with exit code 1:
+`agentbus: data directory <dir> is on <what>, across the Windows-WSL
+boundary: the database must stay on one side (SQLite locking does not work
+between Windows and WSL processes on one file); use a directory on this
+side's own disk, for example <suggestion>`. The decision logic is covered
+on macOS and Linux by `TestMountFSType`, `TestWSLMountRefusal`,
+`TestWSLPathRefusal`, `TestIsWSL` and `TestBoundaryErrorText`; these checks
+add the real mount table, the real `WNetGetConnectionW` and real symlink
+resolution.
+
+Install the Linux build matching the guest (arm64 on an ARM guest) inside
+WSL per docs/install.md, then `agentbus version`.
+
 - [ ] In WSL: `findmnt -T /mnt/c -o FSTYPE` reports `9p` (or `drvfs`);
       record the value here: ______.
+
+  ```bash
+  findmnt -n -T /mnt/c -o FSTYPE     # expect 9p (drvfs on older WSL builds)
+  ```
 - [ ] In WSL: `AGENTBUS_DATA_DIR=/mnt/c/Users/<you>/agentbus-test agentbus status`
       refuses with the boundary error naming the filesystem.
+
+  ```bash
+  WINUSER="$(cmd.exe /c 'echo %USERNAME%' 2>/dev/null | tr -d '\r')"
+  AGENTBUS_DATA_DIR="/mnt/c/Users/$WINUSER/agentbus-test" agentbus status; echo "exit $?"
+  ```
+
+  Expect stderr `agentbus: data directory /mnt/c/Users/<you>/agentbus-test is
+  on 9p (a Windows drive mounted in WSL), across the Windows-WSL boundary:
+  ... for example $HOME/.local/share/agentbus` and `exit 1` (`drvfs (a
+  Windows drive mounted in WSL)` if the first check reported drvfs).
+  Control, which must exit 0 and print a `data:` line:
+  `AGENTBUS_DATA_DIR=$HOME/agentbus-test agentbus status; echo "exit $?"`.
+  Clean up: `rmdir "/mnt/c/Users/$WINUSER/agentbus-test"; rm -rf ~/agentbus-test`.
 - [ ] Native Windows: `$env:AGENTBUS_DATA_DIR='\\wsl.localhost\<distro>\home\<you>\agentbus-test'; agentbus status`
       refuses with the boundary error.
+
+  ```powershell
+  wsl -l -q                                   # the distro name
+  wsl -d <distro> -- true                     # make sure it is running
+  $env:AGENTBUS_DATA_DIR = '\\wsl.localhost\<distro>\home\<you>\agentbus-test'
+  agentbus status; "exit $LASTEXITCODE"
+  ```
+
+  Expect `agentbus: data directory \\wsl.localhost\<distro>\home\<you>\agentbus-test
+  is on a WSL distribution's filesystem
+  (\\wsl.localhost\<distro>\home\<you>\agentbus-test), across the Windows-WSL
+  boundary: ... for example %LocalAppData%\agentbus` and `exit 1`.
+  `\\wsl$\<distro>\...` is refused the same way. Control:
+  `$env:AGENTBUS_DATA_DIR = "$env:TEMP\agentbus-test"; agentbus status`
+  exits 0.
 - [ ] Native Windows, a drive mapped to `\\wsl.localhost\<distro>` (`net use
-      W: \\wsl.localhost\<distro>`): `$env:AGENTBUS_DATA_DIR='W:\agentbus-test'; agentbus status`
+      W: \\wsl.localhost\<distro>`): `$env:AGENTBUS_DATA_DIR='W:\home\<you>\agentbus-test'; agentbus status`
       refuses.
+
+  ```powershell
+  net use W: \\wsl.localhost\<distro>
+  $env:AGENTBUS_DATA_DIR = 'W:\home\<you>\agentbus-test'
+  agentbus status; "exit $LASTEXITCODE"
+  net use W: /delete
+  Remove-Item Env:AGENTBUS_DATA_DIR
+  ```
+
+  Use a folder under your WSL home, not the drive root: a normal user
+  cannot create folders in a distro's root, so the run would fail on
+  directory creation before the boundary check. Expect `agentbus: data
+  directory W:\home\<you>\agentbus-test is on drive W:, mapped to
+  \\wsl.localhost\<distro> (a WSL distribution's filesystem), across the
+  Windows-WSL boundary: ...` and `exit 1`.
 
 ## Packaging
 
 - [ ] `scoop bucket add ericfitz https://github.com/ericfitz/scoop-bucket && scoop install agentbus`
       installs; `scoop update agentbus` after stopping sessions upgrades.
+
+  ```powershell
+  scoop bucket add ericfitz https://github.com/ericfitz/scoop-bucket
+  scoop install agentbus
+  agentbus version; "exit $LASTEXITCODE"       # the latest release, exit 0
+  scoop list agentbus
+  # once a newer release exists, with every agentbus process stopped (sessions, waits, the TUI):
+  Get-Process agentbus -ErrorAction SilentlyContinue    # expect nothing
+  scoop update; scoop update agentbus
+  agentbus version
+  ```
+
+  The manifest (`release/agentbus.scoop.json.tmpl`, published as
+  `bucket/agentbus.json`) has `bin: agentbus.exe` and 64bit and arm64 URLs,
+  so `scoop install` picks the guest's architecture. Scoop cannot replace
+  a running exe, hence the stop-first note.
 - [ ] Before pushing new manifests to winget-pkgs, from an elevated
       terminal once: `winget settings --enable LocalManifestFiles`; then
       from a terminal that is not elevated (accept its one UAC prompt)
       `powershell -ExecutionPolicy Bypass -File release\test-winget.ps1 -ManifestDir release\winget\<version>`
       passes (validate, install for x64 and arm64, bare run exits 0,
-      version, Defender scan, uninstall with nothing left).
+      version, PE machine type, Defender scan, uninstall with nothing left).
+
+  ```powershell
+  # elevated, once
+  winget settings --enable LocalManifestFiles
+  # not elevated, from the repository root
+  powershell -ExecutionPolicy Bypass -File release\test-winget.ps1 -SelfTest
+  powershell -ExecutionPolicy Bypass -File release\test-winget.ps1 -ManifestDir release\winget\<version>
+  # after a failed or interrupted run:
+  powershell -ExecutionPolicy Bypass -File release\test-winget.ps1 -Cleanup -ManifestDir release\winget\<version>
+  ```
+
+  `release\winget\` holds only 1.16.0 (ManifestVersion 1.12.0, which
+  winget-pkgs now rejects) and 1.17.0 (1.28.0). komac-submitted releases
+  leave no folder, so for a newer version build one by hand as in the next
+  item and point `-ManifestDir` at it. Expect every step to print PASS and
+  the script to exit 0 (the script's header lists the steps and time
+  limits; `-TimeoutScale 2` helps on a slow VM).
 - [ ] When `release.sh` prints "not submitting to winget" (komac would
       write a ManifestVersion older than winget-pkgs accepts), submit by
-      hand: copy the previous `release\winget\<version>` folder to the new
-      version; update `PackageVersion`, the installer URLs and
-      `InstallerSha256` values (from the release's `SHA256SUMS`),
-      `ReleaseDate`, `ReleaseNotes` and `ReleaseNotesUrl`; run
+      hand: copy the latest `release\winget\<version>` folder (1.17.0 or
+      newer, not 1.16.0) to the new version; update `PackageVersion`, the
+      installer URLs and `InstallerSha256` values (from the release's
+      `SHA256SUMS`), `ReleaseDate`, `ReleaseNotes` and `ReleaseNotesUrl`;
+      keep every `ManifestVersion` at 1.28.0 or later
+      (`WINGET_MIN_MANIFEST_VERSION` in `release.sh`); run
       `release\test-winget.ps1` on it as above; then sync your fork
       (`gh repo sync ericfitz/winget-pkgs`), commit the folder to a
       branch of it under
       `manifests/e/ericfitz/agentbus/<version>/` and open the pull request
       titled `New version: ericfitz.agentbus version <version>`.
+
+  ```powershell
+  gh release download v<version> --repo ericfitz/agentbus --pattern SHA256SUMS
+  Select-String 'windows' SHA256SUMS         # the two InstallerSha256 values
+  gh repo sync ericfitz/winget-pkgs
+  gh pr create --repo microsoft/winget-pkgs --head ericfitz:<branch> --title 'New version: ericfitz.agentbus version <version>' --body 'New version of ericfitz.agentbus.'
+  ```
+
+  Only needed when the warning appears. The 1.20.0 through 1.23.0 pull
+  requests merged through komac, so this path has not been run end to end.
 - [ ] `winget install ericfitz.agentbus` installs once the package is
       published.
+
+  ```powershell
+  winget install ericfitz.agentbus
+  winget list agentbus                         # shows Id ericfitz.agentbus and the version just installed
+  agentbus version; "exit $LASTEXITCODE"       # exit 0
+  winget uninstall ericfitz.agentbus
+  ```
+
+  The package is published (1.23.0 merged 2026-11-30 in
+  microsoft/winget-pkgs). Open a new terminal after the install: winget
+  adds the alias under `%LocalAppData%\Microsoft\WinGet\Links`.
 - [ ] On a release made with `--windows-signing=on`:
       `Get-AuthenticodeSignature .\agentbus.exe` reports `Valid` with the
       expected signer, for the arm64 binary in the VM and for the amd64
       binary (downloaded zip), and SmartScreen does not warn on first run
       (it may warn until the signing identity has reputation).
+
+  Signing is set up (docs/release-signing.md; organization validation
+  approved 2026-11-30), but no release has been made with `on` yet. CI
+  already checks `Valid`, the signer common name and a timestamp
+  (`verify-signature` in `release-build.yml`); this check confirms it on a
+  real download.
+
+  ```powershell
+  gh release download v<version> --repo ericfitz/agentbus --pattern 'agentbus-v*-windows-*.zip' --dir $env:TEMP\sigtest
+  Expand-Archive "$env:TEMP\sigtest\agentbus-v<version>-windows-arm64.zip" "$env:TEMP\sigtest\arm64"
+  Expand-Archive "$env:TEMP\sigtest\agentbus-v<version>-windows-amd64.zip" "$env:TEMP\sigtest\amd64"
+  foreach ($a in 'arm64','amd64') {
+    $s = Get-AuthenticodeSignature "$env:TEMP\sigtest\$a\agentbus.exe"
+    "$a  $($s.Status)  $($s.SignerCertificate.Subject)  timestamp: $($null -ne $s.TimeStamperCertificate)"
+  }
+  ```
+
+  Expect `Valid` for both, a subject containing `CN=Trojan Unicorn
+  Ventures LLC`, and `timestamp: True`. For SmartScreen, download the zip in
+  a browser (the Mark of the Web), extract it, and double-click
+  `agentbus.exe` in Explorer; note whether a warning appears.

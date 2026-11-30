@@ -1,10 +1,6 @@
 package bus
 
 import (
-	"encoding/json"
-	"net/http"
-	"net/http/httptest"
-	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -88,23 +84,7 @@ func TestTombstonedTaskRevisionKeepsNoVector(t *testing.T) {
 // record across claims and releases, so the text is not sent again.
 func TestRejectedTaskTextIsNotResentOnClaim(t *testing.T) {
 	var badInputs atomic.Int64
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		var req struct {
-			Input []string `json:"input"`
-		}
-		_ = json.NewDecoder(r.Body).Decode(&req)
-		var data []map[string]any
-		for i, s := range req.Input {
-			if strings.Contains(s, "BAD") {
-				badInputs.Add(1)
-				http.Error(w, `{"error":{"message":"input is too long"}}`, http.StatusBadRequest)
-				return
-			}
-			data = append(data, map[string]any{"index": i, "embedding": []float64{1, 0, 0}})
-		}
-		_ = json.NewEncoder(w).Encode(map[string]any{"data": data})
-	}))
-	defer srv.Close()
+	srv := rejectBADServer(t, &badInputs)
 	b := newEmbedBus(t, srv.URL)
 	sam := reg(t, b, "Sam")
 	_, _ = b.CreateChannel(sam, "dev", "ordinary")
@@ -202,22 +182,7 @@ func TestWriteTaskRevisionMissingOldRowIsChanged(t *testing.T) {
 // #55: deleting a task whose text the endpoint rejected must not leave the
 // rejection record on the tombstoned rows.
 func TestDeletedTaskKeepsNoFailureRow(t *testing.T) {
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		var req struct {
-			Input []string `json:"input"`
-		}
-		_ = json.NewDecoder(r.Body).Decode(&req)
-		var data []map[string]any
-		for i, s := range req.Input {
-			if strings.Contains(s, "BAD") {
-				http.Error(w, `{"error":{"message":"input is too long"}}`, http.StatusBadRequest)
-				return
-			}
-			data = append(data, map[string]any{"index": i, "embedding": []float64{1, 0, 0}})
-		}
-		_ = json.NewEncoder(w).Encode(map[string]any{"data": data})
-	}))
-	defer srv.Close()
+	srv := rejectBADServer(t, nil)
 	b := newEmbedBus(t, srv.URL)
 	sam := reg(t, b, "Sam")
 	_, _ = b.CreateChannel(sam, "dev", "ordinary")

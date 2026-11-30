@@ -10,6 +10,34 @@ import (
 	"testing"
 )
 
+// rejectBADServer is an embeddings endpoint that answers 400 "input is too
+// long" for any request containing the text "BAD" and a unit vector per input
+// otherwise. When bad is non-nil it counts the requests it rejected. The
+// server closes with the test.
+func rejectBADServer(t *testing.T, bad *atomic.Int64) *httptest.Server {
+	t.Helper()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Input []string `json:"input"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		var data []map[string]any
+		for i, s := range req.Input {
+			if strings.Contains(s, "BAD") {
+				if bad != nil {
+					bad.Add(1)
+				}
+				http.Error(w, `{"error":{"message":"input is too long"}}`, http.StatusBadRequest)
+				return
+			}
+			data = append(data, map[string]any{"index": i, "embedding": []float64{1, 0, 0}})
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"data": data})
+	}))
+	t.Cleanup(srv.Close)
+	return srv
+}
+
 // embedUntilDone runs embedBatch until it embeds nothing more or fails.
 func embedUntilDone(t *testing.T, b *Bus) error {
 	t.Helper()
@@ -28,22 +56,7 @@ func embedUntilDone(t *testing.T, b *Bus) error {
 // rejected row is recorded and left out of the backlog, the rest embed,
 // and the backlog drains to 0 with the rejection counted.
 func TestEmbedRejectedRowIsSkippedNotBlocking(t *testing.T) {
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		var req struct {
-			Input []string `json:"input"`
-		}
-		_ = json.NewDecoder(r.Body).Decode(&req)
-		var data []map[string]any
-		for i, s := range req.Input {
-			if strings.Contains(s, "BAD") {
-				http.Error(w, `{"error":{"message":"input is too long"}}`, http.StatusBadRequest)
-				return
-			}
-			data = append(data, map[string]any{"index": i, "embedding": []float64{1, 0, 0}})
-		}
-		_ = json.NewEncoder(w).Encode(map[string]any{"data": data})
-	}))
-	defer srv.Close()
+	srv := rejectBADServer(t, nil)
 	b := newEmbedBus(t, srv.URL)
 	sam := reg(t, b, "Sam")
 	_, _ = b.CreateChannel(sam, "mem", "memory")
@@ -221,22 +234,7 @@ func TestEmbedRowRetryKeepsProgressOnLaterFailure(t *testing.T) {
 // #55: editing or deleting a memory whose text the endpoint rejected must not
 // leave the rejection record on the tombstoned row.
 func TestEditedAndDeletedMemoryKeepNoFailureRow(t *testing.T) {
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		var req struct {
-			Input []string `json:"input"`
-		}
-		_ = json.NewDecoder(r.Body).Decode(&req)
-		var data []map[string]any
-		for i, s := range req.Input {
-			if strings.Contains(s, "BAD") {
-				http.Error(w, `{"error":{"message":"input is too long"}}`, http.StatusBadRequest)
-				return
-			}
-			data = append(data, map[string]any{"index": i, "embedding": []float64{1, 0, 0}})
-		}
-		_ = json.NewEncoder(w).Encode(map[string]any{"data": data})
-	}))
-	defer srv.Close()
+	srv := rejectBADServer(t, nil)
 	b := newEmbedBus(t, srv.URL)
 	sam := reg(t, b, "Sam")
 	_, _ = b.CreateChannel(sam, "mem", "memory")
@@ -248,8 +246,8 @@ func TestEditedAndDeletedMemoryKeepNoFailureRow(t *testing.T) {
 		}
 		return n
 	}
-	var total int
 	rejectedCount := func() int {
+		var total int
 		if err := b.db.QueryRow("SELECT count(*) FROM embed_failures").Scan(&total); err != nil {
 			t.Fatal(err)
 		}

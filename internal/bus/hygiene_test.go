@@ -874,7 +874,7 @@ func TestExportMemories(t *testing.T) {
 	}
 }
 
-// TestRestoreRefreshesAccessedAt (#58 item 1, decision 1): a restore also
+// TestRestoreRefreshesAccessedAt (#58 item 2, decision 1): a restore also
 // refreshes accessed_at, so a memory restored near ADR 0013's expiry gets a
 // full period instead of being hard-deleted on the next tick.
 func TestRestoreRefreshesAccessedAt(t *testing.T) {

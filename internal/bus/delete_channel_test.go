@@ -131,7 +131,7 @@ func TestReceiveDropsOrphanedSubscription(t *testing.T) {
 	}
 }
 
-// TestDeleteChannelDropsMemoryAccess (#58 item 5): deleting a memory channel
+// TestDeleteChannelDropsMemoryAccess (#58 item 3): deleting a memory channel
 // removes its memories' memory_access rows, pruned or not, and only those.
 func TestDeleteChannelDropsMemoryAccess(t *testing.T) {
 	b, sam, _ := memBus(t)

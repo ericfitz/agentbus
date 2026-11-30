@@ -75,9 +75,9 @@ steps.
 
 The release zips also carry a `README.txt`, but unzipping one does not
 install agentbus: the harnesses start `agentbus.exe` by name. On Windows,
-`agentbus install` and `agentbus config` (any form, including `--dry-run`) refuse to run unless the
-`agentbus` that `PATH` resolves is the binary you ran, and its message
-gives the install script command.
+`agentbus install` and `agentbus config` (any form, including `--dry-run`)
+refuse to run unless the `agentbus` that `PATH` resolves is the binary you
+ran, and its message gives the install script command.
 
 | Variable | Meaning |
 |---|---|
@@ -347,15 +347,15 @@ inactivity periods: the TUI marks a task channel idle in its rail after
 `task_idle_hours` with no task activity; the maintenance tick deletes a
 task channel, with all its tasks, after `task_expiry_hours` with none; and
 it tombstones a memory that no `get_memory` call, `search` hit, `USED`
-report or TUI restore has touched for `memory_expiry_hours`. 0 disables the corresponding rule;
-negative values are rejected.
+report or TUI restore has touched for `memory_expiry_hours`. 0 disables the
+corresponding rule; negative values are rejected.
 
 Two more rules (#53, ADR 0033) soft-prune a memory: the maintenance tick marks
 it pruned, agents then get `not_found` for it exactly as for a deleted one (a
 `send` whose `reply_to` names it is refused like a missing seq, and
-`list_channels` does not count it),
-and the TUI still shows it, dimmed, with `R` to restore and `x` to delete. A
-pruned memory is still hard-deleted by the `memory_expiry_hours` rule.
+`list_channels` does not count it), and the TUI still shows it, dimmed, with
+`R` to restore and `x` to delete. A pruned memory is still hard-deleted by
+the `memory_expiry_hours` rule.
 `memory_noise_grace_hours` (default 720, 30 days) and `memory_noise_serves`
 (default 20) are the noise rule: a memory that has never been reported `USED`,
 is older than the grace period (counted from its creation, last edit or last
@@ -366,7 +366,10 @@ days) and `memory_incorrect_prune_serves` (default 5) are the incorrect rule:
 a memory flagged `INCORRECT` for more than that many hours, served more than
 that many times since the flag, with no `USED` since, is pruned with reason
 `incorrect`; an `edit_memory` clears the flag. Hours range 0-87600 and serves
-0-1000000. Either key of a rule at 0 disables that rule. `memory_feedback`, the TUI restore and the TUI clear-flag run the inspection hook (operations `memory_feedback`, `restore_memory` and `clear_memory_incorrect`) before writing; a denial leaves the memory unchanged.
+0-1000000. Either key of a rule at 0 disables that rule. `memory_feedback`,
+the TUI restore and the TUI clear-flag run the inspection hook (operations
+`memory_feedback`, `restore_memory` and `clear_memory_incorrect`) before
+writing; a denial leaves the memory unchanged.
 
 `status_history_count` (default 20, range 1-200) is how many statuses
 `set_status` keeps per identity; older ones are dropped, and the TUI's status

@@ -86,6 +86,7 @@ decisions; they are recorded so the spec and the plan agree:
     memory's seq still succeeds; `memory_feedback`, restore and clear-flag
     do not run the inspection hook (the TUI delete does); the flagged-last
     ordering applies within text search's existing 1000-candidate ceiling.
+    (Superseded by items 20 to 22 in the 2026-11-29 amendment below.)
 
 Human decision during execution (Eric, 2026-11-27):
 
@@ -112,25 +113,59 @@ Human decision during execution (Eric, 2026-11-27):
   hard-deletes a pruned memory, counted from its last access or restore.
 - The human gets restore (`R`), clear-flag (`f`) and delete (`x`) in the TUI,
   and `agentbus export-memories` for later analysis of which memories pay off.
-- Known gaps accepted for a follow-up issue are listed in item 17 above.
+- Known gaps accepted for a follow-up issue are listed in item 17 above
+  (superseded by items 20 to 22 in the amendment below).
 
 ## Amendment (2026-11-29): pre-1.23.0 fixes
 
-Human decisions (Eric, 2026-11-29), from `docs/superpowers/specs/2026-11-29-pre-1.23-fixes-design.md`. Numbering continues the list above.
+Human decisions (Eric, 2026-11-29), from
+`docs/superpowers/specs/2026-11-29-pre-1.23-fixes-design.md`. Numbering
+continues the list above.
 
-19. **Human decision (Eric, 2026-11-29): restore refreshes `accessed_at`.** A TUI restore also sets `accessed_at` to now, so a restored memory gets a full ADR 0013 expiry period instead of being hard-deleted on the next tick. Item 12 in full: a TUI restore clears the pruned state and the INCORRECT flag, restarts the grace period (item 15) and refreshes `accessed_at`. Clearing the flag was in the spec's design section and missing from item 12.
+19. **Human decision (Eric, 2026-11-29; decision 1): restore refreshes
+    `accessed_at`.** A TUI restore also sets `accessed_at` to now, so a
+    restored memory gets a full ADR 0013 expiry period instead of being
+    hard-deleted on the next tick. Item 12 in full: a TUI restore clears the
+    pruned state and the INCORRECT flag, restarts the grace period (item 15)
+    and refreshes `accessed_at`. Clearing the flag was in the spec's design
+    section and missing from item 12.
 
-20. **Human decision (Eric, 2026-11-29): the inspection hook runs on feedback, restore and clear-flag.** `memory_feedback` (operation `memory_feedback`), TUI restore (`restore_memory`) and TUI clear-flag (`clear_memory_incorrect`) all run the configured inspection hook before writing; a denial aborts the write, like the TUI delete. Supersedes the third clause of item 17.
+20. **Human decision (Eric, 2026-11-29; decision 4): the inspection hook runs
+    on feedback, restore and clear-flag.** `memory_feedback` (operation
+    `memory_feedback`), TUI restore (`restore_memory`) and TUI clear-flag
+    (`clear_memory_incorrect`) all run the configured inspection hook before
+    writing; a denial aborts the write, like the TUI delete. Supersedes the
+    third clause of item 17.
 
-21. **Human decisions (Eric, 2026-11-29): `reply_to` a pruned memory is rejected; pruned memories leave agent counts only.** (a) **`reply_to` a pruned memory is rejected.** `send` treats a pruned memory like a missing seq: `not_found`, same message text as a missing seq, so it reveals nothing. A restored memory is a valid target again. Supersedes the second clause of item 17. (b) Decision 7: **Pruned memories leave agent counts only.** MCP `list_channels` excludes pruned memories from message counts; the human counts (`StatusReport`: TUI header, `agentbus status`, the channel-delete prompt) keep them. Supersedes the first clause of item 17.
+21. **Human decisions (Eric, 2026-11-29): `reply_to` a pruned memory is
+    rejected; pruned memories leave agent counts only.** (a) Decision 3:
+    **`reply_to` a pruned memory is rejected.** `send` treats a pruned memory
+    like a missing seq: `not_found`, same message text as a missing seq, so it
+    reveals nothing. A restored memory is a valid target again. Supersedes the
+    second clause of item 17. (b) Decision 7: **Pruned memories leave agent
+    counts only.** MCP `list_channels` excludes pruned memories from message
+    counts; the human counts (`StatusReport`: TUI header, `agentbus status`,
+    the channel-delete prompt) keep them. Supersedes the first clause of item
+    17.
 
-22. **Human decisions (Eric, 2026-11-29; decisions 5 and 8): flagged-last is applied before the candidate ceiling in every mode.** Text, tags-only and semantic search all order flagged memories last before the `searchPageMax` (1000) cut, so flagged rows never displace unflagged ones; `both` mode inherits it. Supersedes the fourth clause of item 17.
+22. **Human decisions (Eric, 2026-11-29; decisions 5 and 8): flagged-last is
+    applied before the candidate ceiling in every mode.** Text, tags-only and
+    semantic search all order flagged memories last before the `searchPageMax`
+    (1000) cut, so flagged rows never displace unflagged ones; `both` mode
+    inherits it. Supersedes the fourth clause of item 17.
 
-23. **Human decisions (Eric, 2026-11-29; decisions 2 and 9): TUI `R` and `f` both confirm.** Restore (`R`) and clear the INCORRECT flag (`f`) ask for confirmation the same way delete (`x`) does. On a memory that is not pruned (`R`) or not flagged (`f`), the TUI shows the error at once and does not prompt.
+23. **Human decisions (Eric, 2026-11-29; decisions 2 and 9): TUI `R` and `f`
+    both confirm.** Restore (`R`) and clear the INCORRECT flag (`f`) ask for
+    confirmation the same way delete (`x`) does. On a memory that is not
+    pruned (`R`) or not flagged (`f`), the TUI shows the error at once and
+    does not prompt.
 
 Implementation notes (not human decisions):
 
 - The maintenance tick backfills `memory_access` rows with `grace_from=0`.
 - Deleting a channel removes its memories' `memory_access` rows.
-- Hook payloads: `memory_feedback` sends `{"items": [...]}`, `restore_memory` sends `{"restore": id}`, `clear_memory_incorrect` sends `{"clear_incorrect": id}` (the shape follows `delete_memory`'s `{"delete": id}`).
-- `memory_feedback` validates first, then runs the hook, then charges the rate limit; it echoes at most 64 runes of a rejected verdict.
+- Hook payloads: `memory_feedback` sends `{"items": [...]}`, `restore_memory`
+  sends `{"restore": id}`, `clear_memory_incorrect` sends `{"clear_incorrect":
+  id}` (the shape follows `delete_memory`'s `{"delete": id}`).
+- `memory_feedback` validates first, then runs the hook, then charges the rate
+  limit; it echoes at most 64 runes of a rejected verdict.

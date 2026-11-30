@@ -254,7 +254,7 @@ func (b *Bus) ChannelMemoryStats(as, channel string) (map[int64]MemoryStats, err
 // RestoreMemory clears pruned_at, pruned_reason and the INCORRECT flag (all
 // three columns), restarts the grace period (grace_from=now and
 // grace_served_base=served_count) and refreshes accessed_at, so the memory
-// gets a full ADR 0013 expiry period (ADR 0033 decision 1). The counters
+// gets a full ADR 0013 expiry period (ADR 0033 item 19). The counters
 // stay. Human-facing only: never registered as an MCP tool.
 func (b *Bus) RestoreMemory(as string, id int64) error {
 	now := b.nowMs()

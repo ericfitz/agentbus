@@ -141,3 +141,12 @@ update the variables. The workflow is unchanged either way.
 so in their notes, and that `Get-AuthenticodeSignature` is the way to tell
 whether a Windows binary is signed. The Documentation text above is kept as
 originally written.
+
+## Implementation note (2026-11-30, human decision by Eric)
+
+Identity validation was completed for the organization, Trojan Unicorn
+Ventures LLC, not the individual: the signer name on the certificate is the
+company, the account lives in the company's Azure subscription, and
+`AUTHENTICODE_SIGNER` is `Trojan Unicorn Ventures LLC`. The text above that
+says "individual" is kept as originally written; `docs/release-signing.md`
+records the current objects.

@@ -1,8 +1,8 @@
 # Authenticode signing of the Windows binaries
 
 The Windows release binaries can be signed with Authenticode through
-Microsoft Artifact Signing (formerly Trusted Signing), Basic plan, in the
-maintainer's personal Azure subscription. Signing runs inside the
+Microsoft Artifact Signing (formerly Trusted Signing), Basic plan, in
+Trojan Unicorn Ventures LLC's Azure subscription. Signing runs inside the
 `package-windows` job of `.github/workflows/release-build.yml` with OIDC
 federation: no signing secret is stored anywhere. Whether a release is
 signed is chosen per release with `release/release.sh <tag>
@@ -12,6 +12,24 @@ The workflow signs with `Azure/artifact-signing-action`, the renamed
 `azure/trusted-signing-action` (the old name redirects; the workflow pins
 the commit by SHA).
 
+## Current setup (2026-11-30)
+
+Organization validation for Trojan Unicorn Ventures LLC was approved
+2026-11-30 (valid to 2029-01-25). The signer is the company, so
+`AUTHENTICODE_SIGNER` is `Trojan Unicorn Ventures LLC`.
+
+| Object | Value |
+|---|---|
+| Subscription | `351680fd-e197-4177-a646-54fefe2c99bf` (tenant `microsoftefitz.onmicrosoft.com`) |
+| Resource group | `rg-codesigning` |
+| Artifact Signing account | `trojanunicornsigning` (Basic, East US, endpoint `https://eus.codesigning.azure.net/`) |
+| Certificate profile | `agentbus-release` (Public Trust, no program type, no street address or postal code) |
+| Entra app | `agentbus-release-signing`, one federated credential `github-release` with subject `repo:ericfitz/agentbus:environment:release` |
+| Role | Artifact Signing Certificate Profile Signer, on the profile only |
+
+Another repository can reuse the account and profile by adding its own
+Entra app (or federated credential) and the same role on the profile.
+
 ## Cost
 
 Basic plan: $9.99 per month for up to 5,000 signatures, billed per account
@@ -20,16 +38,17 @@ the only way to stop billing, and it discards the identity validation.
 
 ## One-time setup
 
-1. In the personal Azure subscription: first register the
+1. In the Azure subscription: first register the
    `Microsoft.CodeSigning` resource provider in the subscription, then
-   create an Artifact Signing account (Basic), complete individual identity
-   validation (the validation email link expires after 7 days), and create a
-   Public Trust certificate profile. The signer name on the certificate is
-   the validated individual identity. Per Microsoft's quickstart:
+   create an Artifact Signing account (Basic), complete identity validation
+   (the validation email link expires after 7 days), and create a Public
+   Trust certificate profile. The signer name on the certificate is the
+   validated identity. Per Microsoft's quickstart:
    - The *Artifact Signing Identity Verifier* role is needed to create the
      identity validation.
    - Individual validation comes from the Azure billing account (Account
-     Type Individual, matching the government ID).
+     Type Individual, matching the government ID); organization validation
+     is done against the registered business.
    - The validated name becomes the certificate's common name, which is the
      value of `AUTHENTICODE_SIGNER`; read it from the certificate profile's
      Certificate subject preview.

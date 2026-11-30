@@ -54,6 +54,14 @@ type (
 		stats   map[int64]bus.MemoryStats
 		err     error
 	}
+	// memActionMsg is the result of a restore, clear-flag or delete run off
+	// the update loop (the inspection hook may be slow).
+	memActionMsg struct {
+		id     int64
+		ch     string
+		action memAction
+		err    error
+	}
 	configEditedMsg struct{ err error }
 	toastClearMsg   struct{ seq int }
 	subscribedMsg   struct {

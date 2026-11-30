@@ -151,7 +151,11 @@ func memLabel(rev string, st bus.MemoryStats, ok bool) string {
 }
 
 // cursorMemory is the stream's cursor row when it is a memory of a memory
-// channel (not a task list or a tag pane).
+// channel (not a task list or a tag pane). The isTagPane check is defence in
+// depth: a memory channel may be named "tags:...", but the rows of such a
+// selection already fail the cursorRow lookup, so removing the check changes
+// no behavior today (TestCursorMemoryRefusesTagPaneNamedChannel pins the
+// outcome, not the guard).
 func (m *Model) cursorMemory() (bus.Message, bool) {
 	if m.pane() != paneStream || m.boardActive() || m.sessSel >= 0 || isTagPane(m.selName()) || !m.memoryChannel(m.selName()) {
 		return bus.Message{}, false
@@ -192,6 +196,11 @@ func (m *Model) askMemory(action memAction) tea.Cmd {
 	if !ok {
 		return nil
 	}
+	if m.memBusy {
+		// One memory action at a time: a second key while the first call
+		// (and its hook) is in flight is dropped, not queued.
+		return m.showToast("a memory action is still running")
+	}
 	id := *r.MemoryID
 	if st, loaded := m.memStats[r.Channel][id]; loaded {
 		switch {
@@ -219,22 +228,48 @@ func (m *Model) updateConfirmMemory(msg tea.Msg) tea.Cmd {
 	if k != "y" {
 		return nil
 	}
-	id, ch := m.confirmMem.id, m.confirmMem.ch
-	idStr := strconv.FormatInt(id, 10)
-	switch m.confirmMem.action {
+	id, ch, action := m.confirmMem.id, m.confirmMem.ch, m.confirmMem.action
+	var run func(b *bus.Bus, as string) error
+	switch action {
 	case memRestore:
-		if err := m.c.b.RestoreMemory(m.c.as, id); err != nil {
-			return m.showToast("restore: " + errText(err))
+		run = func(b *bus.Bus, as string) error { return b.RestoreMemory(as, id) }
+	case memClearFlag:
+		run = func(b *bus.Bus, as string) error { return b.ClearMemoryIncorrect(as, id) }
+	case memDelete:
+		run = func(b *bus.Bus, as string) error { return b.DeleteMemoryAny(as, id) }
+	default:
+		return m.showToast(fmt.Sprintf("unknown memory action %d", action))
+	}
+	// The inspection hook runs inside the bus call and may be slow, so the
+	// call runs off the update loop; memActionMsg applies the result.
+	m.memBusy = true
+	c := m.c
+	return func() tea.Msg {
+		return memActionMsg{id: id, ch: ch, action: action, err: run(c.b, c.as)}
+	}
+}
+
+// applyMemAction applies a finished restore, clear-flag or delete: the toast
+// (error or hint), then the local state and stats reload that the old
+// synchronous path did.
+func (m *Model) applyMemAction(msg memActionMsg) tea.Cmd {
+	m.memBusy = false
+	id, ch := msg.id, msg.ch
+	idStr := strconv.FormatInt(id, 10)
+	switch msg.action {
+	case memRestore:
+		if msg.err != nil {
+			return m.showToast("restore: " + errText(msg.err))
 		}
 		return tea.Batch(m.showHint("restored memory #"+idStr), m.loadMemStats(ch))
 	case memClearFlag:
-		if err := m.c.b.ClearMemoryIncorrect(m.c.as, id); err != nil {
-			return m.showToast("clear flag: " + errText(err))
+		if msg.err != nil {
+			return m.showToast("clear flag: " + errText(msg.err))
 		}
 		return tea.Batch(m.showHint("cleared the incorrect flag on memory #"+idStr), m.loadMemStats(ch))
 	case memDelete:
-		if err := m.c.b.DeleteMemoryAny(m.c.as, id); err != nil {
-			return m.showToast("delete: " + errText(err))
+		if msg.err != nil {
+			return m.showToast("delete: " + errText(msg.err))
 		}
 		m.msgs[ch] = slices.DeleteFunc(m.msgs[ch], func(x bus.Message) bool { return x.MemoryID != nil && *x.MemoryID == id })
 		delete(m.memStats[ch], id)
@@ -244,7 +279,7 @@ func (m *Model) updateConfirmMemory(msg tea.Msg) tea.Cmd {
 		m.refreshStream()
 		return tea.Batch(m.showHint("deleted memory #"+idStr), m.loadMemStats(ch))
 	}
-	return m.showToast(fmt.Sprintf("unknown memory action %d", m.confirmMem.action))
+	return m.showToast(fmt.Sprintf("unknown memory action %d", msg.action))
 }
 
 // confirmMemoryLine is the compose-row text while modeConfirmMemory is up.
@@ -255,8 +290,12 @@ func (m Model) confirmMemoryLine() string {
 		return m.theme.Style(m.theme.Warn).Render(fmt.Sprintf("restore memory #%d \"%s\"? agents will see it again · y yes  any other key no", c.id, c.title))
 	case memClearFlag:
 		return m.theme.Style(m.theme.Warn).Render(fmt.Sprintf("clear the incorrect flag on memory #%d \"%s\"? · y yes  any other key no", c.id, c.title))
+	case memDelete:
+		return m.theme.Style(m.theme.Error).Render(fmt.Sprintf("delete memory #%d \"%s\" PERMANENTLY? no undo · y yes  any other key no", c.id, c.title))
 	}
-	return m.theme.Style(m.theme.Error).Render(fmt.Sprintf("delete memory #%d \"%s\" PERMANENTLY? no undo · y yes  any other key no", c.id, c.title))
+	// An unknown action gets a neutral line; y then toasts "unknown memory
+	// action" and runs nothing (see updateConfirmMemory).
+	return m.theme.Style(m.theme.Warn).Render(fmt.Sprintf("unknown memory action %d on memory #%d · any key cancels", c.action, c.id))
 }
 
 // dimKeepingIcon renders s in one dim style, dropping its own colors, but
@@ -265,5 +304,6 @@ func (m Model) confirmMemoryLine() string {
 func dimKeepingIcon(dim lipgloss.Style, s string) string {
 	// Match the icon without its trailing space: a cut that drops only the
 	// space still gets the cursor escapes back.
-	return strings.Replace(dim.Render(ansi.Strip(s)), ansi.Strip(strings.TrimSuffix(iconPruned, " ")), strings.TrimSuffix(iconPruned, " "), 1)
+	icon := strings.TrimSuffix(iconPruned, " ")
+	return strings.Replace(dim.Render(ansi.Strip(s)), ansi.Strip(icon), icon, 1)
 }

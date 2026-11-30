@@ -131,6 +131,7 @@ type Model struct {
 	search     searchState
 	mem        memView
 	memStats   map[string]map[int64]bus.MemoryStats // by channel, then memory id; each memStatsMsg replaces its channel's map
+	memBusy    bool                                 // a restore, clear-flag or delete is running off the update loop; askMemory refuses another until its memActionMsg lands
 	confirmMem struct {
 		id        int64
 		ch, title string
@@ -377,6 +378,8 @@ func (m Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		cmds = append(cmds, m.applyRevisions(msg))
 	case memStatsMsg:
 		cmds = append(cmds, m.applyMemStats(msg))
+	case memActionMsg:
+		cmds = append(cmds, m.applyMemAction(msg))
 	}
 	switch m.mode {
 	case modeInsert:

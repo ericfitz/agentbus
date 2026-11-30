@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
 	"github.com/charmbracelet/x/ansi"
 	"github.com/ericfitz/agentbus/internal/bus"
@@ -680,4 +681,232 @@ func TestMemoryPrunedIconOverride(t *testing.T) {
 	}
 	f.run(f.m.loadMemStats("dev-notes"))
 	f.streamHas(t, "Z  pruned (noise)")
+}
+
+// press feeds one key through Update without running the returned command,
+// so a test can see what Update itself does and what it hands back.
+func (f *fixture) press(k string) tea.Cmd {
+	next, cmd := f.m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune(k)})
+	f.m = next.(Model)
+	return cmd
+}
+
+// hookMarkerScript logs each inspected tool name to a file it returns, and
+// allows everything.
+func hookMarkerScript(t *testing.T) (cmd, marker string) {
+	t.Helper()
+	marker = filepath.Join(t.TempDir(), "calls")
+	return hookScriptTUI(t, `cat >> '`+marker+`'
+echo >> '`+marker+`'
+echo '{"allow": true}'
+`), marker
+}
+
+func hookCalls(t *testing.T, marker, tool string) int {
+	t.Helper()
+	b, err := os.ReadFile(marker)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return 0
+		}
+		t.Fatal(err)
+	}
+	return strings.Count(string(b), tool)
+}
+
+// ADR 0013 decision 9: with stats loaded, R on a memory that is not pruned
+// and f on one that is not flagged toast at once, with no prompt, no bus
+// call and so no inspection hook.
+func TestRestoreAndClearEarlyReturnMakesNoBusCall(t *testing.T) {
+	cfg := testConfig(t)
+	hook, marker := hookMarkerScript(t)
+	cfg.InspectionCommand = []string{hook}
+	f, id := onMemoryWith(t, cfg)
+	f.run(f.m.loadMemStats("dev-notes"))
+	for _, tc := range []struct{ key, tool string }{{"R", "restore_memory"}, {"f", "clear_memory_incorrect"}} {
+		cmd := f.press(tc.key)
+		if cmd != nil {
+			f.run(cmd)
+		}
+		if f.m.mode != modeNormal || f.m.memBusy || f.m.toast == "" {
+			t.Fatalf("%s: mode=%v busy=%v toast=%q", tc.key, f.m.mode, f.m.memBusy, f.m.toast)
+		}
+		f.key("y") // there is no prompt to answer
+		if n := hookCalls(t, marker, tc.tool); n != 0 {
+			t.Fatalf("%s reached the bus: %d hook calls", tc.key, n)
+		}
+	}
+	if _, err := f.ab.GetMemory(f.sam, id); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// Stats say pruned but the bus disagrees by the time y lands: the bus's
+// refusal reaches the toast and nothing else changes.
+func TestRestoreWithStaleStatsShowsBusError(t *testing.T) {
+	f, id := onMemory(t)
+	f.pruneMem(t, id)
+	f.key("R")
+	if f.m.mode != modeConfirmMemory {
+		t.Fatalf("mode=%v", f.m.mode)
+	}
+	rawExec(t, f, "UPDATE memory_access SET pruned_at=NULL, pruned_reason=NULL WHERE memory_id=?", id)
+	f.key("y")
+	if f.m.mode != modeNormal || !strings.HasPrefix(f.m.toast, "restore:") || strings.Contains(f.m.toast, "restored memory") {
+		t.Fatalf("mode=%v toast=%q", f.m.mode, f.m.toast)
+	}
+	if _, err := f.ab.GetMemory(f.sam, id); err != nil {
+		t.Fatalf("memory not live: %v", err)
+	}
+}
+
+// The f variant of TestRestoreConfirmAfterMemoryDeleted.
+func TestClearFlagConfirmAfterMemoryDeleted(t *testing.T) {
+	f, id := onMemory(t)
+	f.flagMem(t, id)
+	f.key("f")
+	if f.m.mode != modeConfirmMemory {
+		t.Fatalf("mode=%v", f.m.mode)
+	}
+	if err := f.ab.DeleteMemoryAny(f.sam, id); err != nil {
+		t.Fatal(err)
+	}
+	f.key("y")
+	if f.m.mode != modeNormal || !strings.HasPrefix(f.m.toast, "clear flag:") {
+		t.Fatalf("mode=%v toast=%q", f.m.mode, f.m.toast)
+	}
+}
+
+// The delete prompt is only for memDelete; an unknown action renders a
+// neutral line that never says delete.
+func TestConfirmMemoryLineByAction(t *testing.T) {
+	f, id := onMemory(t)
+	f.m.confirmMem.id, f.m.confirmMem.ch, f.m.confirmMem.title = id, "dev-notes", "T"
+	for _, tc := range []struct {
+		a    memAction
+		want string
+		not  string
+	}{
+		{memDelete, "PERMANENTLY", ""},
+		{memRestore, "restore memory #", "PERMANENTLY"},
+		{memClearFlag, "clear the incorrect flag", "PERMANENTLY"},
+		{memActionNone, "unknown memory action", "PERMANENTLY"},
+		{memAction(99), "unknown memory action", "PERMANENTLY"},
+	} {
+		f.m.confirmMem.action = tc.a
+		got := ansi.Strip(f.m.confirmMemoryLine())
+		if !strings.Contains(got, tc.want) || (tc.not != "" && strings.Contains(got, tc.not)) || (tc.a != memDelete && strings.Contains(got, "delete")) {
+			t.Fatalf("action %d: %q", tc.a, got)
+		}
+	}
+}
+
+// A memory channel literally named "tags:..." is legal; R, f and x must stay
+// off its rows. The isTagPane guard in cursorMemory is redundant here (the
+// cursor row lookup already fails for that name), so this pins the outcome
+// and cannot mutation-test the guard itself.
+func TestCursorMemoryRefusesTagPaneNamedChannel(t *testing.T) {
+	f := newFixture(t)
+	if _, err := f.ab.CreateChannel(f.sam, "tags:docs", "memory"); err != nil {
+		t.Fatal(err)
+	}
+	msg := f.agentSend(t, "tags:docs", "lookalike")
+	f.key("esc")
+	f.run(f.m.statusCmd())
+	f.moveTo(t, "tags:docs")
+	f.run(f.m.loadHistory("tags:docs", nil))
+	f.m.placeCursor(msg.Seq)
+	if !f.m.memoryChannel("tags:docs") {
+		t.Fatal("setup: not a memory channel")
+	}
+	if _, ok := f.m.cursorMemory(); ok {
+		t.Fatal("cursorMemory accepted a channel named like a tag pane")
+	}
+}
+
+// Update must hand the bus call (and so the inspection hook) to a command
+// instead of running it inline, and ignore further memory keys until the
+// result is applied.
+func TestMemoryActionRunsOffTheUpdateLoop(t *testing.T) {
+	for _, tc := range []struct {
+		name, key, tool string
+		setup           func(*fixture, *testing.T, int64)
+		done            func(*testing.T, *fixture, int64)
+	}{
+		{"restore", "R", "restore_memory", (*fixture).pruneMem, func(t *testing.T, f *fixture, id int64) {
+			if _, err := f.ab.GetMemory(f.sam, id); err != nil {
+				t.Fatalf("restore not applied: %v", err)
+			}
+		}},
+		{"clear flag", "f", "clear_memory_incorrect", (*fixture).flagMem, func(t *testing.T, f *fixture, id int64) {
+			if strings.Contains(ansi.Strip(f.m.renderStream()), "incorrect by") {
+				t.Fatal("flag still shown")
+			}
+		}},
+		{"delete", "x", "delete_memory", func(*fixture, *testing.T, int64) {}, func(t *testing.T, f *fixture, id int64) {
+			if _, err := f.ab.GetMemory(f.sam, id); err == nil {
+				t.Fatal("memory survived the delete")
+			}
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			release := filepath.Join(t.TempDir(), "release")
+			cfg := testConfig(t)
+			cfg.InspectionCommand = []string{hookScriptTUI(t, `in=$(cat)
+case "$in" in *`+tc.tool+`*)
+  i=0
+  while [ ! -f '`+release+`' ] && [ $i -lt 200 ]; do sleep 0.05; i=$((i+1)); done ;;
+esac
+echo '{"allow": true}'
+`)}
+			f, id := onMemoryWith(t, cfg)
+			tc.setup(f, t, id)
+			f.key(tc.key)
+			if f.m.mode != modeConfirmMemory {
+				t.Fatalf("mode=%v", f.m.mode)
+			}
+			start := time.Now()
+			cmd := f.press("y")
+			if d := time.Since(start); d > 2*time.Second {
+				t.Fatalf("Update blocked %v on the hook", d)
+			}
+			if cmd == nil || f.m.mode != modeNormal || !f.m.memBusy {
+				t.Fatalf("cmd=%v mode=%v busy=%v", cmd != nil, f.m.mode, f.m.memBusy)
+			}
+			// Another memory key while one is pending is refused, not queued.
+			if again := f.press(tc.key); again != nil && f.m.mode == modeConfirmMemory {
+				t.Fatal("a second action opened a prompt while one was pending")
+			}
+			if f.m.mode != modeNormal || !strings.Contains(f.m.toast, "still running") {
+				t.Fatalf("mode=%v toast=%q", f.m.mode, f.m.toast)
+			}
+			done := make(chan tea.Msg, 1)
+			go func() { done <- cmd() }()
+			select {
+			case <-done:
+				t.Fatal("the command finished before the hook was released")
+			case <-time.After(200 * time.Millisecond):
+			}
+			if err := os.WriteFile(release, nil, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			var res tea.Msg
+			select {
+			case res = <-done:
+			case <-time.After(10 * time.Second):
+				t.Fatal("the command never finished")
+			}
+			if _, ok := res.(memActionMsg); !ok {
+				t.Fatalf("result %T", res)
+			}
+			f.send(res)
+			if f.m.memBusy {
+				t.Fatal("still busy after the result")
+			}
+			tc.done(t, f, id)
+			if !strings.Contains(f.m.toast, "memory #") || strings.Contains(f.m.toast, "still running") {
+				t.Fatalf("toast=%q", f.m.toast)
+			}
+		})
+	}
 }

@@ -204,25 +204,20 @@ func (b *Bus) GetMemoryFlagged(as string, id int64) (FlaggedMemory, error) {
 	if err := b.auth(b.db, as); err != nil {
 		return FlaggedMemory{}, err
 	}
-	var m Message
-	var meta, tags *string
 	var flagged bool
-	err := b.db.QueryRow("SELECT "+messageCols("messages")+`, EXISTS(SELECT 1 FROM memory_access fa
-  WHERE fa.memory_id=messages.memory_id AND fa.incorrect_at IS NOT NULL)
-  FROM messages WHERE memory_id=? AND tombstone=0`+notPruned("messages")+" ORDER BY revision DESC LIMIT 1", id).
-		Scan(&m.Seq, &m.Channel, &m.Sender, &m.Context, &m.CreatedAt, &m.Type, &m.Subject, &m.Content, &m.ReplyTo, &meta, &m.MemoryID, &m.Revision, &tags, &flagged)
-	if errors.Is(err, sql.ErrNoRows) {
+	rows, err := b.db.Query("SELECT "+messageCols("m")+", "+flaggedExpr+
+		" FROM messages m WHERE m.memory_id=? AND m.tombstone=0"+notPruned("m")+" ORDER BY m.revision DESC LIMIT 1", id)
+	if err != nil {
+		return FlaggedMemory{}, internal(err)
+	}
+	defer func() { _ = rows.Close() }()
+	var m Message
+	found := false
+	if err := scanMessageRows(rows, &flagged, func(r Message) { m, found = r, true }); err != nil {
+		return FlaggedMemory{}, internal(err)
+	}
+	if !found {
 		return FlaggedMemory{}, errf("not_found", false, "memory %d has no live revision", id)
-	}
-	if err != nil {
-		return FlaggedMemory{}, internal(err)
-	}
-	m, err = decodeJSONFields(m, meta)
-	if err != nil {
-		return FlaggedMemory{}, internal(err)
-	}
-	if tags != nil {
-		m.Tags = strings.Fields(*tags)
 	}
 	return FlaggedMemory{Message: m, Incorrect: flagged}, nil
 }
@@ -262,7 +257,7 @@ func (b *Bus) RestoreMemory(as string, id int64) error {
   incorrect_at=NULL, incorrect_by=NULL, incorrect_served_base=0, grace_from=?, grace_served_base=served_count,
   accessed_at=?
   WHERE memory_id=? AND pruned_at IS NOT NULL`, []any{now, now, id},
-		fmt.Sprintf("memory %d is not pruned", id))
+		"pruned_at IS NOT NULL", fmt.Sprintf("memory %d is not pruned", id))
 }
 
 // ClearMemoryIncorrect clears incorrect_at, incorrect_by and
@@ -271,14 +266,22 @@ func (b *Bus) RestoreMemory(as string, id int64) error {
 func (b *Bus) ClearMemoryIncorrect(as string, id int64) error {
 	return b.memoryAccessWrite(as, id, "clear_memory_incorrect", map[string]any{"clear_incorrect": id}, `UPDATE memory_access SET incorrect_at=NULL, incorrect_by=NULL,
   incorrect_served_base=0 WHERE memory_id=? AND incorrect_at IS NOT NULL`, []any{id},
-		fmt.Sprintf("memory %d is not flagged incorrect", id))
+		"incorrect_at IS NOT NULL", fmt.Sprintf("memory %d is not flagged incorrect", id))
 }
 
 // memoryAccessWrite runs one guarded memory_access UPDATE for a live memory,
 // pruned or not, in one transaction. A guard that matches no row means the
 // memory is not in the required state: a validation error with notState.
-func (b *Bus) memoryAccessWrite(as string, id int64, op string, payload any, update string, args []any, notState string) error {
+// The request is checked against that state (stateCond, the same condition
+// the UPDATE guards on) before the inspection hook runs, so a refused
+// request never reaches the hook, like MemoryFeedback and DeleteMemory; the
+// guarded UPDATE re-checks it in the transaction, since the hook can take a
+// while and the state may change meanwhile.
+func (b *Bus) memoryAccessWrite(as string, id int64, op string, payload any, update string, args []any, stateCond, notState string) error {
 	if err := b.auth(b.db, as); err != nil {
+		return err
+	}
+	if err := memoryAccessPrecheck(b.db, id, stateCond, notState); err != nil {
 		return err
 	}
 	if err := b.inspect(op, as, payload); err != nil {
@@ -311,6 +314,27 @@ func (b *Bus) memoryAccessWrite(as string, id int64, op string, payload any, upd
 		return errf("validation", false, "%s", notState)
 	}
 	return internal(tx.Commit())
+}
+
+// memoryAccessPrecheck is memoryAccessWrite's read-only state check: the
+// memory has a live revision, is not a task, and its memory_access row
+// satisfies stateCond.
+func memoryAccessPrecheck(q queryRower, id int64, stateCond, notState string) error {
+	_, _, channel, err := liveRevisionAny(q, id)
+	if err != nil {
+		return err
+	}
+	if IsTaskChannel(channel) {
+		return errf("validation", false, "%s is a task list; use task_create, task_update, task_claim, task_release", channel)
+	}
+	var ok bool
+	if err := q.QueryRow("SELECT EXISTS(SELECT 1 FROM memory_access WHERE memory_id=? AND "+stateCond+")", id).Scan(&ok); err != nil {
+		return internal(err)
+	}
+	if !ok {
+		return errf("validation", false, "%s", notState)
+	}
+	return nil
 }
 
 // DeleteMemoryAny deletes a live memory, pruned or not: DeleteMemory's write

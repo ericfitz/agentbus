@@ -1187,3 +1187,45 @@ func TestFeedbackRacingDeleteAndTick(t *testing.T) {
 		t.Fatalf("orphan memory_access rows = %d, %v", orphans, err)
 	}
 }
+
+// TestFeedbackDenialDoesNotChargeRateLimit (#62 item 2): a call the
+// inspection hook denies is not charged, so with a limit of one call the
+// next permitted call still succeeds.
+func TestFeedbackDenialDoesNotChargeRateLimit(t *testing.T) {
+	b, sam, _ := memBus(t)
+	id := remember(t, b, sam, "fact")
+	b.cfg.SendMessagesPerSecond = 1
+	b.limits = newLimiter(b.cfg)
+	denyHook(t, b)
+	for i := 0; i < 3; i++ {
+		_, err := b.MemoryFeedback(sam, []FeedbackItem{{MemoryID: id, Verdict: "USED"}})
+		wantCode(t, err, "inspection_rejected")
+	}
+	b.cfg.InspectionCommand = nil
+	if _, err := b.MemoryFeedback(sam, []FeedbackItem{{MemoryID: id, Verdict: "USED"}}); err != nil {
+		t.Fatalf("a denied call was charged to the rate limit: %v", err)
+	}
+	if n := stats(t, b, id).UsedCount; n != 1 {
+		t.Fatalf("used_count = %d, want 1", n)
+	}
+}
+
+// TestRestoreAndClearRefusedRequestSkipsHook (#62 item 7): a restore of a
+// memory that is not pruned, or a clear of one that is not flagged, is
+// refused before the inspection hook runs, like MemoryFeedback and
+// DeleteMemory.
+func TestRestoreAndClearRefusedRequestSkipsHook(t *testing.T) {
+	b, sam, _ := memBus(t)
+	plain := remember(t, b, sam, "plain")
+	capture := denyHook(t, b)
+	before := b.inspectCalls.Load()
+	wantCode(t, b.RestoreMemory(sam, plain), "validation")
+	wantCode(t, b.ClearMemoryIncorrect(sam, plain), "validation")
+	wantCode(t, b.RestoreMemory(sam, 987654), "not_found")
+	if got := b.inspectCalls.Load(); got != before {
+		t.Fatalf("inspectCalls = %d, want %d: a refused request reached the hook", got, before)
+	}
+	if _, err := os.Stat(capture); err == nil {
+		t.Fatal("the hook script ran for a refused request")
+	}
+}

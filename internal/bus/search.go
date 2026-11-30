@@ -465,6 +465,15 @@ func (b *Bus) semanticSearch(ctx context.Context, as string, in SearchInput) ([]
 	filters, fargs := b.searchFilters(as, in)
 	candidateWhere := " FROM embeddings e JOIN messages m ON m.seq=e.seq WHERE e.model=? AND m.tombstone=0" + filters
 
+	// The flag and vectors (this query) and the messages (the next) are two
+	// statements on the connection pool, not one transaction. The candidate
+	// set is the same filters twice, so a concurrent write can at worst drop
+	// a row from one side (a hit needs both: the loop below skips a message
+	// with no vector) or flip a flag after it was read, which changes only
+	// that hit's position in the flagged-last ordering; scores and content
+	// come from committed rows either way. A read transaction would pin one
+	// snapshot at the cost of holding a pooled connection across both scans
+	// for no correctness the callers rely on.
 	vecRows, err := b.db.Query("SELECT e.seq, e.vector, "+flaggedExpr+candidateWhere, append([]any{b.embedder.model}, fargs...)...)
 	if err != nil {
 		return nil, internal(err)

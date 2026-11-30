@@ -28,7 +28,8 @@
 # goes through the same manifests.
 # Progress and timeouts: each long step (validate, each architecture's
 # install, bare run, version, uninstall, and the Defender child) prints
-# "==> <step>" before it and "    done in Ns" after. winget and the installed
+# "==> <step>" before it and "    done in Ns" (or "    timed out after Ns" when
+# the step hit its limit) after. winget and the installed
 # executable run with a time limit (validate 120 s, install and uninstall
 # 600 s, other winget queries and the bare run and version 60 s; -TimeoutScale
 # multiplies all of them, for example 2 on a slow VM). The program's output is
@@ -828,6 +829,19 @@ if (`$f -like '*threat*') { "Scanning `$f found 1 threats."; exit 2 }
         $savedScale = $script:TimeoutScale
         try { $script:TimeoutScale = 2; $lim = Get-Limit 60 } finally { $script:TimeoutScale = $savedScale }
         Assert "self: Get-Limit 60 with -TimeoutScale 2 is 120 (got $lim)" ($lim -eq 120)
+        $sw = [Diagnostics.Stopwatch]::StartNew()
+        $o = (Stop-Step $sw $true 6>&1 | Out-String)
+        Assert "self: Stop-Step with TimedOut says 'timed out after' (got '$($o.Trim())')" ($o -match 'timed out after \d+s')
+        $sw = [Diagnostics.Stopwatch]::StartNew()
+        $o = (Stop-Step $sw 6>&1 | Out-String)
+        Assert "self: Stop-Step without TimedOut says 'done in' (got '$($o.Trim())')" (($o -match 'done in \d+s') -and ($o -notmatch 'timed out'))
+        # Invoke-Uninstall -InstallUnknown treats winget's "no package found"
+        # as nothing to uninstall: no failed assertion, and the explanation.
+        function Invoke-Winget([string[]]$Arguments, [int]$TimeoutSec = 60) { return [pscustomobject]@{ Code = $NoPackageFound; Out = ''; TimedOut = $false; Limit = 0 } }
+        $failBefore = $script:Fail
+        $o = (Invoke-Uninstall 'C:\unused' -InstallUnknown 6>&1 | Out-String)
+        Assert 'self: Invoke-Uninstall -InstallUnknown accepts "no package found" without a failure' (($script:Fail -eq $failBefore) -and $o.Contains('installed nothing'))
+        Remove-Item Function:\Invoke-Winget
         Assert 'self: Format-Code shows HRESULTs in hex' ((Format-Code -1978335212) -eq '-1978335212 (0x8A150014)')
 
         foreach ($a in @(@('x64', 'amd64'), @('arm64', 'arm64'))) {

@@ -131,6 +131,7 @@ type Model struct {
 	search     searchState
 	mem        memView
 	memStats   map[string]map[int64]bus.MemoryStats // by channel, then memory id; each memStatsMsg replaces its channel's map
+	quitWarned bool                                 // quit was refused once while memBusy; the next quit goes through
 	memBusy    bool                                 // a restore, clear-flag or delete is running off the update loop; askMemory refuses another until its memActionMsg lands
 	confirmMem struct {
 		id        int64
@@ -217,7 +218,7 @@ func (m Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.layout()
 		}
 		if k == "ctrl+c" {
-			return m, tea.Quit
+			return m, m.quit()
 		}
 	}
 	switch msg := msg.(type) {
@@ -496,7 +497,7 @@ func (m *Model) updateNormal(msg tea.Msg) tea.Cmd {
 	}
 	switch k {
 	case "q":
-		return tea.Quit
+		return m.quit()
 	case "b":
 		m.openBoard()
 	case "o":

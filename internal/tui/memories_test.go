@@ -910,3 +910,104 @@ echo '{"allow": true}'
 		})
 	}
 }
+
+// The delete result lands after the user moved to a task list: the cursor
+// there must keep pointing at its task (the clamp once used the message rows
+// of the selected pane, which are empty for a task list, and set -1).
+func TestMemoryDeleteResultKeepsCursorOnOtherPane(t *testing.T) {
+	f, id := onMemory(t)
+	if _, err := f.ab.CreateChannel(f.sam, "tasks/work", "memory"); err != nil {
+		t.Fatal(err)
+	}
+	for _, s := range []string{"a", "b", "c"} {
+		if _, err := f.ab.TaskCreate(f.sam, bus.TaskCreateInput{Channel: "tasks/work", Subject: s}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	f.key("x")
+	cmd := f.press("y")
+	if cmd == nil || !f.m.memBusy {
+		t.Fatal("setup: delete not pending")
+	}
+	f.key("esc")
+	f.run(f.m.statusCmd())
+	f.moveTo(t, "tasks/work")
+	f.key("tab")
+	f.key("down")
+	want := f.m.cursor
+	task, ok := f.m.cursorTask()
+	if !ok || want < 0 {
+		t.Fatalf("setup: cursor=%d ok=%v", want, ok)
+	}
+	f.send(cmd())
+	if f.m.cursor != want {
+		t.Fatalf("cursor moved from %d to %d", want, f.m.cursor)
+	}
+	if got, ok := f.m.cursorTask(); !ok || got.ID != task.ID {
+		t.Fatalf("cursor task %v ok=%v, want %d", got.ID, ok, task.ID)
+	}
+	if _, err := f.ab.GetMemory(f.sam, id); err == nil {
+		t.Fatal("memory not deleted")
+	}
+}
+
+// y on an unknown memory action runs nothing: no command, not busy, a toast.
+func TestConfirmYOnUnknownMemoryActionIsRefused(t *testing.T) {
+	for _, a := range []memAction{memActionNone, memAction(99)} {
+		f, id := onMemory(t)
+		f.m.confirmMem.id, f.m.confirmMem.ch, f.m.confirmMem.title, f.m.confirmMem.action = id, "dev-notes", "T", a
+		f.m.mode = modeConfirmMemory
+		cmd := f.press("y")
+		if f.m.memBusy || f.m.mode != modeNormal {
+			t.Fatalf("action %d: busy=%v mode=%v", a, f.m.memBusy, f.m.mode)
+		}
+		if cmd != nil {
+			if _, isAct := cmd().(memActionMsg); isAct {
+				t.Fatalf("action %d ran a bus call", a)
+			}
+		}
+		if !strings.Contains(f.m.toast, "unknown memory action") {
+			t.Fatalf("action %d: toast=%q", a, f.m.toast)
+		}
+		if _, err := f.ab.GetMemory(f.sam, id); err != nil {
+			t.Fatalf("action %d touched the memory: %v", a, err)
+		}
+	}
+}
+
+// Quitting while a memory action runs is refused once (toast), then allowed.
+func TestQuitWhileMemoryActionPendingWarnsOnce(t *testing.T) {
+	for _, k := range []string{"q", "ctrl+c"} {
+		f, _ := onMemory(t)
+		f.m.memBusy = true
+		press := func() tea.Msg {
+			var msg tea.KeyMsg
+			if k == "ctrl+c" {
+				msg = tea.KeyMsg{Type: tea.KeyCtrlC}
+			} else {
+				msg = tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune(k)}
+			}
+			next, cmd := f.m.Update(msg)
+			f.m = next.(Model)
+			if cmd == nil {
+				return nil
+			}
+			return cmd()
+		}
+		if _, quit := press().(tea.QuitMsg); quit {
+			t.Fatalf("%s quit at once with an action pending", k)
+		}
+		if !strings.Contains(f.m.toast, "still running") {
+			t.Fatalf("%s: toast=%q", k, f.m.toast)
+		}
+		if _, quit := press().(tea.QuitMsg); !quit {
+			t.Fatalf("%s: second quit refused", k)
+		}
+	}
+	f, _ := onMemory(t)
+	if cmd := f.press("q"); cmd == nil {
+		t.Fatal("idle q did not quit")
+	} else if _, ok := cmd().(tea.QuitMsg); !ok {
+		t.Fatal("idle q did not quit")
+	}
+}

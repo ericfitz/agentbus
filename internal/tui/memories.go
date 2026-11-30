@@ -151,7 +151,7 @@ func memLabel(rev string, st bus.MemoryStats, ok bool) string {
 }
 
 // cursorMemory is the stream's cursor row when it is a memory of a memory
-// channel (not a task list or a tag pane). The isTagPane check is defence in
+// channel (not a task list or a tag pane). The isTagPane check is defense in
 // depth: a memory channel may be named "tags:...", but the rows of such a
 // selection already fail the cursorRow lookup, so removing the check changes
 // no behavior today (TestCursorMemoryRefusesTagPaneNamedChannel pins the
@@ -249,6 +249,17 @@ func (m *Model) updateConfirmMemory(msg tea.Msg) tea.Cmd {
 	}
 }
 
+// quit ends the TUI. A memory action still running off the update loop would
+// be abandoned silently (close() ends the bus under it), so the first quit
+// while memBusy only toasts; asking again quits anyway.
+func (m *Model) quit() tea.Cmd {
+	if m.memBusy && !m.quitWarned {
+		m.quitWarned = true
+		return m.showToast("a memory action is still running; quit again to abandon it")
+	}
+	return tea.Quit
+}
+
 // applyMemAction applies a finished restore, clear-flag or delete: the toast
 // (error or hint), then the local state and stats reload that the old
 // synchronous path did.
@@ -273,8 +284,12 @@ func (m *Model) applyMemAction(msg memActionMsg) tea.Cmd {
 		}
 		m.msgs[ch] = slices.DeleteFunc(m.msgs[ch], func(x bus.Message) bool { return x.MemoryID != nil && *x.MemoryID == id })
 		delete(m.memStats[ch], id)
-		if n := len(m.rows(m.selName())); m.cursor >= n {
-			m.cursor = n - 1
+		// The user may have moved to another pane since y: only the pane
+		// that lost the row has a cursor to clamp (see the tasksMsg handler).
+		if ch == m.selName() {
+			if n := m.paneLen(ch); m.cursor >= n {
+				m.cursor = n - 1
+			}
 		}
 		m.refreshStream()
 		return tea.Batch(m.showHint("deleted memory #"+idStr), m.loadMemStats(ch))

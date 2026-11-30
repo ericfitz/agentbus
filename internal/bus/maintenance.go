@@ -601,6 +601,9 @@ func (b *Bus) pruneChunk(now int64, reason, cond string, args ...any) (int, erro
 // takes no write lock; the delete runs in chunks and is idempotent.
 func (b *Bus) sweepOrphanMemoryAccess(ctx context.Context) error {
 	const orphan = "NOT EXISTS (SELECT 1 FROM messages m WHERE m.memory_id=memory_access.memory_id)"
+	if ctx.Err() != nil {
+		return nil // like loopChunks: a cancelled tick just stops
+	}
 	var found bool
 	if err := b.db.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM memory_access WHERE "+orphan+")").Scan(&found); err != nil {
 		return err

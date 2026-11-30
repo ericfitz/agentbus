@@ -1061,7 +1061,8 @@ func TestReplyToPrunedMemoryIsNotFound(t *testing.T) {
 
 // TestReplyToDeletedMemoryIsNotFound (#63): a deleted memory refuses
 // replies exactly like a pruned or missing seq, and so does a memory that
-// was pruned and then deleted; restoring makes it a valid target again.
+// was pruned and then deleted. (Restoring a pruned, live memory makes it a
+// valid target again: TestReplyToPrunedMemoryIsNotFound.)
 func TestReplyToDeletedMemoryIsNotFound(t *testing.T) {
 	b, sam, _ := memBus(t)
 	if _, err := b.CreateChannel(sam, "dev", "ordinary"); err != nil {
@@ -1090,6 +1091,142 @@ func TestReplyToDeletedMemoryIsNotFound(t *testing.T) {
 		t.Fatal(err)
 	}
 	sameErr(t, "reply_to pruned then deleted", reply(pd), errMissing, pd, missing)
+}
+
+// TestReplyToOlderRevisionOfLiveMemoryAccepted (#63, ADR 0033 item 24): the
+// rule is about the memory, not the revision, so the seq of a replaced
+// (tombstoned) revision is a valid target while the memory is live and
+// unpruned; once the memory is deleted both seqs are not_found.
+func TestReplyToOlderRevisionOfLiveMemoryAccepted(t *testing.T) {
+	b, sam, _ := memBus(t)
+	if _, err := b.CreateChannel(sam, "dev", "ordinary"); err != nil {
+		t.Fatal(err)
+	}
+	reply := func(seq int64) error {
+		_, err := b.Send(sam, SendInput{Channel: "dev", Content: "re", ReplyTo: &seq})
+		return err
+	}
+	id := remember(t, b, sam, "v1")
+	ed, err := b.EditMemory(sam, EditInput{ID: id, Content: "v2"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ed.Seq == id {
+		t.Fatalf("edit kept seq %d; want a new revision seq", id)
+	}
+	if err := reply(id); err != nil {
+		t.Fatalf("reply_to an older revision of a live memory: %v", err)
+	}
+	if err := reply(ed.Seq); err != nil {
+		t.Fatalf("reply_to the live revision: %v", err)
+	}
+	if err := b.DeleteMemory(sam, id, ""); err != nil {
+		t.Fatal(err)
+	}
+	const missing = int64(987654)
+	errMissing := reply(missing)
+	sameErr(t, "old revision after delete", reply(id), errMissing, id, missing)
+	sameErr(t, "live revision after delete", reply(ed.Seq), errMissing, ed.Seq, missing)
+}
+
+// TestReplyToDeletedTaskStillAccepted (#63): the live-unpruned rule covers
+// memories only. Tasks share memory_id but are never pruned, and before #63
+// a reply_to a task deleted with TaskUpdate{Delete: true} succeeded; it
+// still does. A seq in an ordinary channel is unaffected too.
+func TestReplyToDeletedTaskStillAccepted(t *testing.T) {
+	b, sam, _ := memBus(t)
+	if _, err := b.CreateChannel(sam, "dev", "ordinary"); err != nil {
+		t.Fatal(err)
+	}
+	list := taskList(t, b)
+	tk := mustCreate(t, b, TaskCreateInput{Channel: list, Subject: "T", Description: "x"})
+	reply := func(seq int64) error {
+		_, err := b.Send(sam, SendInput{Channel: "dev", Content: "re", ReplyTo: &seq})
+		return err
+	}
+	if err := reply(tk.ID); err != nil {
+		t.Fatalf("reply_to a live task: %v", err)
+	}
+	if _, err := b.TaskUpdate(sam, TaskPatch{ID: tk.ID, Delete: true}); err != nil {
+		t.Fatal(err)
+	}
+	var live int
+	if err := b.db.QueryRow("SELECT count(*) FROM messages WHERE memory_id=? AND tombstone=0", tk.ID).Scan(&live); err != nil || live != 0 {
+		t.Fatalf("deleted task still has %d live rows (err=%v); the test needs it tombstoned", live, err)
+	}
+	if err := reply(tk.ID); err != nil {
+		t.Fatalf("reply_to a deleted task must keep its pre-#63 behavior: %v", err)
+	}
+	chat, err := b.Send(sam, SendInput{Channel: "dev", Content: "hello"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := reply(chat.Seq); err != nil {
+		t.Fatalf("reply_to an ordinary message: %v", err)
+	}
+}
+
+// TestRestoreAndClearReCheckStateAfterHook (#62 review): the precheck passes,
+// then the state changes while the hook runs; the transaction's re-check and
+// guarded UPDATE must still refuse, so a slow hook cannot resurrect a deleted
+// memory or act on a state the request no longer matches.
+func TestRestoreAndClearReCheckStateAfterHook(t *testing.T) {
+	type tc struct {
+		name   string
+		setup  func(t *testing.T, b *Bus, sam string, id int64)
+		change func(t *testing.T, b *Bus, sam string, id int64)
+		call   func(b *Bus, sam string, id int64) error
+		code   string
+		msg    string
+	}
+	prune := func(t *testing.T, b *Bus, _ string, id int64) { pruneRaw(t, b, id, "noise") }
+	flag := func(t *testing.T, b *Bus, sam string, id int64) {
+		setAccess(t, b, id, "incorrect_at=?, incorrect_by=?", b.nowMs(), sam)
+	}
+	// Raw SQL: DeleteMemoryAny would itself wait on the blocked hook.
+	del := func(t *testing.T, b *Bus, _ string, id int64) {
+		if _, err := b.db.Exec("UPDATE messages SET tombstone=1, tombstone_at=? WHERE memory_id=?", b.nowMs(), id); err != nil {
+			t.Fatal(err)
+		}
+	}
+	restore := func(b *Bus, sam string, id int64) error { return b.RestoreMemory(sam, id) }
+	clearFlag := func(b *Bus, sam string, id int64) error { return b.ClearMemoryIncorrect(sam, id) }
+	cases := []tc{
+		{"restore, memory deleted during hook", prune, del, restore, "not_found", ""},
+		{"clear, memory deleted during hook", flag, del, clearFlag, "not_found", ""},
+		{"restore, un-pruned during hook", prune, func(t *testing.T, b *Bus, _ string, id int64) {
+			setAccess(t, b, id, "pruned_at=NULL, pruned_reason=NULL")
+		}, restore, "validation", "not pruned"},
+		{"clear, un-flagged during hook", flag, func(t *testing.T, b *Bus, _ string, id int64) {
+			setAccess(t, b, id, "incorrect_at=NULL, incorrect_by=NULL")
+		}, clearFlag, "validation", "not flagged"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			b, sam, _ := memBus(t)
+			id := remember(t, b, sam, "fact")
+			c.setup(t, b, sam, id)
+			dir := t.TempDir()
+			started, release := filepath.Join(dir, "started"), filepath.Join(dir, "release")
+			b.cfg.InspectionCommand = []string{hookScript(t, fmt.Sprintf(`cat >/dev/null
+touch %q
+i=0
+while [ ! -f %q ] && [ $i -lt 400 ]; do sleep 0.05; i=$((i+1)); done
+echo '{"allow":true}'`, started, release))}
+			done := make(chan error, 1)
+			go func() { done <- c.call(b, sam, id) }()
+			waitForFile(t, started, 10*time.Second)
+			c.change(t, b, sam, id) // the precheck already passed
+			if err := os.WriteFile(release, nil, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			err := <-done
+			wantCode(t, err, c.code)
+			if c.msg != "" && !strings.Contains(err.Error(), c.msg) {
+				t.Fatalf("error %q lacks %q", err, c.msg)
+			}
+		})
+	}
 }
 
 // TestListChannelsCountExcludesPruned (#56, ADR 0033 item 21): the agent

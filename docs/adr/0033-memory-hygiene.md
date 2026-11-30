@@ -164,8 +164,13 @@ continues the list above.
     memory too.** `send` treats a memory with no live, unpruned revision (a
     pruned one, a deleted one awaiting tombstone purge, or one pruned and then
     deleted) like a missing seq: the same `not_found`, so a reply cannot tell
-    pruned from deleted. Amends item 21(a). A restored memory is a valid
-    target again; an older revision's seq of a live memory is still accepted.
+    pruned from deleted. Amends item 21(a). The rule covers memories only: a
+    task (which shares `memory_id` but is never pruned) and an ordinary
+    message are valid `reply_to` targets exactly as before, including a task
+    deleted with `task_update` delete. A restored (formerly pruned) memory is
+    a valid target again, and an older (replaced) revision's seq of a live,
+    unpruned memory is still accepted; once the memory is deleted every one
+    of its revision seqs is `not_found`.
 
 Implementation notes (not human decisions):
 

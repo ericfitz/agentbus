@@ -165,8 +165,11 @@ func (b *Bus) validateSendRefs(q queryRower, in SendInput) (kind string, err err
 		var n int
 		// A memory's seq is a valid target only while the memory has a live,
 		// unpruned revision (#63): pruned and deleted memories both answer
-		// not_found, so a reply cannot tell them apart.
-		if err := q.QueryRow("SELECT count(*) FROM messages WHERE seq=? AND (memory_id IS NULL OR EXISTS (SELECT 1 FROM messages lv WHERE lv.memory_id=messages.memory_id AND lv.tombstone=0"+notPruned("lv")+"))", *in.ReplyTo).Scan(&n); err != nil {
+		// not_found, so a reply cannot tell them apart. Task rows also carry
+		// a memory_id but are outside that rule (a deleted task stays a
+		// valid target, as before #63), as is every ordinary message.
+		const live = "EXISTS (SELECT 1 FROM messages lv WHERE lv.memory_id=messages.memory_id AND lv.tombstone=0"
+		if err := q.QueryRow("SELECT count(*) FROM messages WHERE seq=? AND (memory_id IS NULL OR channel='tasks' OR channel LIKE 'tasks/%' OR "+live+notPruned("lv")+"))", *in.ReplyTo).Scan(&n); err != nil {
 			return "", internal(err)
 		}
 		if n == 0 {

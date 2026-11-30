@@ -4,8 +4,8 @@
   takes the maintenance lease from a live holder when it outranks it: a
   higher version first, then a TUI over an MCP server at equal version.
   Equal rank never preempts, so the holder keeps it. A clean exit releases
-  the lease, and a TUI now also quits on SIGHUP (closing the terminal
-  window) so it releases it then. Schema 16 adds the lease holder columns.
+  the lease, and on macOS and Linux a TUI now also quits on SIGHUP
+  (closing the terminal window) so it releases it then. Schema 16 adds the lease holder columns.
   See ADR 0034.
 - A row an older binary rewrote, and any unstamped or unparseable version,
   ranks lowest. An unstamped `dev` build never takes maintenance from a

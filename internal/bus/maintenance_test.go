@@ -1167,3 +1167,109 @@ func TestMemoryHygieneStopsOnCancelledContext(t *testing.T) {
 		t.Fatal("a cancelled context must not prune")
 	}
 }
+
+// TestSweepOrphanMemoryAccess (#61): a memory_access row whose memory_id has
+// no message is removed; rows of live, pruned and tombstoned-with-message
+// memories stay; a second sweep changes nothing.
+func TestSweepOrphanMemoryAccess(t *testing.T) {
+	b, sam, _ := memBus(t)
+	t0 := time.Unix(1_800_000_000, 0)
+	clockAt(b, t0, 0)
+	live := remember(t, b, sam, "live")
+	pruned := remember(t, b, sam, "pruned")
+	setAccess(t, b, pruned, "pruned_at=5, pruned_reason='noise'")
+	tomb := remember(t, b, sam, "tombstoned")
+	if err := b.DeleteMemory(sam, tomb, ""); err != nil {
+		t.Fatal(err)
+	}
+	// Tombstoning dropped its row; a stray row for a tombstoned memory that
+	// still has its message must also survive.
+	if _, err := b.db.Exec("INSERT INTO memory_access(memory_id, accessed_at, grace_from) VALUES(?,1,1)", tomb); err != nil {
+		t.Fatal(err)
+	}
+	const orphanID = 987654
+	if _, err := b.db.Exec("INSERT INTO memory_access(memory_id, accessed_at, grace_from) VALUES(?,1,1)", orphanID); err != nil {
+		t.Fatal(err)
+	}
+	count := func() (n, orphans int) {
+		if err := b.db.QueryRow("SELECT count(*), count(*) FILTER (WHERE memory_id=?) FROM memory_access", orphanID).Scan(&n, &orphans); err != nil {
+			t.Fatal(err)
+		}
+		return
+	}
+	if err := b.sweepOrphanMemoryAccess(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	n, o := count()
+	if o != 0 || n != 3 {
+		t.Fatalf("after sweep: %d rows, %d orphans, want 3 and 0", n, o)
+	}
+	stats(t, b, live)
+	stats(t, b, pruned)
+	stats(t, b, tomb)
+	if err := b.sweepOrphanMemoryAccess(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if n2, _ := count(); n2 != n {
+		t.Fatalf("second sweep changed row count %d -> %d", n, n2)
+	}
+}
+
+// TestTickSweepsOrphanMemoryAccess: the maintenance tick runs the sweep.
+func TestTickSweepsOrphanMemoryAccess(t *testing.T) {
+	b, _, _ := memBus(t)
+	t0 := time.Unix(1_800_000_000, 0)
+	clockAt(b, t0, 0)
+	if _, err := b.db.Exec("INSERT INTO memory_access(memory_id, accessed_at, grace_from) VALUES(987654,1,1)"); err != nil {
+		t.Fatal(err)
+	}
+	hygieneTick(t, b, t0, hygH)
+	var n int
+	if err := b.db.QueryRow("SELECT count(*) FROM memory_access WHERE memory_id=987654").Scan(&n); err != nil || n != 0 {
+		t.Fatalf("orphan rows after tick: %d err=%v", n, err)
+	}
+}
+
+// TestSweepOrphanMemoryAccessIdleTakesNoWrite: with nothing to delete the
+// sweep only reads, so it succeeds while another connection holds the write
+// lock; with an orphan present the same call needs the lock and fails within
+// a short deadline, proving the check is meaningful.
+func TestSweepOrphanMemoryAccessIdleTakesNoWrite(t *testing.T) {
+	b, sam, _ := memBus(t)
+	remember(t, b, sam, "live")
+	ctx := context.Background()
+	if _, err := b.db.Exec("INSERT INTO memory_access(memory_id, accessed_at, grace_from) VALUES(987654,1,1)"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := b.db.Exec("DELETE FROM memory_access WHERE memory_id=987654"); err != nil {
+		t.Fatal(err)
+	}
+	c, err := b.db.Conn(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = c.Close() }()
+	if _, err := c.ExecContext(ctx, "BEGIN IMMEDIATE"); err != nil {
+		t.Fatal(err)
+	}
+	if err := b.sweepOrphanMemoryAccess(ctx); err != nil {
+		t.Fatalf("idle sweep must not need the write lock: %v", err)
+	}
+	if _, err := c.ExecContext(ctx, "INSERT INTO memory_access(memory_id, accessed_at, grace_from) VALUES(987654,1,1)"); err != nil {
+		t.Fatal(err)
+	}
+	cctx, cancel := context.WithTimeout(ctx, 300*time.Millisecond)
+	defer cancel()
+	// The orphan is invisible to the sweep until committed; commit, then
+	// re-take the lock so the delete has to wait for it.
+	if _, err := c.ExecContext(ctx, "COMMIT"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.ExecContext(ctx, "BEGIN IMMEDIATE"); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _, _ = c.ExecContext(ctx, "ROLLBACK") }()
+	if err := b.sweepOrphanMemoryAccess(cctx); err == nil {
+		t.Fatal("sweep with an orphan should have needed the write lock")
+	}
+}

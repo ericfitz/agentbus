@@ -549,6 +549,9 @@ func (b *Bus) memoryHygiene(ctx context.Context, now int64) error {
 			return err
 		}
 	}
+	if err := b.sweepOrphanMemoryAccess(ctx); err != nil {
+		return err
+	}
 	if b.cfg.MemoryIncorrectPruneHours > 0 && b.cfg.MemoryIncorrectPruneServes > 0 {
 		cutoff := now - int64(b.cfg.MemoryIncorrectPruneHours)*3_600_000
 		err := b.loopChunks(ctx, func() (int, error) {
@@ -589,4 +592,34 @@ func (b *Bus) pruneChunk(now int64, reason, cond string, args ...any) (int, erro
 		b.log.Info("memories pruned", "reason", reason, "count", n)
 	}
 	return int(n), nil
+}
+
+// sweepOrphanMemoryAccess deletes memory_access rows whose memory_id has no
+// message of any kind (#61): channel deletes before 1.23.0 left them behind.
+// A memory that still has a message row, live, pruned or tombstoned awaiting
+// purge, is never touched. A read-only check comes first so an idle tick
+// takes no write lock; the delete runs in chunks and is idempotent.
+func (b *Bus) sweepOrphanMemoryAccess(ctx context.Context) error {
+	const orphan = "NOT EXISTS (SELECT 1 FROM messages m WHERE m.memory_id=memory_access.memory_id)"
+	var found bool
+	if err := b.db.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM memory_access WHERE "+orphan+")").Scan(&found); err != nil {
+		return err
+	}
+	if !found {
+		return nil
+	}
+	return b.loopChunks(ctx, func() (int, error) {
+		r, err := b.db.ExecContext(ctx, "DELETE FROM memory_access WHERE memory_id IN (SELECT memory_id FROM memory_access WHERE "+orphan+" LIMIT ?)", cleanupChunk)
+		if err != nil {
+			return 0, err
+		}
+		n, err := r.RowsAffected()
+		if err != nil {
+			return 0, err
+		}
+		if n > 0 {
+			b.log.Info("orphan memory_access rows removed", "count", n)
+		}
+		return int(n), nil
+	})
 }

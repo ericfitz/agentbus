@@ -171,6 +171,12 @@ Implementation notes (not human decisions):
 
 - The maintenance tick backfills `memory_access` rows with `grace_from=0`.
 - Deleting a channel removes its memories' `memory_access` rows.
+- Implementation note (not a human decision, #61): rows orphaned by channel
+  deletes before 1.23.0 are removed by a maintenance-tick sweep rather than a
+  schema migration (no schema bump). An orphan is a `memory_access` row whose
+  `memory_id` has no message at all; a memory whose message is only tombstoned
+  or pruned is not an orphan. A read-only existence check runs first, so an
+  idle tick takes no write lock; the delete is chunked and idempotent.
 - Hook payloads: `memory_feedback` sends `{"items": [...]}`, `restore_memory`
   sends `{"restore": id}`, `clear_memory_incorrect` sends `{"clear_incorrect":
   id}` (the shape follows `delete_memory`'s `{"delete": id}`).

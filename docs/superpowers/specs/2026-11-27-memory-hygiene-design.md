@@ -283,8 +283,10 @@ A new "memory hygiene" step runs after "memory expiry", in chunks like
 
 If both match, the reason is `incorrect`. Each rule is skipped when either of
 its settings is 0. The 1-year rule ("memory expiry") is unchanged and
-applies to pruned memories too; since nothing touches a pruned memory's
-`accessed_at`, it is hard-deleted one year after its last access.
+applies to pruned memories too; since nothing but a restore touches a
+pruned memory's `accessed_at` (a restore refreshes it, see the Amended block
+above), a memory that stays pruned is hard-deleted one year after its last
+access.
 
 Pruning keeps the revision's embedding and FTS row (restore needs no
 re-embed); the agent predicate keeps them out of results.

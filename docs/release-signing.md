@@ -24,7 +24,7 @@ Organization validation for Trojan Unicorn Ventures LLC was approved
 | Resource group | `rg-codesigning` |
 | Artifact Signing account | `trojanunicornsigning` (Basic, East US, endpoint `https://eus.codesigning.azure.net/`) |
 | Certificate profile | `agentbus-release` (Public Trust, no program type, no street address or postal code) |
-| Entra app | `agentbus-release-signing`, one federated credential `github-release` with subject `repo:ericfitz/agentbus:environment:release` |
+| Entra app | `agentbus-release-signing`, two federated credentials: `github-release` (subject `repo:ericfitz/agentbus:environment:release`) and `github-release-immutable` (subject `repo:ericfitz@2677124/agentbus@1358423734:environment:release`). GitHub presents the immutable-ID subject for this repository, so the second one is the one that matches; keep both |
 | Role | Artifact Signing Certificate Profile Signer, on the profile only |
 
 Another repository can reuse the account and profile by adding its own

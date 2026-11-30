@@ -179,23 +179,47 @@ var errBoom = boomErr{}
 
 func TestStatusBarHintOrderFixed(t *testing.T) {
 	f, _ := healthyFixture(t)
-	f.m.width = 140
+	hints := []string{"h health", "? help", "/ search", "q quit"}
 	check := func() {
 		t.Helper()
 		b := bar(f)
 		last := -1
-		for _, w := range []string{"h health", "? help", "/ search", "q quit"} {
+		for _, w := range hints {
 			i := strings.Index(b, w)
 			if i <= last {
-				t.Fatalf("hint %q out of order or missing in %q", w, b)
+				t.Fatalf("width %d: hint %q out of order or missing in %q", f.m.width, w, b)
 			}
 			last = i
 		}
 	}
-	check()
+	for _, w := range []int{140, 120, 80, 60, 40} {
+		f.m.width = w
+		check()
+	}
 	f.m.status.Notice = "x"
 	f.m.receiveErr = errBoom
-	check()
+	for _, w := range []int{140, 120, 80, 60, 40} {
+		f.m.width = w
+		check()
+	}
+	// At width 20 the row is cut by design (renderStatusBar): the hints still
+	// present stay in the fixed order and "h health" comes first.
+	f.m.width = 20
+	b := bar(f)
+	if !strings.Contains(b, "h health") {
+		t.Fatalf("width 20: %q lost the first hint", b)
+	}
+	last := -1
+	for _, w := range hints {
+		i := strings.Index(b, w)
+		if i < 0 {
+			continue
+		}
+		if i <= last {
+			t.Fatalf("width 20: hint %q out of order in %q", w, b)
+		}
+		last = i
+	}
 }
 
 func TestStatusBarNarrowStaysOneRow(t *testing.T) {

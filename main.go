@@ -407,12 +407,8 @@ func run(cmd string, args []string) int {
 		fs := flag.NewFlagSet("agentbus export-memories", flag.ContinueOnError)
 		path := fs.String("config", "", "configuration file")
 		pruned := fs.Bool("pruned", false, "only memories the pruner hid")
-		if err := fs.Parse(args); err != nil {
+		if err := parseFlags(fs, args); err != nil {
 			return parseExit(err)
-		}
-		if fs.NArg() > 0 {
-			fmt.Fprintf(os.Stderr, "agentbus export-memories: unexpected argument %q; it takes flags only\n", fs.Arg(0))
-			return 2
 		}
 		cfg, _, err := config.Load(*path)
 		if err != nil {

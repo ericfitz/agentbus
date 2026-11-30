@@ -327,7 +327,13 @@ func TestConfigOutsideRepoChecksRepoFirst(t *testing.T) {
 // TestExportMemoriesRejectsPositional (#53): export-memories takes flags
 // only.
 func TestExportMemoriesRejectsPositional(t *testing.T) {
-	if r := execBin(t, "export-memories", "extra"); r.code != 2 {
+	r := execBin(t, "export-memories", "extra")
+	if r.code != 2 {
 		t.Fatalf("exit %d, want 2; stderr %q", r.code, r.stderr)
+	}
+	for _, want := range []string{`unexpected argument "extra"; it takes flags only`, "-pruned"} {
+		if !strings.Contains(r.stderr, want) {
+			t.Errorf("stderr %q lacks %q", r.stderr, want)
+		}
 	}
 }

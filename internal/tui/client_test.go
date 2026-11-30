@@ -104,6 +104,7 @@ func TestReceiveLoopDeliversBatchesAndStopsOnClose(t *testing.T) {
 
 func TestTUIClientWithoutKeyDoesNotTick(t *testing.T) {
 	cfg := testConfig(t)
+	cfg.CleanupIntervalSeconds = 1
 	cfg.EmbeddingEndpoint = "http://127.0.0.1:1/v1/embeddings"
 	cfg.EmbeddingModel = "m"
 	cfg.EmbeddingAPIKeyEnv = "AGENTBUS_TEST_NO_SUCH_KEY"
@@ -116,10 +117,21 @@ func TestTUIClientWithoutKeyDoesNotTick(t *testing.T) {
 	if c.ticking {
 		t.Fatal("a TUI with an endpoint and no key must not tick")
 	}
+	// The first tick fires within one interval; wait it out and check that
+	// the loops really never took the lease (tick is passed through).
+	time.Sleep(1500 * time.Millisecond)
+	st, err := c.b.StatusReport()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if st.Maintenance.ExpiresAt != 0 || st.Maintenance.Self {
+		t.Fatalf("a TUI without an embedding key took the lease: %+v", st.Maintenance)
+	}
 }
 
 func TestTUIClientWithoutEndpointTicks(t *testing.T) {
 	cfg := testConfig(t)
+	cfg.CleanupIntervalSeconds = 1
 	c, err := newClient(cfg, "eric", discardLog())
 	if err != nil {
 		t.Fatal(err)
@@ -127,5 +139,19 @@ func TestTUIClientWithoutEndpointTicks(t *testing.T) {
 	defer func() { _ = c.close() }()
 	if !c.ticking {
 		t.Fatal("a TUI with no embedding endpoint must tick")
+	}
+	deadline := time.Now().Add(3 * time.Second)
+	for {
+		st, err := c.b.StatusReport()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if st.Maintenance.Self {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("a ticking TUI never took the lease: %+v", st.Maintenance)
+		}
+		time.Sleep(50 * time.Millisecond)
 	}
 }

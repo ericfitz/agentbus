@@ -1659,18 +1659,19 @@ func TestGetMemoryToolCarriesIncorrect(t *testing.T) {
 	}
 }
 
-func leaseOwner(t *testing.T, dir string) string {
+func leaseOwner(t *testing.T, db *sql.DB) string {
 	t.Helper()
 	var owner string
-	if err := openDirectDB(t, dir).QueryRow(`SELECT owner FROM leases`).Scan(&owner); err != nil {
+	if err := db.QueryRow(`SELECT owner FROM leases`).Scan(&owner); err != nil {
 		t.Fatal(err)
 	}
 	return owner
 }
 
 // tick=false keeps the heartbeat but never competes for the maintenance
-// lease; tick=true (the control) takes it within one cleanup interval.
+// lease.
 func TestBackgroundLoopsNoTickDoesNotTakeLease(t *testing.T) {
+	t.Parallel()
 	cfg := config.Default()
 	cfg.DataDirectory = t.TempDir()
 	cfg.CleanupIntervalSeconds = 1
@@ -1679,32 +1680,40 @@ func TestBackgroundLoopsNoTickDoesNotTakeLease(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	db := openDirectDB(t, cfg.DataDirectory)
 	ctx, cancel := context.WithCancel(context.Background())
 	wg := StartBackgroundLoops(ctx, b, cfg, log, 5*time.Millisecond, false)
-	time.Sleep(2500 * time.Millisecond) // more than two intervals
-	if o := leaseOwner(t, cfg.DataDirectory); o != "" {
+	time.Sleep(1500 * time.Millisecond) // one interval is 1 s
+	if o := leaseOwner(t, db); o != "" {
 		t.Fatalf("tick=false took the lease: owner %q", o)
 	}
 	cancel()
 	wg.Wait() // must not hang on the skipped tick goroutine
 	_ = b.Close()
+}
 
-	cfg2 := cfg
-	cfg2.DataDirectory = t.TempDir()
-	b2, err := bus.Open(cfg2, log)
+// tick=true (the control) takes the lease within one cleanup interval.
+func TestBackgroundLoopsTickTakesLease(t *testing.T) {
+	t.Parallel()
+	cfg := config.Default()
+	cfg.DataDirectory = t.TempDir()
+	cfg.CleanupIntervalSeconds = 1
+	log := slog.New(slog.NewTextHandler(io.Discard, nil))
+	b, err := bus.Open(cfg, log)
 	if err != nil {
 		t.Fatal(err)
 	}
-	ctx2, cancel2 := context.WithCancel(context.Background())
-	wg2 := StartBackgroundLoops(ctx2, b2, cfg2, log, 5*time.Millisecond, true)
+	db := openDirectDB(t, cfg.DataDirectory)
+	ctx, cancel := context.WithCancel(context.Background())
+	wg := StartBackgroundLoops(ctx, b, cfg, log, 5*time.Millisecond, true)
 	deadline := time.Now().Add(4 * time.Second)
-	for leaseOwner(t, cfg2.DataDirectory) == "" {
+	for leaseOwner(t, db) == "" {
 		if time.Now().After(deadline) {
 			t.Fatal("tick=true never took the lease")
 		}
 		time.Sleep(50 * time.Millisecond)
 	}
-	cancel2()
-	wg2.Wait()
-	_ = b2.Close()
+	cancel()
+	wg.Wait()
+	_ = b.Close()
 }

@@ -1059,6 +1059,39 @@ func TestReplyToPrunedMemoryIsNotFound(t *testing.T) {
 	}
 }
 
+// TestReplyToDeletedMemoryIsNotFound (#63): a deleted memory refuses
+// replies exactly like a pruned or missing seq, and so does a memory that
+// was pruned and then deleted; restoring makes it a valid target again.
+func TestReplyToDeletedMemoryIsNotFound(t *testing.T) {
+	b, sam, _ := memBus(t)
+	if _, err := b.CreateChannel(sam, "dev", "ordinary"); err != nil {
+		t.Fatal(err)
+	}
+	reply := func(seq int64) error {
+		_, err := b.Send(sam, SendInput{Channel: "dev", Content: "re", ReplyTo: &seq})
+		return err
+	}
+	const missing = int64(987654)
+	errMissing := reply(missing)
+
+	// A memory's first revision has seq == memory id.
+	del := remember(t, b, sam, "d")
+	if err := reply(del); err != nil {
+		t.Fatalf("reply to a live memory must succeed: %v", err)
+	}
+	if err := b.DeleteMemory(sam, del, ""); err != nil {
+		t.Fatal(err)
+	}
+	sameErr(t, "reply_to deleted", reply(del), errMissing, del, missing)
+
+	pd := remember(t, b, sam, "pd")
+	pruneRaw(t, b, pd, "noise")
+	if err := b.DeleteMemoryAny(sam, pd); err != nil {
+		t.Fatal(err)
+	}
+	sameErr(t, "reply_to pruned then deleted", reply(pd), errMissing, pd, missing)
+}
+
 // TestListChannelsCountExcludesPruned (#56, ADR 0033 item 21): the agent
 // count skips pruned memories; deleted ones were never counted.
 func TestListChannelsCountExcludesPruned(t *testing.T) {

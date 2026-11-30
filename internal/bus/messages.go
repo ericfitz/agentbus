@@ -134,8 +134,8 @@ func normalizeSubject(s string) (string, error) {
 
 // validateSendRefs checks the mutable state a send depends on: the channel
 // must exist (its kind decides memory vs ordinary), and reply_to, if set,
-// must name a real message; a pruned memory counts as missing (#56, ADR
-// 0033 item 21), so the same not_found reveals nothing. Kept separate from
+// must name a real message; a pruned or deleted memory counts as missing
+// (#56, #63, ADR 0033 item 21), so the same not_found reveals nothing. Kept separate from
 // validateSendShape so it runs only after the idempotency receipt lookup
 // (R2).
 func (b *Bus) validateSendRefs(q queryRower, in SendInput) (kind string, err error) {
@@ -150,7 +150,10 @@ func (b *Bus) validateSendRefs(q queryRower, in SendInput) (kind string, err err
 	}
 	if in.ReplyTo != nil {
 		var n int
-		if err := q.QueryRow("SELECT count(*) FROM messages WHERE seq=?"+notPruned("messages"), *in.ReplyTo).Scan(&n); err != nil {
+		// A memory's seq is a valid target only while the memory has a live,
+		// unpruned revision (#63): pruned and deleted memories both answer
+		// not_found, so a reply cannot tell them apart.
+		if err := q.QueryRow("SELECT count(*) FROM messages WHERE seq=? AND (memory_id IS NULL OR EXISTS (SELECT 1 FROM messages lv WHERE lv.memory_id=messages.memory_id AND lv.tombstone=0"+notPruned("lv")+"))", *in.ReplyTo).Scan(&n); err != nil {
 			return "", internal(err)
 		}
 		if n == 0 {

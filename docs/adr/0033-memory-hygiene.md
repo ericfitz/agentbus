@@ -160,6 +160,13 @@ continues the list above.
     pruned (`R`) or not flagged (`f`), the TUI shows the error at once and
     does not prompt.
 
+24. **Human decision (Eric, 2026-11-30; #63): `reply_to` refuses a deleted
+    memory too.** `send` treats a memory with no live, unpruned revision (a
+    pruned one, a deleted one awaiting tombstone purge, or one pruned and then
+    deleted) like a missing seq: the same `not_found`, so a reply cannot tell
+    pruned from deleted. Amends item 21(a). A restored memory is a valid
+    target again; an older revision's seq of a live memory is still accepted.
+
 Implementation notes (not human decisions):
 
 - The maintenance tick backfills `memory_access` rows with `grace_from=0`.

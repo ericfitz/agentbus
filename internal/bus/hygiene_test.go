@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 	"unicode/utf8"
@@ -361,9 +362,11 @@ func TestFeedbackIncorrectAndReflag(t *testing.T) {
 	}
 }
 
-// TestFeedbackDuplicateIdsApplyInOrder (#53): the same id may appear more
-// than once; items apply in list order under one timestamp.
-func TestFeedbackDuplicateIdsApplyInOrder(t *testing.T) {
+// TestFeedbackDuplicateIdsEachApply (#53): the same id may appear more than
+// once; every occurrence applies (USED twice gives used_count 2) under one
+// timestamp. Order is not observable: USED and INCORRECT write disjoint
+// columns.
+func TestFeedbackDuplicateIdsEachApply(t *testing.T) {
 	b, sam, _ := memBus(t)
 	id := remember(t, b, sam, "fact")
 	_, err := b.MemoryFeedback(sam, []FeedbackItem{{id, "USED"}, {id, "INCORRECT"}, {id, "USED"}})
@@ -404,6 +407,7 @@ func TestFeedbackAllOrNothing(t *testing.T) {
 	chatSeq := cr.Seq
 	_, err = b.MemoryFeedback(sam, []FeedbackItem{
 		{good, "USED"}, {deleted, "USED"}, {tk.ID, "INCORRECT"}, {pruned, "USED"}, {good, "used"}, {chatSeq, "USED"},
+		{0, "USED"}, {-1, "USED"},
 	})
 	wantCode(t, err, "validation")
 	var be *Error
@@ -417,6 +421,8 @@ func TestFeedbackAllOrNothing(t *testing.T) {
 		fmt.Sprintf("item 3 (memory %d): not found", pruned),
 		fmt.Sprintf(`item 4 (memory %d): unknown verdict "used"`, good),
 		fmt.Sprintf("item 5 (memory %d): not found", chatSeq),
+		"item 6 (memory 0): not found",
+		"item 7 (memory -1): not found",
 	}
 	at := 0
 	for _, w := range wants {
@@ -535,6 +541,24 @@ func TestGetMemoryFlagged(t *testing.T) {
 	var be *Error
 	if !errors.As(err, &be) || be.Code != "not_found" || be.Message != fmt.Sprintf("memory %d has no live revision", id) {
 		t.Fatalf("pruned: %v", err)
+	}
+}
+
+// TestChannelMemoryStatsUnknownAndTaskChannel (#58): an unknown channel and a
+// task channel holding a task both give an empty map and no error.
+func TestChannelMemoryStatsUnknownAndTaskChannel(t *testing.T) {
+	b, sam, _ := memBus(t)
+	if _, err := b.CreateChannel(sam, "tasks/w", "memory"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := b.TaskCreate(sam, TaskCreateInput{Channel: "tasks/w", Subject: "job"}); err != nil {
+		t.Fatal(err)
+	}
+	for _, ch := range []string{"no-such-channel", "tasks/w"} {
+		got, err := b.ChannelMemoryStats(sam, ch)
+		if err != nil || got == nil || len(got) != 0 {
+			t.Fatalf("%s: stats = %v, %v, want an empty map and nil", ch, got, err)
+		}
 	}
 }
 
@@ -711,6 +735,25 @@ func TestClearMemoryIncorrect(t *testing.T) {
 	}
 	wantCode(t, b.ClearMemoryIncorrect(sam, gone), "not_found")
 	wantCode(t, b.RestoreMemory(sam, gone), "not_found")
+}
+
+// TestDeleteMemoryAnyChargesRateLimit (#58): DeleteMemoryAny spends the
+// per-sender limit; once it is spent the call is refused and the memory
+// stays live.
+func TestDeleteMemoryAnyChargesRateLimit(t *testing.T) {
+	b, sam, _ := memBus(t)
+	first := remember(t, b, sam, "first")
+	second := remember(t, b, sam, "second")
+	b.cfg.SendMessagesPerSecond = 1
+	b.limits = newLimiter(b.cfg)
+	if err := b.DeleteMemoryAny(sam, first); err != nil {
+		t.Fatal(err)
+	}
+	wantCode(t, b.DeleteMemoryAny(sam, second), "rate_limited")
+	var live int
+	if err := b.db.QueryRow("SELECT count(*) FROM messages WHERE memory_id=? AND tombstone=0", second).Scan(&live); err != nil || live != 1 {
+		t.Fatalf("live rows = %d, %v, want the memory still live", live, err)
+	}
 }
 
 // TestDeleteMemoryAny (#53): deletes pruned and unpruned memories through the
@@ -1047,5 +1090,62 @@ func TestListChannelsCountExcludesPruned(t *testing.T) {
 	}
 	if n := count(); n != 1 {
 		t.Fatalf("after delete: %d, want 1", n)
+	}
+}
+
+// TestFeedbackRacingDeleteAndTick (#58): feedback, delete and the
+// maintenance tick race over the same memories. Errors are only the expected
+// codes, and no memory_access row outlives its memory. There is no
+// deterministic failing version; it is meant for make test-race.
+func TestFeedbackRacingDeleteAndTick(t *testing.T) {
+	b, sam, _ := memBus(t)
+	ids := make([]int64, 20)
+	for i := range ids {
+		ids[i] = remember(t, b, sam, fmt.Sprintf("fact %d", i))
+	}
+	var wg sync.WaitGroup
+	errs := make(chan string, 3*len(ids)+8)
+	check := func(op string, err error, ok ...string) {
+		if err == nil {
+			return
+		}
+		var be *Error
+		if errors.As(err, &be) {
+			for _, c := range ok {
+				if be.Code == c {
+					return
+				}
+			}
+		}
+		errs <- fmt.Sprintf("%s: %v", op, err)
+	}
+	wg.Add(3)
+	go func() {
+		defer wg.Done()
+		for _, id := range ids {
+			_, err := b.MemoryFeedback(sam, []FeedbackItem{{id, "USED"}})
+			check("feedback", err, "validation")
+		}
+	}()
+	go func() {
+		defer wg.Done()
+		for _, id := range ids {
+			check("delete", b.DeleteMemory(sam, id, ""), "not_found")
+		}
+	}()
+	go func() {
+		defer wg.Done()
+		for range ids {
+			b.Tick(context.Background())
+		}
+	}()
+	wg.Wait()
+	close(errs)
+	for e := range errs {
+		t.Error(e)
+	}
+	var orphans int
+	if err := b.db.QueryRow(`SELECT count(*) FROM memory_access a WHERE NOT EXISTS (SELECT 1 FROM messages m WHERE m.memory_id=a.memory_id AND m.tombstone=0)`).Scan(&orphans); err != nil || orphans != 0 {
+		t.Fatalf("orphan memory_access rows = %d, %v", orphans, err)
 	}
 }

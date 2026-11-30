@@ -46,10 +46,10 @@ END;
 // in content; indexing it raw would make every task match words like
 // "status" or "pending", so only the description is indexed (subject has its
 // own column). json_valid guards json_extract, which raises on malformed
-// text; invalid JSON or a missing description indexes as the empty string. Every other row
-// indexes its content. Both triggers and reindexTaskText use this one
-// expression, so the delete trigger passes exactly what was inserted
-// (external-content FTS5 requires that).
+// text; invalid JSON or a missing description indexes as the empty string.
+// Every other row indexes its content. Both triggers and reindexTaskText use
+// this one expression, so the delete trigger passes exactly what was
+// inserted (external-content FTS5 requires that).
 func ftsContentExpr(alias string) string {
 	return "CASE WHEN (" + alias + ".channel = 'tasks' OR " + alias + ".channel LIKE 'tasks/%') THEN " +
 		"CASE WHEN json_valid(" + alias + ".content) THEN COALESCE(json_extract(" + alias + ".content, '$.description'), '') ELSE '' END " +

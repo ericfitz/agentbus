@@ -691,6 +691,31 @@ func TestSearchFlaggedOrderAmongFlagged(t *testing.T) {
 	}
 }
 
+// TestSearchTextTiesKeepSeqOrder: rows with identical text tie on rank and
+// come back in seq order, so paging through them is deterministic.
+func TestSearchTextTiesKeepSeqOrder(t *testing.T) {
+	b, sam, _ := memBus(t)
+	var want []int64
+	for range 4 {
+		want = append(want, remember(t, b, sam, "same widget text"))
+	}
+	var got []int64
+	var cursor string
+	for {
+		r, err := b.Search(sam, SearchInput{Query: "widget", Mode: "text", Count: 1, Cursor: cursor})
+		if err != nil {
+			t.Fatal(err)
+		}
+		got = append(got, hitIDs(r.Hits)...)
+		if cursor = r.Next; cursor == "" {
+			break
+		}
+	}
+	if !slices.Equal(got, want) {
+		t.Fatalf("paged order = %v, want %v", got, want)
+	}
+}
+
 func TestSearchFlaggedLastBeforeLimit(t *testing.T) {
 	b, sam, kim, a, bb, c := flagSetup(t)
 	flag(t, b, kim, a)
@@ -805,7 +830,7 @@ func seedMemoryRaw(t *testing.T, tx *sql.Tx, seq, id int64, content string, flag
 }
 
 // seedFlaggedFlood seeds, in one transaction, the unflagged row at seq 1 and
-// searchPageMax flagged rows after it; mk runs per row for extra inserts.
+// searchPageMax flagged rows after it; extra runs per row for extra inserts.
 func seedFlaggedFlood(t *testing.T, b *Bus, unflaggedContent, flaggedContent string, extra func(tx *sql.Tx, seq int64, flagged bool)) {
 	t.Helper()
 	tx, err := b.db.Begin()

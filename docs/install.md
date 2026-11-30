@@ -61,17 +61,17 @@ the static amd64 or arm64 binary.
 irm https://github.com/ericfitz/agentbus/releases/latest/download/install.ps1 | iex
 ```
 
-Installs `agentbus.exe` into `%LocalAppData%\Programs\agentbus` (amd64 or
-arm64) and adds that directory to your user `PATH`; open a new terminal
-afterwards. Windows PowerShell 5.1 and PowerShell 7 both work. The script
-verifies the release's Ed25519-signed `SHA256SUMS` with OpenSSL 3 and then
-the zip's hash. It looks for OpenSSL 3 on `PATH` first, then in Git for
-Windows (`usr\bin\openssl.exe`, `mingw64\bin\openssl.exe`, then, on ARM64,
-`clangarm64\bin\openssl.exe`);
-`winget install --id Git.Git -e` provides one, and without OpenSSL 3 the
-script refuses. Rerunning upgrades: a running `agentbus.exe` is renamed, not
-overwritten, so restart harness sessions and the TUI afterwards. The script
-never runs `agentbus install`; it prints the next steps.
+Installs `agentbus.exe` into `%LocalAppData%\Programs\agentbus` (amd64 or arm64)
+and adds that directory to your user `PATH`; open a new terminal afterwards.
+Windows PowerShell 5.1 and PowerShell 7 both work. The script verifies the
+release's Ed25519-signed `SHA256SUMS` with OpenSSL 3 and then the zip's hash. It
+looks for OpenSSL 3 on `PATH` first, then in Git for Windows
+(`usr\bin\openssl.exe`, `mingw64\bin\openssl.exe`, then, on ARM64,
+`clangarm64\bin\openssl.exe`); `winget install --id Git.Git -e` provides one,
+and without OpenSSL 3 the script refuses. Rerunning upgrades: a running
+`agentbus.exe` is renamed, not overwritten, so restart harness sessions and the
+TUI afterwards. The script never runs `agentbus install`; it prints the next
+steps.
 
 The release zips also carry a `README.txt`, but unzipping one does not
 install agentbus: the harnesses start `agentbus.exe` by name. On Windows,
@@ -695,42 +695,43 @@ The skill goes to `~/.grok/skills/using-agentbus/SKILL.md`. Inside a session,
   count, plus unread messages when there are any), and the stream keeps showing
   the last channel or session you selected. `s` and `d` do nothing on a
   heading. Collapsed sections are not saved: every start shows all of them
-  expanded. On a short terminal the rail drops the blank rows between
-  sections, then shows at least one item of each section with a combined `▲N ▼M more` row.
-  `home` selects the channels heading. Selecting a
-  session shows its direct-message inbox (`dm/<name>`): the count beside a
-  session is its unviewed direct messages, and the compose line there sends
-  that identity a direct message. Your own row is your inbox; agents reach
-  you at `dm/<tui_name>`. `/` searches (`tag:<tag>` words filter by tag, `in:memories|chat|tasks` by kind, `channel:<name>` to one channel, or `channel:dm/<name>` to a session inbox; `in:` repeats and ignores case, and a task hit opens in the task tree; `tab` cycles text, semantic and both), `h` opens
-  health and config, `q` quits. Arrow keys never
-  change pane: `↑`/`↓` move within the focused one, `→` opens the selected
-  message's body if it's closed and has one, else shows its direct replies;
-  `←` hides shown replies (the whole subtree), else closes the body. On a
-  memory, `.` shows the next older version and `,` the
-  next newer one, labeled `r<revision> · <n> kept`; any other key returns
-  it to the latest. A memory past its first revision shows `r<revision>` the
-  same way. The label sits on the message's header line, after the sender
-  (and the `→` recipient, when shown) and before any tag chips. On a memory in a memory channel the header also
-  shows, in this order: `<icon>pruned (<reason>)` when pruned,
-  `<icon>incorrect by <who> <when>` when flagged, then `served N` and
-  `used N` (serves through MCP `search` and `get_memory`, and `USED`
-  reports); the state markers come first so a narrow pane keeps them. A
-  pruned memory's row is dimmed. The `/` search overlay marks a pruned hit
-  `<icon>pruned` and a flagged hit `<icon>incorrect`, and the health overlay
-  (`h`) shows `noise prune` and `incorrect prune` lines with each rule's hours
-  and serves. `R` restores a pruned memory (clears the
-  pruned state and any incorrect flag and restarts its noise grace and its
-  `memory_expiry_hours` period), `f`
-  clears an incorrect flag, and `x` deletes the memory, pruned or not; each
-  acts only after a `y` confirmation. `R` on a memory that is not pruned and
-  `f` on one that is not flagged show an error toast at once, with no prompt;
-  a denial by the inspection hook shows as a toast too. `<` and `>` narrow and widen the
-  channel rail two columns at a time; the width is saved as `tui_rail_width`
-  in the config file (0 or absent is a fifth of the screen), stepping from the
-  saved width; the width drawn is clamped to the terminal, keeping the rail at least 16 columns and the messages
-  pane at least 40. `enter` replies to the selected message, or opens
-  compose from the rail. Colors come from the `theme` and `themes`
-  config settings; see below. The first TUI launch after upgrading
+  expanded. On a short terminal the rail drops the blank rows between sections,
+  then shows at least one item of each section with a combined `▲N ▼M more` row.
+  `home` selects the channels heading. Selecting a session shows its
+  direct-message inbox (`dm/<name>`): the count beside a session is its unviewed
+  direct messages, and the compose line there sends that identity a direct
+  message. Your own row is your inbox; agents reach you at `dm/<tui_name>`. `/`
+  searches (`tag:<tag>` words filter by tag, `in:memories|chat|tasks` by kind,
+  `channel:<name>` to one channel, or `channel:dm/<name>` to a session inbox;
+  `in:` repeats and ignores case, and a task hit opens in the task tree; `tab`
+  cycles text, semantic and both), `h` opens health and config, `q` quits. Arrow
+  keys never change pane: `↑`/`↓` move within the focused one, `→` opens the
+  selected message's body if it's closed and has one, else shows its direct
+  replies; `←` hides shown replies (the whole subtree), else closes the body. On
+  a memory, `.` shows the next older version and `,` the next newer one, labeled
+  `r<revision> · <n> kept`; any other key returns it to the latest. A memory
+  past its first revision shows `r<revision>` the same way. The label sits on
+  the message's header line, after the sender (and the `→` recipient, when
+  shown) and before any tag chips. On a memory in a memory channel the header
+  also shows, in this order: `<icon>pruned (<reason>)` when pruned,
+  `<icon>incorrect by <who> <when>` when flagged, then `served N` and `used N`
+  (serves through MCP `search` and `get_memory`, and `USED` reports); the state
+  markers come first so a narrow pane keeps them. A pruned memory's row is
+  dimmed. The `/` search overlay marks a pruned hit `<icon>pruned` and a flagged
+  hit `<icon>incorrect`, and the health overlay (`h`) shows `noise prune` and
+  `incorrect prune` lines with each rule's hours and serves. `R` restores a
+  pruned memory (clears the pruned state and any incorrect flag and restarts its
+  noise grace and its `memory_expiry_hours` period), `f` clears an incorrect
+  flag, and `x` deletes the memory, pruned or not; each acts only after a `y`
+  confirmation. `R` on a memory that is not pruned and `f` on one that is not
+  flagged show an error toast at once, with no prompt; a denial by the
+  inspection hook shows as a toast too. `<` and `>` narrow and widen the channel
+  rail two columns at a time; the width is saved as `tui_rail_width` in the
+  config file (0 or absent is a fifth of the screen), stepping from the saved
+  width; the width drawn is clamped to the terminal, keeping the rail at least
+  16 columns and the messages pane at least 40. `enter` replies to the selected
+  message, or opens compose from the rail. Colors come from the `theme` and
+  `themes` config settings; see below. The first TUI launch after upgrading
   subscribes to every existing inbox from its oldest retained message, so
   retained direct messages show as unread once.
   A `tasks/` channel shows its task tree: subtasks start hidden under

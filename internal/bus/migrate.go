@@ -134,10 +134,10 @@ func splitTagSets(tx *sql.Tx) error {
 // row, tombstoned ones too: the purge deletes tombstoned rows, the delete
 // trigger removes the index entry it computes from the row, and a row that
 // was never indexed would corrupt the external-content index. Do not add
-// WHERE tombstone=0. It runs unconditionally: it drops whatever the older steps or a failed
-// earlier run left (old or new form), so a second run, or a run over
-// leftovers, ends in the same state. The repopulation is an explicit INSERT
-// because 'rebuild' would index raw task JSON.
+// WHERE tombstone=0. It runs unconditionally: it drops whatever the older
+// steps or a failed earlier run left (old or new form), so a second run, or
+// a run over leftovers, ends in the same state. The repopulation is an
+// explicit INSERT because 'rebuild' would index raw task JSON.
 func reindexTaskText(tx *sql.Tx) error {
 	for _, s := range []string{
 		"DROP TRIGGER IF EXISTS messages_ai",

@@ -1625,3 +1625,102 @@ func TestMigrate15To16AddsLeaseColumns(t *testing.T) {
 		}
 	}
 }
+
+// taskRowStmts inserts channel tasks/w, one live task revision and a
+// tombstoned earlier revision of it, for the migration tests below. subject
+// says whether the messages table has the subject column (a version-10 file
+// does; the version-5 file gets it backfilled).
+func taskRowStmts(subject bool) []string {
+	const doc = `{"subject":"Fix rotation","description":"log the retry","status":"pending","rank":"V"}`
+	cols, vals := "", ""
+	if subject {
+		cols, vals = ",subject", ",'Fix rotation'"
+	}
+	return []string{
+		"INSERT INTO channels(name,kind,created_seq) VALUES('tasks/w','memory',0)",
+		`INSERT INTO messages(channel,sender,context,created_at,type,content,memory_id,revision,tombstone` + cols + `) VALUES('tasks/w','sam','r',1,'','` + doc + `',1,1,1` + vals + `)`,
+		`INSERT INTO messages(channel,sender,context,created_at,type,content,memory_id,revision` + cols + `) VALUES('tasks/w','sam','r',2,'','` + doc + `',1,2` + vals + `)`,
+	}
+}
+
+// checkMigratedTaskRows opens cfg and checks that the migrated file indexes
+// the task row by subject and description only, keeps the index consistent
+// and still lists the task. first also proves that purging the tombstoned
+// revision (the delete trigger recomputes its index entry) keeps the index
+// intact.
+func checkMigratedTaskRows(t *testing.T, cfg config.Config, first bool) {
+	t.Helper()
+	b, err := Open(cfg, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer func() { _ = b.Close() }()
+	var uv int
+	if err := b.db.QueryRow("PRAGMA user_version").Scan(&uv); err != nil || uv != schemaVersion {
+		t.Fatalf("user_version = %d, %v, want %d", uv, err, schemaVersion)
+	}
+	for word, want := range map[string]int{"pending": 0, "rotation": 1, "retry": 1} {
+		var n int
+		if err := b.db.QueryRow(`SELECT count(*) FROM messages_fts f JOIN messages m ON m.seq=f.rowid
+			WHERE messages_fts MATCH ? AND m.tombstone=0`, word).Scan(&n); err != nil || n != want {
+			t.Fatalf("MATCH %q = %d, %v, want %d", word, n, err, want)
+		}
+	}
+	integrity := func(when string) {
+		t.Helper()
+		if _, err := b.db.Exec("INSERT INTO messages_fts(messages_fts) VALUES('integrity-check')"); err != nil {
+			t.Fatalf("integrity-check %s: %v", when, err)
+		}
+	}
+	integrity("after open")
+	if first {
+		if _, err := b.db.Exec("DELETE FROM messages WHERE tombstone=1"); err != nil {
+			t.Fatalf("purge tombstoned rows: %v", err)
+		}
+		integrity("after purge")
+	}
+	sam := reg(t, b, "Sam")
+	list, err := b.TaskList(sam, TaskListInput{Channel: "tasks/w"})
+	if err != nil || len(list) != 1 || list[0].Subject != "Fix rotation" {
+		t.Fatalf("TaskList = %+v, %v, want the one task", list, err)
+	}
+	var n int
+	if err := b.db.QueryRow("SELECT count(*) FROM memory_access WHERE memory_id=?", list[0].ID).Scan(&n); err != nil || n != 0 {
+		t.Fatalf("memory_access rows for the task = %d, %v, want 0", n, err)
+	}
+}
+
+// TestMigrateV5ToLatestKeepsTaskRows (#55): a version-5 file holding a task
+// and a tombstoned earlier revision of it reaches the current schema with a
+// task-aware index, on the first open and on a second one.
+func TestMigrateV5ToLatestKeepsTaskRows(t *testing.T) {
+	cfg := config.Default()
+	cfg.DataDirectory = t.TempDir()
+	cfg.Path = filepath.Join(cfg.DataDirectory, "config.json")
+	b, err := Open(cfg, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	stmts := append([]string{schemaV5FTS, "ALTER TABLE messages DROP COLUMN subject"}, taskRowStmts(false)...)
+	for _, s := range append(stmts, "PRAGMA user_version = 5") {
+		if _, err := b.db.Exec(s); err != nil {
+			t.Fatalf("%s: %v", s, err)
+		}
+	}
+	if err := b.Close(); err != nil {
+		t.Fatal(err)
+	}
+	checkMigratedTaskRows(t, cfg, true)
+	checkMigratedTaskRows(t, cfg, false)
+}
+
+// TestMigrateV10ToLatestKeepsTaskRows (#55): the same for a version-10 file
+// whose full-text index is in its version-10 (raw content) form.
+func TestMigrateV10ToLatestKeepsTaskRows(t *testing.T) {
+	stmts := append([]string{
+		"DROP TRIGGER messages_ai", "DROP TRIGGER messages_ad", "DROP TABLE messages_fts", messagesFTSDDLv6,
+	}, taskRowStmts(true)...)
+	cfg := newV10RefsFile(t, stmts...)
+	checkMigratedTaskRows(t, cfg, true)
+	checkMigratedTaskRows(t, cfg, false)
+}

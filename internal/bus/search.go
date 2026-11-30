@@ -221,7 +221,7 @@ func (b *Bus) textSearch(as string, in SearchInput, limit int) ([]SearchHit, err
 	// used here instead of repeating the bm25() call so the sort and the
 	// scored column read the same value by construction. Flagged rows sort
 	// after every unflagged one, so the LIMIT cut drops them first.
-	q := "SELECT " + messageCols("m") + ", bm25(messages_fts) FROM messages_fts JOIN messages m ON m.seq=messages_fts.rowid WHERE messages_fts MATCH ? AND m.tombstone=0" + filters + " ORDER BY " + flaggedExpr + ", rank LIMIT ?"
+	q := "SELECT " + messageCols("m") + ", bm25(messages_fts) FROM messages_fts JOIN messages m ON m.seq=messages_fts.rowid WHERE messages_fts MATCH ? AND m.tombstone=0" + filters + " ORDER BY " + flaggedExpr + ", rank, m.seq LIMIT ?"
 	args := append([]any{fq}, fargs...)
 	args = append(args, limit)
 	rows, err := b.db.Query(q, args...)

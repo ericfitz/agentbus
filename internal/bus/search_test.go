@@ -920,7 +920,7 @@ func TestSearchFlaggedLastSemanticOnly(t *testing.T) {
 
 // TestTextSearchScoreAndFields (#54): the shared row scan keeps the bm25
 // score (negated, so a better match scores higher and above 0) next to the
-// decoded tags and metadata.
+// decoded tags and content.
 func TestTextSearchScoreAndFields(t *testing.T) {
 	b := newTestBus(t)
 	sam := reg(t, b, "Sam")

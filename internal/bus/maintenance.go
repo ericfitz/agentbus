@@ -605,12 +605,12 @@ func (b *Bus) pruneChunk(now int64, reason, cond string, args ...any) (int, erro
 // message of any kind (#61): channel deletes before 1.23.0 left them behind.
 // A memory that still has a message row, live, pruned or tombstoned awaiting
 // purge, is never touched. A read-only check comes first so an idle tick
-// takes no write lock; the delete runs in chunks and is idempotent.
+// takes no write lock; the delete runs in chunks and is idempotent. Like
+// every other chunk step, a statement in flight finishes when the tick's
+// context ends; loopChunks checks the context only between chunks, so a
+// canceled tick stops without starting another delete.
 func (b *Bus) sweepOrphanMemoryAccess(ctx context.Context) error {
 	const orphan = "NOT EXISTS (SELECT 1 FROM messages m WHERE m.memory_id=memory_access.memory_id)"
-	if ctx.Err() != nil {
-		return nil // like loopChunks: a cancelled tick just stops
-	}
 	var found bool
 	if err := b.db.QueryRow("SELECT EXISTS(SELECT 1 FROM memory_access WHERE " + orphan + ")").Scan(&found); err != nil {
 		return err
@@ -619,7 +619,7 @@ func (b *Bus) sweepOrphanMemoryAccess(ctx context.Context) error {
 		return nil
 	}
 	return b.loopChunks(ctx, func() (int, error) {
-		r, err := b.db.ExecContext(ctx, "DELETE FROM memory_access WHERE memory_id IN (SELECT memory_id FROM memory_access WHERE "+orphan+" LIMIT ?)", cleanupChunk)
+		r, err := b.db.Exec("DELETE FROM memory_access WHERE memory_id IN (SELECT memory_id FROM memory_access WHERE "+orphan+" LIMIT ?)", cleanupChunk)
 		if err != nil {
 			return 0, err
 		}

@@ -1232,18 +1232,12 @@ func TestTickSweepsOrphanMemoryAccess(t *testing.T) {
 
 // TestSweepOrphanMemoryAccessIdleTakesNoWrite: with nothing to delete the
 // sweep only reads, so it succeeds while another connection holds the write
-// lock; with an orphan present the same call needs the lock and fails within
-// a short deadline, proving the check is meaningful.
+// lock; with an orphan present the same call blocks on the lock until it is
+// released, proving the check is meaningful.
 func TestSweepOrphanMemoryAccessIdleTakesNoWrite(t *testing.T) {
 	b, sam, _ := memBus(t)
 	remember(t, b, sam, "live")
 	ctx := context.Background()
-	if _, err := b.db.Exec("INSERT INTO memory_access(memory_id, accessed_at, grace_from) VALUES(987654,1,1)"); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := b.db.Exec("DELETE FROM memory_access WHERE memory_id=987654"); err != nil {
-		t.Fatal(err)
-	}
 	c, err := b.db.Conn(ctx)
 	if err != nil {
 		t.Fatal(err)
@@ -1252,25 +1246,64 @@ func TestSweepOrphanMemoryAccessIdleTakesNoWrite(t *testing.T) {
 	if _, err := c.ExecContext(ctx, "BEGIN IMMEDIATE"); err != nil {
 		t.Fatal(err)
 	}
+	defer func() { _, _ = c.ExecContext(ctx, "ROLLBACK") }()
 	if err := b.sweepOrphanMemoryAccess(ctx); err != nil {
 		t.Fatalf("idle sweep must not need the write lock: %v", err)
 	}
+	// The orphan is invisible to the sweep until committed; commit, then
+	// re-take the lock so the delete has to wait for it.
 	if _, err := c.ExecContext(ctx, "INSERT INTO memory_access(memory_id, accessed_at, grace_from) VALUES(987654,1,1)"); err != nil {
 		t.Fatal(err)
 	}
-	cctx, cancel := context.WithTimeout(ctx, 300*time.Millisecond)
-	defer cancel()
-	// The orphan is invisible to the sweep until committed; commit, then
-	// re-take the lock so the delete has to wait for it.
 	if _, err := c.ExecContext(ctx, "COMMIT"); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := c.ExecContext(ctx, "BEGIN IMMEDIATE"); err != nil {
 		t.Fatal(err)
 	}
-	defer func() { _, _ = c.ExecContext(ctx, "ROLLBACK") }()
-	if err := b.sweepOrphanMemoryAccess(cctx); err == nil {
-		t.Fatal("sweep with an orphan should have needed the write lock")
+	done := make(chan error, 1)
+	go func() { done <- b.sweepOrphanMemoryAccess(ctx) }()
+	select {
+	case err := <-done:
+		t.Fatalf("sweep with an orphan finished while the write lock was held: %v", err)
+	case <-time.After(300 * time.Millisecond):
+	}
+	if _, err := c.ExecContext(ctx, "ROLLBACK"); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	var n int
+	if err := b.db.QueryRow("SELECT count(*) FROM memory_access WHERE memory_id=987654").Scan(&n); err != nil || n != 0 {
+		t.Fatalf("orphan rows after sweep: %d err=%v", n, err)
+	}
+}
+
+// TestSweepOrphanMemoryAccessCanceledContextDeletesNothing: a tick whose
+// context is already done stops before the first chunk (loopChunks), leaving
+// the orphan for the next tick; the same sweep with a live context removes it.
+func TestSweepOrphanMemoryAccessCanceledContextDeletesNothing(t *testing.T) {
+	b, _, _ := memBus(t)
+	if _, err := b.db.Exec("INSERT INTO memory_access(memory_id, accessed_at, grace_from) VALUES(987654,1,1)"); err != nil {
+		t.Fatal(err)
+	}
+	cctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if err := b.sweepOrphanMemoryAccess(cctx); err != nil {
+		t.Fatalf("a canceled sweep stops quietly: %v", err)
+	}
+	count := func() (n int) {
+		if err := b.db.QueryRow("SELECT count(*) FROM memory_access WHERE memory_id=987654").Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	if count() != 1 {
+		t.Fatal("a canceled sweep deleted the orphan")
+	}
+	if err := b.sweepOrphanMemoryAccess(context.Background()); err != nil || count() != 0 {
+		t.Fatalf("live sweep: err=%v rows=%d", err, count())
 	}
 }
 

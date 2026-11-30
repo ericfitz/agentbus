@@ -531,6 +531,21 @@ func (b *Bus) embedSoon() {
 	}()
 }
 
+// backfillGraceFrom starts the grace period for memory_access rows a
+// pre-1.22.0 binary still running after the upgrade inserted with
+// grace_from=0 (#58 item 1). Read first: an idle tick takes no write lock.
+func (b *Bus) backfillGraceFrom(now int64) error {
+	var zero bool
+	if err := b.db.QueryRow("SELECT EXISTS(SELECT 1 FROM memory_access WHERE grace_from=0)").Scan(&zero); err != nil {
+		return err
+	}
+	if !zero {
+		return nil
+	}
+	_, err := b.db.Exec("UPDATE memory_access SET grace_from=?, grace_served_base=served_count WHERE grace_from=0", now)
+	return err
+}
+
 // memoryHygiene soft-prunes memories by the two #53 rules. The incorrect
 // rule runs to completion first, so a row eligible for both is recorded as
 // "incorrect". A rule with either of its keys at 0 is skipped. Pruning only
@@ -538,16 +553,8 @@ func (b *Bus) embedSoon() {
 // memory_access row stay, so the TUI can still show it and ADR 0013's
 // expiry still removes it.
 func (b *Bus) memoryHygiene(ctx context.Context, now int64) error {
-	// A pre-1.22.0 binary still running after the upgrade inserts rows with
-	// grace_from=0 (#58 item 1). Read first: an idle tick takes no write lock.
-	var zero bool
-	if err := b.db.QueryRow("SELECT EXISTS(SELECT 1 FROM memory_access WHERE grace_from=0)").Scan(&zero); err != nil {
+	if err := b.backfillGraceFrom(now); err != nil {
 		return err
-	}
-	if zero {
-		if _, err := b.db.Exec("UPDATE memory_access SET grace_from=?, grace_served_base=served_count WHERE grace_from=0", now); err != nil {
-			return err
-		}
 	}
 	if err := b.sweepOrphanMemoryAccess(ctx); err != nil {
 		return err
@@ -605,7 +612,7 @@ func (b *Bus) sweepOrphanMemoryAccess(ctx context.Context) error {
 		return nil // like loopChunks: a cancelled tick just stops
 	}
 	var found bool
-	if err := b.db.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM memory_access WHERE "+orphan+")").Scan(&found); err != nil {
+	if err := b.db.QueryRow("SELECT EXISTS(SELECT 1 FROM memory_access WHERE " + orphan + ")").Scan(&found); err != nil {
 		return err
 	}
 	if !found {

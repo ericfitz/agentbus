@@ -1273,3 +1273,48 @@ func TestSweepOrphanMemoryAccessIdleTakesNoWrite(t *testing.T) {
 		t.Fatal("sweep with an orphan should have needed the write lock")
 	}
 }
+
+// TestBackfillGraceFromIdleTakesNoWrite (#62 item 1): with no
+// grace_from=0 row the backfill is read-only, so backfillGraceFrom
+// succeeds while another connection holds the write lock; with such a row
+// it blocks on the lock until released, proving the check is meaningful.
+func TestBackfillGraceFromIdleTakesNoWrite(t *testing.T) {
+	b, sam, _ := memBus(t)
+	id := remember(t, b, sam, "live")
+	ctx := context.Background()
+	c, err := b.db.Conn(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = c.Close() }()
+	if _, err := c.ExecContext(ctx, "BEGIN IMMEDIATE"); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _, _ = c.ExecContext(ctx, "ROLLBACK") }()
+	if err := b.backfillGraceFrom(b.nowMs()); err != nil {
+		t.Fatalf("idle backfill must not need the write lock: %v", err)
+	}
+	if _, err := c.ExecContext(ctx, "ROLLBACK"); err != nil {
+		t.Fatal(err)
+	}
+	setAccess(t, b, id, "grace_from=0")
+	if _, err := c.ExecContext(ctx, "BEGIN IMMEDIATE"); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() { done <- b.backfillGraceFrom(b.nowMs()) }()
+	select {
+	case err := <-done:
+		t.Fatalf("backfill with a grace_from=0 row finished while the write lock was held: %v", err)
+	case <-time.After(300 * time.Millisecond):
+	}
+	if _, err := c.ExecContext(ctx, "ROLLBACK"); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	if g := stats(t, b, id).GraceFrom; g == 0 {
+		t.Fatal("backfill did not set grace_from")
+	}
+}

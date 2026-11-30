@@ -1102,6 +1102,11 @@ func TestFeedbackRacingDeleteAndTick(t *testing.T) {
 	ids := make([]int64, 20)
 	for i := range ids {
 		ids[i] = remember(t, b, sam, fmt.Sprintf("fact %d", i))
+		if i%2 == 0 {
+			// Long idle: the tick's memory expiry tombstones these while
+			// feedback and delete race it.
+			setAccess(t, b, ids[i], "accessed_at=1")
+		}
 	}
 	var wg sync.WaitGroup
 	errs := make(chan string, 3*len(ids)+8)

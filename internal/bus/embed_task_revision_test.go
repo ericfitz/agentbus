@@ -198,3 +198,44 @@ func TestWriteTaskRevisionMissingOldRowIsChanged(t *testing.T) {
 		t.Fatalf("the new revision must not inherit a vector: %d %v", n, err)
 	}
 }
+
+// #55: deleting a task whose text the endpoint rejected must not leave the
+// rejection record on the tombstoned rows.
+func TestDeletedTaskKeepsNoFailureRow(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Input []string `json:"input"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		var data []map[string]any
+		for i, s := range req.Input {
+			if strings.Contains(s, "BAD") {
+				http.Error(w, `{"error":{"message":"input is too long"}}`, http.StatusBadRequest)
+				return
+			}
+			data = append(data, map[string]any{"index": i, "embedding": []float64{1, 0, 0}})
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"data": data})
+	}))
+	defer srv.Close()
+	b := newEmbedBus(t, srv.URL)
+	sam := reg(t, b, "Sam")
+	_, _ = b.CreateChannel(sam, "dev", "ordinary")
+	list := taskList(t, b)
+	// A good row proves the endpoint works, so the bad one is recorded.
+	if _, err := b.Send(sam, SendInput{Channel: "dev", Content: "good"}); err != nil {
+		t.Fatal(err)
+	}
+	tk := mustCreate(t, b, TaskCreateInput{Channel: list, Subject: "BAD", Description: "huge"})
+	drainEmbed(t, b)
+	var rejected int
+	if err := b.db.QueryRow("SELECT count(*) FROM embed_failures").Scan(&rejected); err != nil || rejected != 1 {
+		t.Fatalf("failure rows = %d %v, want 1 before the delete", rejected, err)
+	}
+	if _, err := b.TaskUpdate(sam, TaskPatch{ID: tk.ID, Delete: true}); err != nil {
+		t.Fatal(err)
+	}
+	if v, f := deadTaskVectors(t, b); v != 0 || f != 0 {
+		t.Fatalf("tombstoned rows hold %d vectors and %d failure records", v, f)
+	}
+}

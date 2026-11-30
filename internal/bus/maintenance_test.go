@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -386,10 +387,19 @@ func TestCloseCancelsBackgroundEmbedding(t *testing.T) {
 	release := make(chan struct{})
 	var releaseOnce sync.Once
 	releaseHandler := func() { releaseOnce.Do(func() { close(release) }) }
+	cancelled := make(chan struct{})
+	var cancelledOnce sync.Once
+	entered := make(chan struct{})
+	var enteredOnce sync.Once
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// The server notices the client's abort only once it has read the
+		// request body.
+		_, _ = io.Copy(io.Discard, r.Body)
+		enteredOnce.Do(func() { close(entered) })
 		select {
 		case <-release:
 		case <-r.Context().Done():
+			cancelledOnce.Do(func() { close(cancelled) })
 		}
 		w.WriteHeader(500)
 	}))
@@ -412,6 +422,13 @@ func TestCloseCancelsBackgroundEmbedding(t *testing.T) {
 		}
 		time.Sleep(time.Millisecond)
 	}
+	// Close must also find the request on the wire, or the server never
+	// sees an abort to report.
+	select {
+	case <-entered:
+	case <-time.After(2 * time.Second):
+		t.Fatal("the embedding request never reached the endpoint")
+	}
 	done := make(chan struct{})
 	go func() {
 		_ = b.Close()
@@ -421,6 +438,76 @@ func TestCloseCancelsBackgroundEmbedding(t *testing.T) {
 	case <-done:
 	case <-time.After(5 * time.Second): // the request timeout is 30 s
 		t.Fatal("Close did not cancel the in-flight embedding pass")
+	}
+	// Close waits on embedMu, so the pass goroutine has finished by now.
+	if !b.embedMu.TryLock() {
+		t.Fatal("Close returned while the embedding pass still held embedMu")
+	}
+	b.embedMu.Unlock() //nolint:staticcheck // SA2001: intentional barrier, not a critical section
+	// The pass was cancelled, not released; the server sees the client's
+	// abort a moment later.
+	select {
+	case <-cancelled:
+	case <-time.After(2 * time.Second):
+		t.Fatal("the in-flight request was released, not cancelled")
+	}
+}
+
+// Close must also cancel the embedding pass a maintenance tick is running,
+// not only the embedSoon pass (#55). The default interval is 60 s, so neither
+// the tick deadline (30 s) nor embedRequestTimeout (30 s) can free Close here.
+func TestCloseCancelsTickEmbeddingPass(t *testing.T) {
+	var hold atomic.Bool
+	held := make(chan struct{})
+	var heldOnce sync.Once
+	release := make(chan struct{})
+	var releaseOnce sync.Once
+	releaseHandler := func() { releaseOnce.Do(func() { close(release) }) }
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if hold.Load() {
+			heldOnce.Do(func() { close(held) })
+			select {
+			case <-release:
+			case <-r.Context().Done():
+			}
+		}
+		w.WriteHeader(500)
+	}))
+	defer srv.Close()
+	defer releaseHandler()
+	b := newEmbedBus(t, srv.URL)
+	sam := reg(t, b, "Sam")
+	_, _ = b.CreateChannel(sam, "mem", "memory")
+	if _, err := b.Send(sam, SendInput{Channel: "mem", Content: "hello"}); err != nil {
+		t.Fatal(err)
+	}
+	b.waitEmbed() // the embedSoon pass Send started has ended (500 at once)
+	hold.Store(true)
+
+	tickDone := make(chan struct{})
+	go func() {
+		b.Tick(context.Background())
+		close(tickDone)
+	}()
+	select {
+	case <-held:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the tick's embedding pass never reached the endpoint")
+	}
+	closeDone := make(chan struct{})
+	go func() {
+		_ = b.Close()
+		close(closeDone)
+	}()
+	for _, w := range []struct {
+		name string
+		ch   chan struct{}
+	}{{"Close", closeDone}, {"Tick", tickDone}} {
+		select {
+		case <-w.ch:
+		case <-time.After(5 * time.Second):
+			t.Fatalf("%s did not finish: Close must cancel the tick's embedding pass", w.name)
+		}
 	}
 }
 

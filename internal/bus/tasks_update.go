@@ -517,8 +517,12 @@ func (b *Bus) TaskUpdate(as string, p TaskPatch) (TaskUpdateResult, error) {
 			if _, err := tx.Exec("UPDATE messages SET tombstone=1, tombstone_at=? WHERE seq=?", b.nowMs(), cur.seq); err != nil {
 				return TaskUpdateResult{}, internal(err)
 			}
-			if _, err := tx.Exec("DELETE FROM embeddings WHERE seq=?", cur.seq); err != nil {
-				return TaskUpdateResult{}, internal(err)
+			// The vector and any failure record go together: a tombstoned
+			// row keeps neither.
+			for _, q := range []string{"DELETE FROM embeddings WHERE seq=?", "DELETE FROM embed_failures WHERE seq=?"} {
+				if _, err := tx.Exec(q, cur.seq); err != nil {
+					return TaskUpdateResult{}, internal(err)
+				}
 			}
 		}
 		res := TaskUpdateResult{Task: *cur, Replaced: cur.seq, Deleted: true}

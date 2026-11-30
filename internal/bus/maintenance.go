@@ -202,10 +202,19 @@ func (b *Bus) Tick(ctx context.Context) {
 				return nil
 			}
 			defer b.embedMu.Unlock()
+			// Derived from embedCtx so Close cancels this pass (silent, like
+			// embedSoon's), with the tick's deadline (logged as before). The
+			// caller's ctx is hooked directly, not tickCtx: tickCtx fires at
+			// the same instant as ectx's own deadline and would race it into
+			// Canceled.
+			ectx, ecancel := context.WithDeadline(b.embedCtx, deadline)
+			defer ecancel()
+			stop := context.AfterFunc(ctx, ecancel)
+			defer stop()
 			// A text the endpoint rejects on its own is recorded and skipped
 			// inside embedBatch (ADR 0018), so it cannot block this loop.
-			for i := 0; i < embedBatchesPT && tickCtx.Err() == nil; i++ {
-				n, err := b.embedBatch(tickCtx)
+			for i := 0; i < embedBatchesPT && ectx.Err() == nil; i++ {
+				n, err := b.embedBatch(ectx)
 				if err != nil {
 					// embedBatch has logged the diagnostics (redacted, with row
 					// ids), including when the tick deadline cut it short;

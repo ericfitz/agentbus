@@ -18,7 +18,7 @@ type Status struct {
 	// under the current model; they are not in the backlog (ADR 0018).
 	EmbeddingRejected int64 `json:"embedding_rejected"`
 	// EmbeddingRejectedLast is the endpoint's reason for the most recent
-	// rejection, so a run of them can be told apart from bad memories.
+	// rejection, so a run of them can be told apart from bad rows.
 	EmbeddingRejectedLast string `json:"embedding_rejected_last,omitempty"`
 	// EmbeddingError is the last embedding pass's error, from whichever
 	// process ran it, and EmbeddingErrorAt when (unix ms); empty once a pass

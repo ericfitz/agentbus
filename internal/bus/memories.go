@@ -273,9 +273,12 @@ func (b *Bus) EditMemory(as string, in EditInput) (EditResult, error) {
 	}
 	// The old revision's embedding vector is now stale; remove it rather
 	// than waiting for the FK cascade, which only fires at purge, up to 72h
-	// later (R6a). embeddings holds live revisions only.
-	if _, err := tx.Exec("DELETE FROM embeddings WHERE seq=?", curSeq); err != nil {
-		return EditResult{}, internal(err)
+	// later (R6a). embeddings holds live revisions only; a failure record
+	// for the tombstoned revision goes with it (#55).
+	for _, q := range []string{"DELETE FROM embeddings WHERE seq=?", "DELETE FROM embed_failures WHERE seq=?"} {
+		if _, err := tx.Exec(q, curSeq); err != nil {
+			return EditResult{}, internal(err)
+		}
 	}
 	seq, err := b.insertMessage(tx, as, context, send, "ordinary")
 	if err != nil {
@@ -421,8 +424,11 @@ func (b *Bus) tombstoneMemoryRow(tx *sql.Tx, memoryID, seq int64) (ok bool, err 
 	if n == 0 {
 		return false, nil
 	}
-	if _, err := tx.Exec("DELETE FROM embeddings WHERE seq=?", seq); err != nil {
-		return false, err
+	// A tombstoned row keeps neither its vector nor its failure record (#55).
+	for _, q := range []string{"DELETE FROM embeddings WHERE seq=?", "DELETE FROM embed_failures WHERE seq=?"} {
+		if _, err := tx.Exec(q, seq); err != nil {
+			return false, err
+		}
 	}
 	if _, err := tx.Exec("DELETE FROM memory_access WHERE memory_id=?", memoryID); err != nil {
 		return false, err

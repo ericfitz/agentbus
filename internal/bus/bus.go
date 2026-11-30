@@ -72,8 +72,9 @@ type Bus struct {
 	limits   *limiter
 	embedder *embedder
 	embedMu  sync.Mutex
-	// embedCtx is canceled by Close so an in-flight embedSoon pass stops
-	// instead of holding Close for up to a request timeout.
+	// embedCtx is canceled by Close so an in-flight embedding pass (embedSoon's
+	// or the maintenance tick's) stops instead of holding Close for up to a
+	// request timeout.
 	embedCtx    context.Context
 	embedCancel context.CancelFunc
 

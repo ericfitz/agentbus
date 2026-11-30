@@ -217,3 +217,70 @@ func TestEmbedRowRetryKeepsProgressOnLaterFailure(t *testing.T) {
 		t.Fatalf("after recovery: %+v", st)
 	}
 }
+
+// #55: editing or deleting a memory whose text the endpoint rejected must not
+// leave the rejection record on the tombstoned row.
+func TestEditedAndDeletedMemoryKeepNoFailureRow(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Input []string `json:"input"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		var data []map[string]any
+		for i, s := range req.Input {
+			if strings.Contains(s, "BAD") {
+				http.Error(w, `{"error":{"message":"input is too long"}}`, http.StatusBadRequest)
+				return
+			}
+			data = append(data, map[string]any{"index": i, "embedding": []float64{1, 0, 0}})
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"data": data})
+	}))
+	defer srv.Close()
+	b := newEmbedBus(t, srv.URL)
+	sam := reg(t, b, "Sam")
+	_, _ = b.CreateChannel(sam, "mem", "memory")
+	deadFailures := func() int {
+		t.Helper()
+		var n int
+		if err := b.db.QueryRow(`SELECT count(*) FROM embed_failures e JOIN messages m ON m.seq=e.seq WHERE m.tombstone=1`).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	var total int
+	rejectedCount := func() int {
+		if err := b.db.QueryRow("SELECT count(*) FROM embed_failures").Scan(&total); err != nil {
+			t.Fatal(err)
+		}
+		return total
+	}
+	// A good row proves the endpoint works, so the bad one is recorded.
+	remember(t, b, sam, "good")
+	id := remember(t, b, sam, "BAD first")
+	if err := embedUntilDone(t, b); err != nil {
+		t.Fatal(err)
+	}
+	if n := rejectedCount(); n != 1 {
+		t.Fatalf("failure rows = %d, want 1 before the edit", n)
+	}
+	if _, err := b.EditMemory(sam, EditInput{ID: id, Content: "BAD second"}); err != nil {
+		t.Fatal(err)
+	}
+	if n := deadFailures(); n != 0 {
+		t.Fatalf("after EditMemory the tombstoned revision keeps %d failure rows", n)
+	}
+	remember(t, b, sam, "good again") // the batch needs one accepted row
+	if err := embedUntilDone(t, b); err != nil {
+		t.Fatal(err)
+	}
+	if n := rejectedCount(); n != 1 {
+		t.Fatalf("failure rows = %d, want 1 for the live revision before the delete", n)
+	}
+	if err := b.DeleteMemory(sam, id, ""); err != nil {
+		t.Fatal(err)
+	}
+	if n := deadFailures(); n != 0 {
+		t.Fatalf("after DeleteMemory the tombstoned revision keeps %d failure rows", n)
+	}
+}

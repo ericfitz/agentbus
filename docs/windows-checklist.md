@@ -60,11 +60,6 @@ Passed 2026-10-20 (Eric, Windows 11 ARM VM).
      wait ended with exit code 4 and printed nothing. Exit codes, from
      `main.go`: 0 woke, 1 `-timeout` elapsed, 2 error, 3 replaced, 4
      harness gone.
-  5. Independent check of exit 3 without a harness (two PowerShell
-     windows): window 1 runs
-     `agentbus wait -as winprobe -timeout 10m; "exit $LASTEXITCODE"`, then
-     window 2 runs the same command. Window 1 prints `exit 3` and nothing
-     else.
 - [ ] `agentbus unpark` runs as the Claude Code UserPromptSubmit hook that
       `agentbus install` installs: on each prompt it reads the hook JSON from
       stdin, prints nothing, exits 0, and ends a park left by `agentbus park`.
@@ -79,8 +74,12 @@ Passed 2026-10-20 (Eric, Windows 11 ARM VM).
   `Get-ChildItem $park` shows one file, named by the lowercase base32 of
   A's name. Submit any prompt in A: `Get-ChildItem $park` now shows no file
   (the hook ran). Replay the hook by hand from a PowerShell started in A's
-  folder: `'{"cwd":"C:\path\to\A"}' | agentbus unpark; "exit $LASTEXITCODE"`
-  prints only `exit 0`. A terminal stdin is never read, so a bare
+  folder (park A first, since the check is that the park file disappears;
+  the JSON must be valid, so backslashes are doubled):
+  `'{"cwd":"C:\\path\\to\\A"}' | agentbus unpark; "exit $LASTEXITCODE"`
+  prints only `exit 0`, then `Get-ChildItem $park` shows no file (use A's
+  real folder in place of `C:\path\to\A`; with another path no session
+  matches and the park file stays). A terminal stdin is never read, so a bare
   `agentbus unpark` typed by hand returns at once.
 - [ ] `agentbus park` and `agentbus unpark` without `-as`, run from the
       session's own terminal, resolve that session (`agentbus status` and
@@ -183,8 +182,8 @@ boundary: the database must stay on one side (SQLite locking does not work
 between Windows and WSL processes on one file); use a directory on this
 side's own disk, for example <suggestion>`. The decision logic is covered
 on macOS and Linux by `TestMountFSType`, `TestWSLMountRefusal`,
-`TestWSLPathRefusal`, `TestIsWSL` and `TestBoundaryErrorText`; these checks
-add the real mount table, the real `WNetGetConnectionW` and real symlink
+`TestWSLPathRefusal` and `TestBoundaryErrorText` (and `TestIsWSL` on Linux
+only); these checks add the real mount table, the real `WNetGetConnectionW` and real symlink
 resolution.
 
 Install the Linux build matching the guest (arm64 on an ARM guest) inside

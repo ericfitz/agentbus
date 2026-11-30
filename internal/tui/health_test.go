@@ -12,7 +12,7 @@ import (
 func TestHealthOverlayShowsStorageSessionsThemeAndConfig(t *testing.T) {
 	f := newFixture(t)
 	f.run(f.m.statusCmd())
-	f.m.height = 87 // tall enough that the whole body (plus #15's version line, #17's icons line, the selection_text theme key, ADR 0013's three expiry config JSON lines, and its three task/memory expiry summary lines, ADR 0015's per-agent harness line, and the maintenance section's lines) fits without scrolling
+	f.m.height = 87 // tall enough that the whole body (plus #15's version line, #17's icons line, the selection_text theme key, ADR 0013's three expiry config JSON lines, and its three task/memory expiry summary lines, ADR 0015's per-agent harness line, the maintenance section's lines, and #53's noise prune and incorrect prune lines with their four config keys) fits without scrolling
 	f.key("esc")
 	f.key("h")
 	if f.m.mode != modeHealth {

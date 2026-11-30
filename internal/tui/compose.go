@@ -152,6 +152,7 @@ func (m *Model) updateConfirmChannel(msg tea.Msg) tea.Cmd {
 		return m.showToast("delete: " + errText(err))
 	}
 	c.forget(name)
+	delete(m.memStats, name)
 	m.channels = slices.DeleteFunc(m.channels, func(x bus.Channel) bool { return x.Name == name })
 	m.sel = min(m.sel, len(m.channels)-1)
 	if m.sel >= 0 {

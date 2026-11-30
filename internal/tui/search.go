@@ -104,7 +104,7 @@ func (m *Model) runSearch() tea.Cmd {
 		// A scope alone has nothing to match: say so and drop the old hits
 		// rather than leaving them under a line that no longer produced them.
 		m.search.query = q
-		m.search.err = errors.New("add a word or tag: to search")
+		m.search.err = errors.New("add a search word or tag:<tag>")
 		m.search.ran = true
 		m.search.hits = nil
 		m.search.cursor = 0

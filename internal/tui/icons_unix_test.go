@@ -6,6 +6,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/charmbracelet/lipgloss"
 )
 
 // Terminal.app advances one cell for the text-presentation gear and
@@ -49,5 +51,14 @@ func TestPrunedRowsKeepWastebasketEscapesUnix(t *testing.T) {
 	}
 	if !strings.Contains(f.m.View(), wastebasketIcon+"pruned") {
 		t.Fatalf("pruned search line lost the icon wrapper: %q", f.m.View())
+	}
+}
+
+// A cut that drops only the icon's trailing space still gets the escapes back.
+func TestDimKeepingIconWhenCutDropsIconSpace(t *testing.T) {
+	bare := strings.TrimSuffix(wastebasketIcon, " ")
+	got := dimKeepingIcon(lipgloss.NewStyle(), bare+"…rest")
+	if !strings.Contains(got, bare) {
+		t.Fatalf("icon escapes lost: %q", got)
 	}
 }

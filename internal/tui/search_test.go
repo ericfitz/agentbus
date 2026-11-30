@@ -610,7 +610,7 @@ func TestSearchScopeOnlyLineShowsErrorAndClearsHits(t *testing.T) {
 		if f.m.search.err == nil || !f.m.search.ran || len(f.m.search.hits) != 0 {
 			t.Fatalf("%q: err=%v ran=%v hits=%+v", line, f.m.search.err, f.m.search.ran, f.m.search.hits)
 		}
-		if v := f.m.View(); !strings.Contains(v, "add a word or tag:") {
+		if v := f.m.View(); !strings.Contains(v, "add a search word or tag:<tag>") {
 			t.Fatalf("%q: view must show the error:\n%s", line, v)
 		}
 		// Editing the line to add a word searches again.

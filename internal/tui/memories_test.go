@@ -566,6 +566,85 @@ func TestMemoryKeysIgnoredOffMemoryRows(t *testing.T) {
 			t.Fatalf("%s with no cursor: mode=%v", k, f.m.mode)
 		}
 	}
+
+	// A task-list pane and a tag pane hold no memory rows either.
+	if _, err := f.ab.CreateChannel(f.sam, "tasks/work", "memory"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.ab.TaskCreate(f.sam, bus.TaskCreateInput{Channel: "tasks/work", Subject: "a"}); err != nil {
+		t.Fatal(err)
+	}
+	f.run(f.m.statusCmd())
+	f.key("esc")
+	f.selectTaskChannel(t, "tasks/work")
+	f.key("tab")
+	for _, k := range []string{"x", "R", "f"} {
+		f.key(k)
+		if f.m.mode != modeNormal || f.m.toast != "" {
+			t.Fatalf("%s in a task list: mode=%v toast=%q", k, f.m.mode, f.m.toast)
+		}
+	}
+	// A tag pane lists tagged memories from memory channels; its rows carry
+	// memory ids but the pane is read-only.
+	if _, err := f.ab.Send(f.sam, bus.SendInput{Channel: "dev-notes", Content: "tagged memory", Tags: []string{"docs"}}); err != nil {
+		t.Fatal(err)
+	}
+	f.followTags(t, []string{"docs"})
+	f.key("esc")
+	for downs := 0; !isTagPane(f.m.selName()); downs++ {
+		if downs > len(f.m.railPositions()) {
+			t.Fatalf("down never reached the tag set, at %q", f.m.selName())
+		}
+		f.key("down")
+	}
+	f.run(f.m.loadHistory("dev-notes", nil))
+	f.m.refreshStream()
+	f.key("tab")
+	if r, ok := f.m.cursorRow(); !ok || r.msg.MemoryID == nil {
+		t.Fatalf("setup: tag pane cursor not on a memory row: %+v", r)
+	}
+	for _, k := range []string{"x", "R", "f"} {
+		f.key(k)
+		if f.m.mode != modeNormal || f.m.toast != "" {
+			t.Fatalf("%s in a tag pane: mode=%v toast=%q", k, f.m.mode, f.m.toast)
+		}
+	}
+}
+
+func TestMemTitleCutsByColumns(t *testing.T) {
+	wide := memTitle(bus.Message{Subject: strings.Repeat("世", 30)})
+	if w := lipgloss.Width(wide); w > 40 {
+		t.Fatalf("wide title is %d columns: %q", w, wide)
+	}
+	cut41 := memTitle(bus.Message{Subject: strings.Repeat("a", 41)})
+	if lipgloss.Width(cut41) != 40 || !strings.HasSuffix(cut41, "…") {
+		t.Fatalf("41 letters: %q", cut41)
+	}
+	same := strings.Repeat("a", 40)
+	if got := memTitle(bus.Message{Subject: same}); got != same {
+		t.Fatalf("40 letters changed: %q", got)
+	}
+}
+
+// An unrecognized action must not run a delete or do nothing quietly: the
+// zero value is invalid, and an unknown one toasts and leaves the prompt.
+func TestConfirmMemoryRejectsUnknownAction(t *testing.T) {
+	if memAction(0) == memDelete {
+		t.Fatal("the zero memAction must not mean delete")
+	}
+	f, id := onMemory(t)
+	for _, a := range []memAction{0, 99} {
+		f.m.confirmMem.id, f.m.confirmMem.ch, f.m.confirmMem.action = id, "dev-notes", a
+		f.m.mode = modeConfirmMemory
+		f.m.toast = ""
+		f.key("y")
+		if f.m.mode != modeNormal || !strings.Contains(f.m.toast, "unknown") {
+			t.Fatalf("action %d: mode=%v toast=%q", a, f.m.mode, f.m.toast)
+		}
+		if _, err := f.ab.GetMemory(f.sam, id); err != nil {
+			t.Fatalf("action %d deleted the memory: %v", a, err)
+		}
+	}
 }
 
 // The state markers precede the counts, so a narrow pane keeps them.

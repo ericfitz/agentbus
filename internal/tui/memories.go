@@ -169,17 +169,16 @@ func memTitle(x bus.Message) string {
 	if t == "" {
 		t = strings.SplitN(x.Content, "\n", 2)[0]
 	}
-	if rs := []rune(t); len(rs) > 40 {
-		t = string(rs[:40]) + "…"
-	}
-	return t
+	return cut(t, 40, "…")
 }
 
 // memAction is what the memory confirm prompt will do after y.
 type memAction int
 
 const (
-	memDelete memAction = iota
+	// memActionNone is the zero value: no action chosen, never a delete.
+	memActionNone memAction = iota
+	memDelete
 	memRestore
 	memClearFlag
 )
@@ -245,7 +244,7 @@ func (m *Model) updateConfirmMemory(msg tea.Msg) tea.Cmd {
 		m.refreshStream()
 		return tea.Batch(m.showHint("deleted memory #"+idStr), m.loadMemStats(ch))
 	}
-	return nil
+	return m.showToast(fmt.Sprintf("unknown memory action %d", m.confirmMem.action))
 }
 
 // confirmMemoryLine is the compose-row text while modeConfirmMemory is up.
@@ -264,5 +263,7 @@ func (m Model) confirmMemoryLine() string {
 // leaves the pruned icon as iconPruned so its cursor escapes (see
 // wastebasketIcon) survive the strip.
 func dimKeepingIcon(dim lipgloss.Style, s string) string {
-	return strings.Replace(dim.Render(ansi.Strip(s)), ansi.Strip(iconPruned), iconPruned, 1)
+	// Match the icon without its trailing space: a cut that drops only the
+	// space still gets the cursor escapes back.
+	return strings.Replace(dim.Render(ansi.Strip(s)), ansi.Strip(strings.TrimSuffix(iconPruned, " ")), strings.TrimSuffix(iconPruned, " "), 1)
 }

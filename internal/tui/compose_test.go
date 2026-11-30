@@ -196,6 +196,23 @@ func TestDeleteChannelConfirm(t *testing.T) {
 	}
 }
 
+func TestChannelDeleteDropsMemStats(t *testing.T) {
+	f, _ := onMemory(t)
+	f.run(f.m.loadMemStats("dev-notes"))
+	if _, ok := f.m.memStats["dev-notes"]; !ok {
+		t.Fatal("setup: no stats loaded")
+	}
+	f.key("esc")
+	if f.m.selName() != "dev-notes" {
+		t.Fatalf("setup: selected %q", f.m.selName())
+	}
+	f.key("d")
+	f.key("y")
+	if _, ok := f.m.memStats["dev-notes"]; ok {
+		t.Fatalf("memStats still holds the deleted channel; mode=%v toast=%q", f.m.mode, f.m.toast)
+	}
+}
+
 func TestComposeDownClearsDraft(t *testing.T) {
 	f := newFixture(t)
 	f.key("hello")

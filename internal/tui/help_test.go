@@ -38,3 +38,13 @@ func TestHelpListsMemoryActions(t *testing.T) {
 		}
 	}
 }
+
+func TestHelpListsSearchScopes(t *testing.T) {
+	f := newFixture(t)
+	help := strings.Join(f.m.helpLines(), "\n")
+	for _, want := range []string{"in:<kind>", "channel:<name>"} {
+		if !strings.Contains(help, want) {
+			t.Fatalf("help lacks %q", want)
+		}
+	}
+}

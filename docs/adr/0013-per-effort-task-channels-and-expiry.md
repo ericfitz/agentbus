@@ -39,6 +39,11 @@ Design: `docs/superpowers/specs/2026-09-27-task-channel-and-memory-expiry-design
 8. **All three periods have defaults and are configurable** in
    `config.json` (`task_idle_hours`, `task_expiry_hours`,
    `memory_expiry_hours`).
+9. **A tags-only `search` page counts as access** (Eric, 2026-11-30, #54;
+   keeps the behavior ADR 0031 introduced). It updates `accessed_at` for
+   every memory it returns, like any search hit, so a recurring broad
+   listing (`tags: [deployment]`) keeps those memories from expiring.
+   `history` still never touches it (see item 6).
 
 ## Consequences
 

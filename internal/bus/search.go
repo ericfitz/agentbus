@@ -230,25 +230,8 @@ func (b *Bus) textSearch(as string, in SearchInput, limit int) ([]SearchHit, err
 	}
 	defer func() { _ = rows.Close() }()
 	hits := []SearchHit{}
-	for rows.Next() {
-		var h SearchHit
-		var meta, tags *string
-		var rank float64
-		if err := rows.Scan(&h.Seq, &h.Channel, &h.Sender, &h.Context, &h.CreatedAt, &h.Type, &h.Subject, &h.Content, &h.ReplyTo, &meta, &h.MemoryID, &h.Revision, &tags, &rank); err != nil {
-			return nil, internal(err)
-		}
-		m, err := decodeJSONFields(h.Message, meta)
-		if err != nil {
-			return nil, internal(err)
-		}
-		h.Message = m
-		if tags != nil {
-			h.Tags = strings.Fields(*tags)
-		}
-		h.Score = -rank
-		hits = append(hits, h)
-	}
-	if err := rows.Err(); err != nil {
+	var rank float64
+	if err := scanMessageRows(rows, &rank, func(m Message) { hits = append(hits, SearchHit{Message: m, Score: -rank}) }); err != nil {
 		return nil, internal(err)
 	}
 	return hits, nil

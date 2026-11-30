@@ -1117,6 +1117,72 @@ func TestSearchTaskHitNotTouched(t *testing.T) {
 	}
 }
 
+// TestTagsOnlySearchTouchesMemoryAccess (ADR 0013 item 9, Eric 2026-11-30,
+// #54): a tags-only search page touches accessed_at for every memory it
+// returns, like any hit; a hit not returned (tag mismatch) is untouched.
+func TestTagsOnlySearchTouchesMemoryAccess(t *testing.T) {
+	cfg := config.Default()
+	cfg.DataDirectory = t.TempDir()
+	b, err := bus.Open(cfg, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = b.Close() })
+	srv := NewServer(b, cfg)
+	st, ct := mcp.NewInMemoryTransports()
+	ctx := context.Background()
+	if _, err := srv.Connect(ctx, st, nil); err != nil {
+		t.Fatal(err)
+	}
+	cs, err := mcp.NewClient(&mcp.Implementation{Name: "test", Version: "0"}, nil).Connect(ctx, ct, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = cs.Close() })
+	dsn, err := bus.SQLiteDSN(cfg.DataDirectory)
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := sql.Open("sqlite", dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = raw.Close() })
+
+	call(t, cs, "register", map[string]any{"name": "Sam"})
+	call(t, cs, "create_channel", map[string]any{"as": "Sam", "name": "notes", "kind": "memory"})
+	send := func(content string, tags ...string) {
+		t.Helper()
+		call(t, cs, "send", map[string]any{"as": "Sam", "channel": "notes", "content": content, "tags": tags})
+	}
+	send("hit", "deployment")
+	send("miss", "other")
+	const known = 12345
+	if _, err := raw.Exec("UPDATE memory_access SET accessed_at=?", known); err != nil {
+		t.Fatal(err)
+	}
+	b.Now = func() time.Time { return time.Now().Add(time.Hour) }
+	out, res := call(t, cs, "search", map[string]any{"as": "Sam", "tags": []string{"deployment"}})
+	if hits, _ := out["hits"].([]any); res.IsError || len(hits) != 1 {
+		t.Fatalf("want one tags-only hit: %+v", out)
+	}
+	at := func(content string) int64 {
+		t.Helper()
+		var v int64
+		err := raw.QueryRow("SELECT a.accessed_at FROM memory_access a JOIN messages m ON m.memory_id=a.memory_id WHERE m.content=?", content).Scan(&v)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return v
+	}
+	if got := at("hit"); got <= known {
+		t.Fatalf("a tags-only hit must touch accessed_at: %d", got)
+	}
+	if got := at("miss"); got != known {
+		t.Fatalf("a memory not returned was touched: %d", got)
+	}
+}
+
 func TestRegisterReturnsRepoTags(t *testing.T) {
 	dir := t.TempDir()
 	_ = os.MkdirAll(filepath.Join(dir, ".git"), 0o755)

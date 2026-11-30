@@ -59,7 +59,7 @@ func messageCols(alias string) string {
 }
 
 // decodeJSONFields unmarshals the metadata JSON column (NULL as nil) into
-// m, shared by scanMessages and search's dedicated row scan.
+// m, shared by every row scan of a messages row.
 func decodeJSONFields(m Message, meta *string) (Message, error) {
 	if meta != nil {
 		if err := json.Unmarshal([]byte(*meta), &m.Metadata); err != nil {
@@ -71,22 +71,35 @@ func decodeJSONFields(m Message, meta *string) (Message, error) {
 
 func scanMessages(rows *sql.Rows) ([]Message, error) {
 	out := []Message{}
+	err := scanMessageRows(rows, nil, func(m Message) { out = append(out, m) })
+	return out, err
+}
+
+// scanMessageRows scans rows whose columns are messageCols followed by one
+// extra column, scanned into extra when it is non-nil, and calls add with
+// each decoded message. textSearch uses it to read bm25 alongside the row;
+// the caller reads extra inside add.
+func scanMessageRows(rows *sql.Rows, extra any, add func(Message)) error {
 	for rows.Next() {
 		var m Message
 		var meta, tags *string
-		if err := rows.Scan(&m.Seq, &m.Channel, &m.Sender, &m.Context, &m.CreatedAt, &m.Type, &m.Subject, &m.Content, &m.ReplyTo, &meta, &m.MemoryID, &m.Revision, &tags); err != nil {
-			return nil, err
+		dest := []any{&m.Seq, &m.Channel, &m.Sender, &m.Context, &m.CreatedAt, &m.Type, &m.Subject, &m.Content, &m.ReplyTo, &meta, &m.MemoryID, &m.Revision, &tags}
+		if extra != nil {
+			dest = append(dest, extra)
+		}
+		if err := rows.Scan(dest...); err != nil {
+			return err
 		}
 		m, err := decodeJSONFields(m, meta)
 		if err != nil {
-			return nil, err
+			return err
 		}
 		if tags != nil {
 			m.Tags = strings.Fields(*tags)
 		}
-		out = append(out, m)
+		add(m)
 	}
-	return out, rows.Err()
+	return rows.Err()
 }
 
 // envelopeBytes measures the serialized size of a Message. Message holds only

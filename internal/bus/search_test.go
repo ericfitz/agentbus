@@ -917,3 +917,24 @@ func TestSearchFlaggedLastSemanticOnly(t *testing.T) {
 		t.Fatalf("order = %v, want flagged %d last", got, red)
 	}
 }
+
+// TestTextSearchScoreAndFields (#54): the shared row scan keeps the bm25
+// score (negated, so a better match scores higher and above 0) next to the
+// decoded tags and metadata.
+func TestTextSearchScoreAndFields(t *testing.T) {
+	b := newTestBus(t)
+	sam := reg(t, b, "Sam")
+	_, _ = b.CreateChannel(sam, "dev", "ordinary")
+	sendTagged(t, b, sam, "dev", "widget widget widget", "alpha", "beta")
+	sendTagged(t, b, sam, "dev", "widget and plenty of other unrelated words here", "alpha")
+	r, err := b.Search(sam, SearchInput{Query: "widget", Mode: "text"})
+	if err != nil || len(r.Hits) != 2 {
+		t.Fatalf("hits: %+v %v", r, err)
+	}
+	if r.Hits[0].Score <= 0 || r.Hits[0].Score <= r.Hits[1].Score {
+		t.Fatalf("scores %v then %v, want positive and descending", r.Hits[0].Score, r.Hits[1].Score)
+	}
+	if !slices.Equal(r.Hits[0].Tags, []string{"alpha", "beta"}) || r.Hits[0].Content != "widget widget widget" {
+		t.Fatalf("fields not decoded: %+v", r.Hits[0])
+	}
+}

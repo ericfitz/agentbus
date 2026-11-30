@@ -439,17 +439,38 @@ func TestCloseCancelsBackgroundEmbedding(t *testing.T) {
 	case <-time.After(5 * time.Second): // the request timeout is 30 s
 		t.Fatal("Close did not cancel the in-flight embedding pass")
 	}
-	// Close waits on embedMu, so the pass goroutine has finished by now.
-	if !b.embedMu.TryLock() {
-		t.Fatal("Close returned while the embedding pass still held embedMu")
-	}
-	b.embedMu.Unlock() //nolint:staticcheck // SA2001: intentional barrier, not a critical section
 	// The pass was cancelled, not released; the server sees the client's
 	// abort a moment later.
 	select {
 	case <-cancelled:
 	case <-time.After(2 * time.Second):
 		t.Fatal("the in-flight request was released, not cancelled")
+	}
+}
+
+// Close must not close the database while an embedding pass holds embedMu
+// (#55). Holding the mutex here stands in for an in-flight pass.
+func TestCloseWaitsForEmbedMu(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(500) }))
+	defer srv.Close()
+	b := newEmbedBus(t, srv.URL)
+	b.embedMu.Lock()
+	closeDone := make(chan struct{})
+	go func() {
+		_ = b.Close()
+		close(closeDone)
+	}()
+	select {
+	case <-closeDone:
+		b.embedMu.Unlock()
+		t.Fatal("Close returned while embedMu was held")
+	case <-time.After(200 * time.Millisecond):
+	}
+	b.embedMu.Unlock()
+	select {
+	case <-closeDone:
+	case <-time.After(2 * time.Second):
+		t.Fatal("Close did not finish after embedMu was released")
 	}
 }
 

@@ -250,6 +250,9 @@ WSL per docs/install.md, then `agentbus version`.
 
 - [ ] `scoop bucket add ericfitz https://github.com/ericfitz/scoop-bucket && scoop install agentbus`
       installs; `scoop update agentbus` after stopping sessions upgrades.
+      2026-11-30 (Windows 11 ARM VM): the install half passed (1.23.1, arm64
+      zip, hash OK, `agentbus version` exit 0, `scoop uninstall` clean). The
+      update half waits for a newer release.
 
   ```powershell
   scoop bucket add ericfitz https://github.com/ericfitz/scoop-bucket
@@ -312,8 +315,10 @@ WSL per docs/install.md, then `agentbus version`.
 
   Only needed when the warning appears. The 1.20.0 through 1.23.0 pull
   requests merged through komac, so this path has not been run end to end.
-- [ ] `winget install ericfitz.agentbus` installs once the package is
-      published.
+- [x] `winget install ericfitz.agentbus` installs once the package is
+      published. Passed 2026-11-30 (Windows 11 ARM VM, 1.23.1: `winget list
+      agentbus` shows `ericfitz.agentbus` 1.23.1 from source `winget`,
+      `agentbus version` prints 1.23.1; the uninstall step was not run).
 
   ```powershell
   winget install ericfitz.agentbus
@@ -332,8 +337,11 @@ WSL per docs/install.md, then `agentbus version`.
       (it may warn until the signing identity has reputation).
 
   Signing is set up (docs/release-signing.md; organization validation
-  approved 2026-11-30), but no release has been made with `on` yet. CI
-  already checks `Valid`, the signer common name and a timestamp
+  approved 2026-11-30) and v1.23.1 was released with `on`. On 2026-11-30
+  the downloaded v1.23.1 zips were `Valid` for arm64 and amd64 (subject
+  `CN=Trojan Unicorn Ventures LLC`, `timestamp: True`), and the installed
+  winget copy was `Valid`; SmartScreen on a browser-downloaded zip is still
+  untested. CI already checks `Valid`, the signer common name and a timestamp
   (`verify-signature` in `release-build.yml`); this check confirms it on a
   real download.
 

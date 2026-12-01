@@ -60,9 +60,15 @@ Passed 2026-10-20 (Eric, Windows 11 ARM VM).
      wait ended with exit code 4 and printed nothing. Exit codes, from
      `main.go`: 0 woke, 1 `-timeout` elapsed, 2 error, 3 replaced, 4
      harness gone.
-- [ ] `agentbus unpark` runs as the Claude Code UserPromptSubmit hook that
+- [x] `agentbus unpark` runs as the Claude Code UserPromptSubmit hook that
       `agentbus install` installs: on each prompt it reads the hook JSON from
       stdin, prints nothing, exits 0, and ends a park left by `agentbus park`.
+
+  Passed 2026-11-30 (Windows 11 ARM VM, 1.23.1), by the replay: `park`,
+  then `'{"cwd":"C:\\Users\\micro"}' | agentbus unpark` exits 0 with no
+  output and the park file is gone; `settings.json` holds exactly one
+  `agentbus unpark` hook. The live-prompt half (submit a prompt in A and see
+  the file go) was not run.
 
   ```powershell
   Select-String -Path "$env:USERPROFILE\.claude\settings.json" -Pattern 'agentbus unpark'   # one UserPromptSubmit match
@@ -81,7 +87,7 @@ Passed 2026-10-20 (Eric, Windows 11 ARM VM).
   real folder in place of `C:\path\to\A`; with another path no session
   matches and the park file stays). A terminal stdin is never read, so a bare
   `agentbus unpark` typed by hand returns at once.
-- [ ] `agentbus park` and `agentbus unpark` without `-as`, run from the
+- [x] `agentbus park` and `agentbus unpark` without `-as`, run from the
       session's own terminal, resolve that session (`agentbus status` and
       `agentbus identity` agree) and park and unpark it; `park -as <unregistered
       name>` exits 2.
@@ -101,9 +107,15 @@ Passed 2026-10-20 (Eric, Windows 11 ARM VM).
 
   The last command prints `agentbus: "no-such-session" has no live session;
   register first (or check the name)` to stderr and `exit 2`.
-- [ ] A session started in `%USERPROFILE%` itself registers as
+- [x] A session started in `%USERPROFILE%` itself registers as
       `<user>-home` (check the case of `<user>` against `whoami`), not the
       bare user name.
+
+  Passed 2026-11-30 (Windows 11 ARM VM, 1.23.1, from `!` commands in a
+  Claude Code session, which run in Git Bash): `park` exit 0 and one park
+  file (`nvuwg4tpfvug63lf`, the base32 of `micro-home`), `unpark` exit 0 with
+  nothing printed and the file gone, `park -as no-such-session` exit 2 with
+  the message above.
 
   ```powershell
   cd $env:USERPROFILE
@@ -112,6 +124,9 @@ Passed 2026-10-20 (Eric, Windows 11 ARM VM).
   # ! agentbus status         -> sessions: "  <user>-home (<context>) since ..."
   whoami                      # DOMAIN\user: <user> is the part after the backslash, same case
   ```
+
+  Passed 2026-11-30 (Windows 11 ARM VM): `agentbus status` lists
+  `micro-home (micro)` and `whoami` is `win11vm\micro`.
 
   `<user>` is `user.Current().Username` after the last backslash
   (`config.DefaultTUIName`), or `human` if the lookup fails. A
@@ -269,7 +284,7 @@ WSL per docs/install.md, then `agentbus version`.
   `bucket/agentbus.json`) has `bin: agentbus.exe` and 64bit and arm64 URLs,
   so `scoop install` picks the guest's architecture. Scoop cannot replace
   a running exe, hence the stop-first note.
-- [ ] Before pushing new manifests to winget-pkgs, from an elevated
+- [x] Before pushing new manifests to winget-pkgs, from an elevated
       terminal once: `winget settings --enable LocalManifestFiles`; then
       from a terminal that is not elevated (accept its one UAC prompt)
       `powershell -ExecutionPolicy Bypass -File release\test-winget.ps1 -ManifestDir release\winget\<version>`
@@ -285,6 +300,14 @@ WSL per docs/install.md, then `agentbus version`.
   # after a failed or interrupted run:
   powershell -ExecutionPolicy Bypass -File release\test-winget.ps1 -Cleanup -ManifestDir release\winget\<version>
   ```
+
+  Passed 2026-11-30 (Windows 11 ARM VM, PowerShell 5.1) against the merged
+  1.23.1 manifests fetched from microsoft/winget-pkgs into
+  `release\winget\1.23.1`: `-SelfTest` 68 passed, 0 failed; the real run 23
+  passed, 0 failed, exit 0 (x64 and arm64 installs, Defender scans clean).
+  Two things to know: an agentbus already installed by winget makes the
+  harness refuse to start, and `winget uninstall` leaves the user PATH entry
+  behind, which `-Cleanup` removes (the harness notes this itself).
 
   `release\winget\` holds only 1.16.0 (ManifestVersion 1.12.0, which
   winget-pkgs now rejects) and 1.17.0 (1.28.0). komac-submitted releases

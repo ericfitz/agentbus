@@ -78,8 +78,10 @@ Passed 2026-10-20 (Eric, Windows 11 ARM VM).
   Passed 2026-11-30 (Windows 11 ARM VM, 1.23.1), by the replay: `park`,
   then `'{"cwd":"C:\\Users\\micro"}' | agentbus unpark` exits 0 with no
   output and the park file is gone; `settings.json` holds exactly one
-  `agentbus unpark` hook. The live-prompt half (submit a prompt in A and see
-  the file go) was not run.
+  `agentbus unpark` hook. The live-prompt half passed the same day: session
+  `wa` ran `agentbus park` (`parked wa: only direct messages wake it until it
+  is unparked`), the park directory held one file (`o5qq`), and after an
+  ordinary prompt in `wa` it held none.
 
   ```powershell
   Select-String -Path "$env:USERPROFILE\.claude\settings.json" -Pattern 'agentbus unpark'   # one UserPromptSubmit match
@@ -374,8 +376,13 @@ WSL per docs/install.md, then `agentbus version`.
   approved 2026-11-30) and v1.23.1 was released with `on`. On 2026-11-30
   the downloaded v1.23.1 zips were `Valid` for arm64 and amd64 (subject
   `CN=Trojan Unicorn Ventures LLC`, `timestamp: True`), and the installed
-  winget copy was `Valid`; SmartScreen on a browser-downloaded zip is still
-  untested. CI already checks `Valid`, the signer common name and a timestamp
+  winget copy was `Valid`. SmartScreen on a browser-downloaded zip, same day
+  (Edge on the VM, arm64 zip, extracted through the shell so the exe carries
+  `ZoneId=3`, launched with `explorer.exe`): Edge raised no download warning,
+  but SmartScreen showed "Windows protected your PC ... prevented an
+  unrecognized app from starting" (More info: publisher `Trojan Unicorn
+  Ventures LLC`, Run anyway offered). That is the expected state until the
+  signing identity gains reputation; the exe was not run. CI already checks `Valid`, the signer common name and a timestamp
   (`verify-signature` in `release-build.yml`); this check confirms it on a
   real download.
 

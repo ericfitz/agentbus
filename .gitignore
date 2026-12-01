@@ -4,3 +4,4 @@ HANDOFF.md
 /dist/
 /docs/design/**/agentbus-*.html
 .worktrees/
+graphify-out/

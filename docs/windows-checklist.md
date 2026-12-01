@@ -29,10 +29,21 @@ Passed 2026-10-20 (Eric, Windows 11 ARM VM).
 - [x] `install.ps1` from the published URL installs, and upgrades while an
       MCP server is running (the old `agentbus.exe` is renamed `.old-*`
       and removed by the next run).
-- [ ] A background `agentbus wait` (no `-filter`) in Claude Code prints a
+- [x] A background `agentbus wait` (no `-filter`) in Claude Code prints a
       wake line for a message sent to the session, a newer `wait` for the
       identity ends the older one with exit code 3, and closing the harness
       ends it.
+
+  Passed 2026-11-30 (Windows 11 ARM VM, 1.23.1, Claude Code 2.1.332, two
+  Windows Terminal tabs in `C:\Users\micro\wa` and `\wb`, sessions `wa` and
+  `wb`). Step 2: B's DM (seq 6) ended A's wait with exit 0 and the JSON line
+  `{"seq":6,"channel":"dm/Wa","sender":"wb","context":"wb","created_at":...,"content":""}`.
+  Step 3: a second `wait -as Wa` ended the first with exit 3 and no stdout.
+  Step 4: after closing A's tab with a wait running, `agentbus status` showed
+  `sessions (1):` (wb only) and the only `agentbus.exe` was `agentbus mcp`;
+  the exit code 4 itself was not observed, since the task runner died with
+  the tab. Step 1's `sessions (2)` listing was not captured (the sessions
+  register only when the model is told to; the hook only asks).
 
   Setup: two Claude Code sessions, A and B, started in two different
   repository folders (each registers from its SessionStart hook). Then:

@@ -5,6 +5,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -226,5 +227,38 @@ func TestInstallWritesHooksFileOnce(t *testing.T) {
 		if got := hookCommands(m, ev); len(got) != 1 {
 			t.Fatalf("%s hooks = %v", ev, got)
 		}
+	}
+}
+
+// Updating an existing file keeps its permissions: ~/.codex/config.toml is
+// 0600 and must not become world-readable when install adds the timeout.
+func TestInstallKeepsFileMode(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Unix permission bits")
+	}
+	home := t.TempDir()
+	f := &fakeHarness{home: home}
+	p := filepath.Join(home, ".codex", "config.toml")
+	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(p, []byte("[mcp_servers.agentbus]\ncommand = \"agentbus\"\nargs = [\"mcp\"]\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	o := initOpts(t, home, f)
+	o.Harness = "codex"
+	var out bytes.Buffer
+	if err := Install(o, &out); err != nil {
+		t.Fatal(err, out.String())
+	}
+	info, err := os.Stat(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Mode().Perm() != 0o600 {
+		t.Fatalf("config.toml mode = %v, want 0600", info.Mode().Perm())
+	}
+	if body, _ := os.ReadFile(p); !strings.Contains(string(body), "tool_timeout_sec = 300") {
+		t.Fatalf("timeout not added:\n%s", body)
 	}
 }

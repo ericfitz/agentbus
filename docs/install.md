@@ -214,8 +214,9 @@ Rerunning `install` is safe and changes only what is missing or wrong. If the
 MCP entry already runs `agentbus mcp` (and, for Codex and Grok, isn't
 disabled), `install` leaves it alone and doesn't run the harness CLI; it
 also skips hooks that are already present and files whose content already
-matches. A rerun over a correct setup writes nothing, so Codex doesn't ask
-you to trust its hooks again.
+matches. A rerun over a correct setup runs no harness CLI and writes no
+file. Rerunning `agentbus config` likewise leaves `.local/agentbus.json`
+alone when nothing in it changes.
 
 Then, inside each repository:
 

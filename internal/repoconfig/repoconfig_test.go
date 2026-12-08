@@ -7,6 +7,7 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 )
 
 func writeFile(t *testing.T, dir, body string) string {
@@ -332,5 +333,38 @@ func TestTagsAbsentKeyMeansNone(t *testing.T) {
 	f, _ := Load(dir)
 	if got, bad := f.Tags(); len(got) != 0 || len(bad) != 0 {
 		t.Fatal(got, bad)
+	}
+}
+
+// An edit that leaves the content unchanged does not rewrite the file.
+func TestUnchangedEditDoesNotRewrite(t *testing.T) {
+	dir := t.TempDir()
+	p := writeFile(t, dir, "{\n  \"channels\": [\n    \"general/x\"\n  ],\n  \"identity\": \"x\"\n}\n")
+	past := time.Now().Add(-time.Hour).Truncate(time.Second)
+	if err := os.Chtimes(p, past, past); err != nil {
+		t.Fatal(err)
+	}
+	f, err := Load(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.AddChannel("general/x"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.RemoveChannel("general/absent"); err != nil {
+		t.Fatal(err)
+	}
+	info, err := os.Stat(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !info.ModTime().Equal(past) {
+		t.Fatalf("file rewritten: mtime %v, want %v", info.ModTime(), past)
+	}
+	if _, err := f.AddChannel("general/y"); err != nil {
+		t.Fatal(err)
+	}
+	if info, _ := os.Stat(p); info.ModTime().Equal(past) {
+		t.Fatal("a real change was not written")
 	}
 }

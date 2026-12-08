@@ -4,6 +4,7 @@
 package repoconfig
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -259,6 +260,11 @@ func (f *File) write() error {
 	if err != nil {
 		return err
 	}
+	data = append(data, '\n')
+	// An edit that changed nothing leaves the file alone.
+	if old, err := os.ReadFile(f.Path); err == nil && bytes.Equal(old, data) {
+		return nil
+	}
 	// Write to a sibling temp file and rename it into place so a concurrent
 	// reader (another persistent edit, or a register) never sees a truncated
 	// file. 0o644 matches what agentbus config writes; the file holds no secrets.
@@ -266,7 +272,7 @@ func (f *File) write() error {
 	if err != nil {
 		return err
 	}
-	_, werr := tmp.Write(append(data, '\n'))
+	_, werr := tmp.Write(data)
 	cerr := tmp.Close()
 	if werr != nil || cerr != nil {
 		_ = os.Remove(tmp.Name())

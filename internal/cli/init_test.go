@@ -16,8 +16,8 @@ import (
 	"github.com/ericfitz/agentbus/internal/config"
 )
 
-// fakeHarness records CLI invocations and simulates `codex mcp add` writing
-// its config.toml the way the real CLI does.
+// fakeHarness records CLI invocations and simulates each `mcp add` writing
+// its config file the way the real CLI does.
 type fakeHarness struct {
 	home  string
 	calls []string
@@ -27,11 +27,36 @@ func (f *fakeHarness) lookPath(name string) (string, error) { return "/fake/" + 
 
 func (f *fakeHarness) run(name string, args ...string) error {
 	f.calls = append(f.calls, name+" "+strings.Join(args, " "))
-	if name == "codex" && len(args) > 1 && args[1] == "add" {
-		p := filepath.Join(f.home, ".codex", "config.toml")
-		_ = os.MkdirAll(filepath.Dir(p), 0o755) // the real CLI creates ~/.codex
+	if len(args) < 2 || args[1] != "add" {
+		return nil
+	}
+	appendTo := func(p, s string) error {
+		_ = os.MkdirAll(filepath.Dir(p), 0o755) // the real CLI creates its directory
 		old, _ := os.ReadFile(p)
-		return os.WriteFile(p, append(old, "\n[mcp_servers.agentbus]\ncommand = \"agentbus\"\nargs = [\"mcp\"]\n"...), 0o644)
+		return os.WriteFile(p, append(old, s...), 0o644)
+	}
+	switch name {
+	case "codex":
+		return appendTo(filepath.Join(f.home, ".codex", "config.toml"), "\n[mcp_servers.agentbus]\ncommand = \"agentbus\"\nargs = [\"mcp\"]\n")
+	case "grok":
+		return appendTo(filepath.Join(f.home, ".grok", "config.toml"), "\n[mcp_servers.agentbus]\ncommand = \"agentbus\"\nargs = [\"mcp\"]\nenabled = true\n")
+	case "claude":
+		p := filepath.Join(f.home, ".claude.json")
+		root := map[string]any{}
+		if body, err := os.ReadFile(p); err == nil {
+			_ = json.Unmarshal(body, &root)
+		}
+		servers, _ := root["mcpServers"].(map[string]any)
+		if servers == nil {
+			servers = map[string]any{}
+		}
+		servers["agentbus"] = map[string]any{"type": "stdio", "command": "agentbus", "args": []any{"mcp"}, "env": map[string]any{}}
+		root["mcpServers"] = servers
+		data, err := json.MarshalIndent(root, "", "  ")
+		if err != nil {
+			return err
+		}
+		return os.WriteFile(p, data, 0o644)
 	}
 	return nil
 }

@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"bytes"
 	_ "embed"
 	"encoding/json"
 	"errors"
@@ -11,6 +12,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 
 	"github.com/ericfitz/agentbus/internal/bus"
@@ -221,9 +223,17 @@ type initer struct {
 func (in *initer) say(format string, a ...any) { _, _ = fmt.Fprintf(in.out, format+"\n", a...) }
 
 // write writes path (creating parents), backing up an existing file first.
+// A file that already holds data is left untouched: harnesses such as Codex
+// ask the user to re-trust hooks whenever their config files are rewritten.
 func (in *initer) write(path string, data []byte) error {
 	_, statErr := os.Stat(path)
 	exists := statErr == nil
+	if exists {
+		if old, err := os.ReadFile(path); err == nil && bytes.Equal(old, data) {
+			in.say("  %s already up to date", path)
+			return nil
+		}
+	}
 	if in.DryRun {
 		if exists {
 			in.say("would update %s (backup at %s.bak)", path, path)
@@ -312,20 +322,77 @@ func (in *initer) global() error {
 
 // mcpEntry registers the MCP server through the harness's own CLI so the
 // entry lands in the right file and format; without the CLI it prints the
-// snippet to add by hand.
-func (in *initer) mcpEntry(cli string, remove, add []string, snippet string) error {
-	if _, err := in.LookPath(cli); err != nil {
-		in.say("  %s CLI not on PATH; add this yourself:\n  %s", cli, snippet)
+// snippet to add by hand. An entry already in the right shape is left alone:
+// the CLI's remove and add would rewrite the config file for nothing.
+func (in *initer) mcpEntry(m mcpSpec) error {
+	path := in.home(m.configFile)
+	if body, err := os.ReadFile(path); err == nil && m.present(body) {
+		in.say("  agentbus MCP server already registered in %s", path)
 		return nil
 	}
-	_ = in.run(cli, remove...) // absent entry is fine
-	if err := in.run(cli, add...); err != nil {
-		return fmt.Errorf("%s %s: %w", cli, strings.Join(add, " "), err)
+	if _, err := in.LookPath(m.cli); err != nil {
+		in.say("  %s CLI not on PATH; add this yourself:\n  %s", m.cli, m.snippet)
+		return nil
+	}
+	_ = in.run(m.cli, m.remove...) // absent entry is fine
+	if err := in.run(m.cli, m.add...); err != nil {
+		return fmt.Errorf("%s %s: %w", m.cli, strings.Join(m.add, " "), err)
 	}
 	if !in.DryRun {
-		in.say("  registered the agentbus MCP server via %s %s", cli, strings.Join(add, " "))
+		in.say("  registered the agentbus MCP server via %s %s", m.cli, strings.Join(m.add, " "))
 	}
 	return nil
+}
+
+// claudeMCPPresent reports whether a ~/.claude.json body registers agentbus
+// as `agentbus mcp` (what `claude mcp add -s user` writes). Other keys, such
+// as type and env, are the user's or Claude Code's and are ignored.
+func claudeMCPPresent(body []byte) bool {
+	var root struct {
+		MCPServers map[string]struct {
+			Command string   `json:"command"`
+			Args    []string `json:"args"`
+		} `json:"mcpServers"`
+	}
+	if err := json.Unmarshal(body, &root); err != nil {
+		return false
+	}
+	e, ok := root.MCPServers["agentbus"]
+	return ok && e.Command == "agentbus" && len(e.Args) == 1 && e.Args[0] == "mcp"
+}
+
+// tomlMCPPresent reports whether a Codex or Grok config.toml body has an
+// enabled [mcp_servers.agentbus] table running `agentbus mcp` (a text scan;
+// no TOML parser). Anything it does not recognize counts as absent, which
+// only costs a re-registration.
+func tomlMCPPresent(body []byte) bool {
+	lines := strings.Split(string(body), "\n")
+	start := -1
+	for i, l := range lines {
+		if strings.TrimSpace(l) == "[mcp_servers.agentbus]" {
+			start = i
+			break
+		}
+	}
+	if start < 0 {
+		return false
+	}
+	keys := map[string]string{}
+	for _, l := range lines[start+1:] {
+		t := strings.TrimSpace(l)
+		if strings.HasPrefix(t, "[") {
+			break
+		}
+		k, v, ok := strings.Cut(t, "=")
+		if !ok {
+			continue
+		}
+		keys[strings.TrimSpace(k)] = strings.Join(strings.Fields(v), "")
+	}
+	if en, ok := keys["enabled"]; ok && en != "true" {
+		return false
+	}
+	return keys["command"] == `"agentbus"` && keys["args"] == `["mcp"]`
 }
 
 // codexTimeout ensures tool_timeout_sec = 300 under [mcp_servers.agentbus]
@@ -365,10 +432,11 @@ func (in *initer) codexTimeout(path string) error {
 	return in.write(path, []byte(strings.Join(out, "\n")))
 }
 
-// hook merges an event hook running cmd into a Claude Code settings.json,
-// Codex hooks.json, or Grok hooks file, leaving everything else in the file
-// alone (Go's encoder re-sorts object keys, nothing more).
-func (in *initer) hook(path, event, cmd, matcher string) error {
+// hooks merges the event hooks into a Claude Code settings.json, Codex
+// hooks.json, or Grok hooks file in one write, leaving everything else in the
+// file alone (Go's encoder re-sorts object keys, nothing more). A file that
+// already has every hook is not rewritten.
+func (in *initer) hooks(path string, specs []hookSpec) error {
 	root := map[string]any{}
 	if body, err := os.ReadFile(path); err == nil {
 		if err := json.Unmarshal(body, &root); err != nil {
@@ -381,18 +449,23 @@ func (in *initer) hook(path, event, cmd, matcher string) error {
 	if hooks == nil {
 		hooks = map[string]any{}
 	}
-	entries, _ := hooks[event].([]any)
-	for _, s := range entries {
-		if hasHookCommand(s, cmd) {
-			in.say("  %s hook already present in %s", event, path)
-			return nil
+	added := false
+	for _, hk := range specs {
+		entries, _ := hooks[hk.event].([]any)
+		if slices.ContainsFunc(entries, func(s any) bool { return hasHookCommand(s, hk.command) }) {
+			in.say("  %s hook already present in %s", hk.event, path)
+			continue
 		}
+		entry := map[string]any{"hooks": []any{map[string]any{"type": "command", "command": hk.command}}}
+		if hk.matcher != "" {
+			entry["matcher"] = hk.matcher
+		}
+		hooks[hk.event] = append(entries, entry)
+		added = true
 	}
-	entry := map[string]any{"hooks": []any{map[string]any{"type": "command", "command": cmd}}}
-	if matcher != "" {
-		entry["matcher"] = matcher
+	if !added {
+		return nil
 	}
-	hooks[event] = append(entries, entry)
 	root["hooks"] = hooks
 	data, err := json.MarshalIndent(root, "", "  ")
 	if err != nil {

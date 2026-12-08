@@ -12,6 +12,9 @@ type mcpSpec struct {
 	add, remove []string // args after the CLI name
 	snippet     string   // printed when the CLI is not on PATH
 	configFile  string   // relative to home; mcpConfigured reads it
+	// present reports whether configFile's body already holds the entry add
+	// would write, so install leaves the file (and the CLI) alone.
+	present func(body []byte) bool
 }
 
 // hookSpec is one event hook that runs command.
@@ -46,6 +49,7 @@ var harnesses = []harness{
 			add:        []string{"mcp", "add", "-s", "user", "agentbus", "--", "agentbus", "mcp"},
 			snippet:    `{ "mcpServers": { "agentbus": { "command": "agentbus", "args": ["mcp"] } } }` + " in ~/.claude.json",
 			configFile: ".claude.json",
+			present:    claudeMCPPresent,
 		},
 		hookFile: ".claude/settings.json",
 		hooks: []hookSpec{
@@ -64,6 +68,7 @@ var harnesses = []harness{
 			add:        []string{"mcp", "add", "agentbus", "--", "agentbus", "mcp"},
 			snippet:    "[mcp_servers.agentbus]\n  command = \"agentbus\"\n  args = [\"mcp\"]\n  tool_timeout_sec = 300\n  in ~/.codex/config.toml",
 			configFile: ".codex/config.toml",
+			present:    tomlMCPPresent,
 		},
 		// A long receive wait must not be cut off by Codex's default tool timeout.
 		extra: func(in *initer, h harness) error {
@@ -92,6 +97,7 @@ var harnesses = []harness{
 			add:        []string{"mcp", "add", "--scope", "user", "agentbus", "--", "agentbus", "mcp"},
 			snippet:    "[mcp_servers.agentbus]\n  command = \"agentbus\"\n  args = [\"mcp\"]\n  in ~/.grok/config.toml",
 			configFile: ".grok/config.toml",
+			present:    tomlMCPPresent,
 		},
 		// No SessionStart hook: Grok ignores its stdout, so grokRule does that job.
 		// Grok does read Stop hook stdout, and ~/.grok/hooks/*.json is trusted.
@@ -164,7 +170,7 @@ func (in *initer) home(rel string) string {
 // install configures one harness: MCP entry, extra step, hooks, files, notes.
 func (in *initer) install(h harness) error {
 	in.say("%s:", h.title)
-	if err := in.mcpEntry(h.mcp.cli, h.mcp.remove, h.mcp.add, h.mcp.snippet); err != nil {
+	if err := in.mcpEntry(h.mcp); err != nil {
 		return err
 	}
 	if h.extra != nil {
@@ -172,10 +178,8 @@ func (in *initer) install(h harness) error {
 			return err
 		}
 	}
-	for _, hk := range h.hooks {
-		if err := in.hook(in.home(h.hookFile), hk.event, hk.command, hk.matcher); err != nil {
-			return err
-		}
+	if err := in.hooks(in.home(h.hookFile), h.hooks); err != nil {
+		return err
 	}
 	for _, f := range h.files {
 		if err := in.write(in.home(f.path), f.content); err != nil {

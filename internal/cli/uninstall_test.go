@@ -229,6 +229,10 @@ func TestUninstallInvalidHookFileStopsBeforeChanges(t *testing.T) {
 
 func TestUninstallRemovesEmptyDirsButNotHarnessDirs(t *testing.T) {
 	home, f := installAll(t)
+	// A backup left by an earlier install that changed the hook file.
+	if err := os.WriteFile(filepath.Join(home, ".grok", "hooks", "agentbus.json.bak"), []byte("{}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	var out bytes.Buffer
 	if err := Uninstall(uninstallOpts(home, f), &out); err != nil {
 		t.Fatal(err, out.String())

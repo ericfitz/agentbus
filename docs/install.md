@@ -210,6 +210,13 @@ it. `--harness claude`, `--harness codex`, or `--harness grok` configures
 only that harness, even if it is not detected. `--dry-run` prints what would
 change without writing. Restart the harness afterwards.
 
+Rerunning `install` is safe and changes only what is missing or wrong. If the
+MCP entry already runs `agentbus mcp` (and, for Codex and Grok, isn't
+disabled), `install` leaves it alone and doesn't run the harness CLI; it
+also skips hooks that are already present and files whose content already
+matches. A rerun over a correct setup writes nothing, so Codex doesn't ask
+you to trust its hooks again.
+
 Then, inside each repository:
 
 ```sh

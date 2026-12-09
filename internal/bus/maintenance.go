@@ -149,6 +149,19 @@ func (b *Bus) Tick(ctx context.Context) {
 				return b.deleteChunk("sessions", "heartbeat < ?", []any{cutoff})
 			})
 		}},
+		{"hook handoffs", func() error {
+			return b.loopChunks(tickCtx, func() (int, error) {
+				return b.deleteChunk("hook_handoffs", "expires_at < ?", []any{now})
+			})
+		}},
+		// A binding a live session row still holds stays however old.
+		{"session bindings", func() error {
+			return b.loopChunks(tickCtx, func() (int, error) {
+				return b.deleteChunk("session_bindings",
+					"updated_at < ? AND NOT EXISTS (SELECT 1 FROM sessions s WHERE s.session_key = session_bindings.session_key)",
+					[]any{now - int64(b.cfg.CursorIdleHours)*3_600_000})
+			})
+		}},
 		// After "stale sessions" so an owner whose session just expired
 		// counts as dead in the same tick.
 		{"abandoned tasks", func() error { return b.reclaimAllAbandonedTasks(tickCtx) }},

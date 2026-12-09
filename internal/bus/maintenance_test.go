@@ -1351,3 +1351,34 @@ func TestBackfillGraceFromIdleTakesNoWrite(t *testing.T) {
 		t.Fatal("backfill did not set grace_from")
 	}
 }
+
+// TestTickPrunesHandoffsAndBindings: expired handoffs go; a binding idle past
+// cursor_idle_hours goes unless a session row still holds its key.
+func TestTickPrunesHandoffsAndBindings(t *testing.T) {
+	b := newTestBus(t)
+	now := b.nowMs()
+	old := now - int64(b.cfg.CursorIdleHours+1)*3_600_000
+	ho := "INSERT INTO hook_handoffs(session_key,harness_pid,harness_start,authorized_root,suggested_name,created_at,expires_at) VALUES(?,1,1,'/r','Sam',1,?)"
+	mustExec(t, b.db, ho, "expired", now-1000)
+	mustExec(t, b.db, ho, "fresh", now+3_600_000)
+	bi := "INSERT INTO session_bindings(session_key,sender,owner,binding_epoch,updated_at) VALUES(?,'Sam','o',1,?)"
+	mustExec(t, b.db, bi, "stale", old)
+	mustExec(t, b.db, bi, "held", old)
+	mustExec(t, b.db, bi, "recent", now)
+	mustExec(t, b.db, "INSERT INTO sessions(sender,context,owner,heartbeat,registered_at,session_key) VALUES('Holder','c','o',?,?,'held')", now, now)
+	b.Tick(context.Background())
+	if n := countRows(t, b, "SELECT count(*) FROM hook_handoffs WHERE session_key='expired'"); n != 0 {
+		t.Fatal("expired handoff survived")
+	}
+	if n := countRows(t, b, "SELECT count(*) FROM hook_handoffs WHERE session_key='fresh'"); n != 1 {
+		t.Fatal("unexpired handoff was pruned")
+	}
+	if n := countRows(t, b, "SELECT count(*) FROM session_bindings WHERE session_key='stale'"); n != 0 {
+		t.Fatal("idle unheld binding survived")
+	}
+	for _, k := range []string{"held", "recent"} {
+		if n := countRows(t, b, "SELECT count(*) FROM session_bindings WHERE session_key=?", k); n != 1 {
+			t.Fatalf("binding %q was pruned", k)
+		}
+	}
+}

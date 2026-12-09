@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -1604,8 +1605,8 @@ func TestMigrate15To16AddsLeaseColumns(t *testing.T) {
 	for pass := 1; pass <= 2; pass++ {
 		b := reopenQuiet(t, cfg)
 		var uv int
-		if err := b.db.QueryRow("PRAGMA user_version").Scan(&uv); err != nil || uv != 16 {
-			t.Fatalf("pass %d: user_version = %d, %v, want 16", pass, uv, err)
+		if err := b.db.QueryRow("PRAGMA user_version").Scan(&uv); err != nil || uv != schemaVersion {
+			t.Fatalf("pass %d: user_version = %d, %v, want %d", pass, uv, err, schemaVersion)
 		}
 		var n int
 		if err := b.db.QueryRow("SELECT count(*) FROM pragma_table_info('leases')").Scan(&n); err != nil || n != 8 {
@@ -1723,4 +1724,234 @@ func TestMigrateV10ToLatestKeepsTaskRows(t *testing.T) {
 	cfg := newV10RefsFile(t, stmts...)
 	checkMigratedTaskRows(t, cfg, true)
 	checkMigratedTaskRows(t, cfg, false)
+}
+
+// shapeV16 opens a fresh database, drops everything schema 17 added, applies
+// stmts, stamps it 16 and closes.
+func shapeV16(t *testing.T, stmts ...string) config.Config {
+	t.Helper()
+	cfg := config.Default()
+	cfg.DataDirectory = t.TempDir()
+	cfg.Path = filepath.Join(cfg.DataDirectory, "config.json")
+	b, err := Open(cfg, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	pre := []string{
+		"DROP INDEX sessions_live_session_key",
+		"ALTER TABLE sessions DROP COLUMN session_key",
+		"ALTER TABLE sessions DROP COLUMN binding_epoch",
+		"DROP TABLE session_bindings",
+		"DROP TABLE hook_handoffs",
+		"DELETE FROM meta WHERE key='min_compatible_schema'",
+	}
+	for _, s := range append(append(pre, stmts...), "PRAGMA user_version = 16") {
+		if _, err := b.db.Exec(s); err != nil {
+			t.Fatalf("%s: %v", s, err)
+		}
+	}
+	if err := b.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return cfg
+}
+
+// rawDB opens the database file directly, bypassing Open (so no migration
+// runs); it stands in for another process.
+func rawDB(t *testing.T, cfg config.Config) *sql.DB {
+	t.Helper()
+	dsn, err := SQLiteDSN(cfg.DataDirectory)
+	if err != nil {
+		t.Fatal(err)
+	}
+	db, err := sql.Open("sqlite", dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	return db
+}
+
+func mustExec(t *testing.T, db *sql.DB, query string, args ...any) {
+	t.Helper()
+	if _, err := db.Exec(query, args...); err != nil {
+		t.Fatalf("%s: %v", query, err)
+	}
+}
+
+func affected(t *testing.T, db *sql.DB, query string, args ...any) int64 {
+	t.Helper()
+	r, err := db.Exec(query, args...)
+	if err != nil {
+		t.Fatalf("%s: %v", query, err)
+	}
+	n, err := r.RowsAffected()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return n
+}
+
+// The statements a schema 16 process runs against sessions, copied verbatim
+// from sessions.go at commit 3fe21d1 (Register's INSERT, restore, Heartbeat).
+// They omit the schema 17 columns, as a running old process's do.
+const (
+	v16InsertSQL    = "INSERT INTO sessions(sender,context,owner,heartbeat,registered_at,harness,harness_version,harness_pid,harness_start) VALUES(?,?,?,?,?,?,?,?,?)"
+	v16RestoreSQL   = "INSERT INTO sessions(sender,context,owner,heartbeat,registered_at,harness,harness_version,harness_pid,harness_start) SELECT ?,?,?,?,?,?,?,?,? WHERE coalesce((SELECT value FROM meta WHERE key='reset_generation'),0)=? ON CONFLICT(sender) DO NOTHING"
+	v16HeartbeatSQL = "UPDATE sessions SET heartbeat=? WHERE owner=?"
+)
+
+func hasObject(t *testing.T, db *sql.DB, kind, name string) bool {
+	t.Helper()
+	var n int
+	if err := db.QueryRow("SELECT count(*) FROM sqlite_master WHERE type=? AND name=?", kind, name).Scan(&n); err != nil {
+		t.Fatal(err)
+	}
+	return n == 1
+}
+
+func sessionKeyColumns(t *testing.T, db *sql.DB) int {
+	t.Helper()
+	var n int
+	if err := db.QueryRow("SELECT count(*) FROM pragma_table_info('sessions') WHERE name='session_key'").Scan(&n); err != nil {
+		t.Fatal(err)
+	}
+	return n
+}
+
+// TestMigrate16To17KeepsRunningV16Sessions: the migration is additive. A row
+// a still-running schema 16 process holds survives with empty defaults and
+// reset_generation is untouched, and that process's own statements (insert,
+// heartbeat, restore after a lapse) keep working against the new schema.
+// A second open changes nothing.
+func TestMigrate16To17KeepsRunningV16Sessions(t *testing.T) {
+	cfg := shapeV16(t, "INSERT INTO meta(key,value) VALUES('reset_generation',3) ON CONFLICT(key) DO UPDATE SET value=3")
+	old := rawDB(t, cfg)
+	mustExec(t, old, v16InsertSQL, "Old", "ctx", "oldowner", 1000, 1000, "claude", "1", 42, 43)
+	for pass := 1; pass <= 2; pass++ {
+		b := reopenQuiet(t, cfg)
+		var uv, gen, minc int
+		if err := b.db.QueryRow("PRAGMA user_version").Scan(&uv); err != nil || uv != 17 {
+			t.Fatalf("pass %d: user_version = %d, %v, want 17", pass, uv, err)
+		}
+		if sessionKeyColumns(t, b.db) != 1 {
+			t.Fatalf("pass %d: want exactly one session_key column", pass)
+		}
+		if n := countRows(t, b, "SELECT count(*) FROM pragma_table_info('sessions') WHERE name='binding_epoch'"); n != 1 {
+			t.Fatalf("pass %d: binding_epoch columns = %d", pass, n)
+		}
+		for _, o := range [][2]string{{"table", "session_bindings"}, {"table", "hook_handoffs"}, {"index", "sessions_live_session_key"},
+			{"index", "session_bindings_updated_at"}, {"index", "hook_handoffs_harness"}, {"index", "hook_handoffs_expires_at"}} {
+			if !hasObject(t, b.db, o[0], o[1]) {
+				t.Fatalf("pass %d: missing %s %s", pass, o[0], o[1])
+			}
+		}
+		if err := b.db.QueryRow("SELECT value FROM meta WHERE key='min_compatible_schema'").Scan(&minc); err != nil || minc != 16 {
+			t.Fatalf("pass %d: min_compatible_schema = %d, %v, want 16", pass, minc, err)
+		}
+		if err := b.db.QueryRow("SELECT value FROM meta WHERE key='reset_generation'").Scan(&gen); err != nil || gen != 3 {
+			t.Fatalf("pass %d: reset_generation = %d, %v, want 3", pass, gen, err)
+		}
+		var key string
+		var epoch int
+		if err := b.db.QueryRow("SELECT session_key, binding_epoch FROM sessions WHERE sender='Old'").Scan(&key, &epoch); err != nil || key != "" || epoch != 0 {
+			t.Fatalf("pass %d: old row = %q %d, %v", pass, key, epoch, err)
+		}
+		if err := b.Close(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if n := affected(t, old, v16HeartbeatSQL, 2000, "oldowner"); n != 1 {
+		t.Fatalf("v16 heartbeat affected %d rows, want 1", n)
+	}
+	mustExec(t, old, "DELETE FROM sessions WHERE sender='Old'")
+	if n := affected(t, old, v16RestoreSQL, "Old", "ctx", "oldowner", 3000, 1000, "claude", "1", 42, 43, 3); n != 1 {
+		t.Fatalf("v16 restore affected %d rows, want 1", n)
+	}
+	mustExec(t, old, "INSERT INTO sessions(sender,context,owner,heartbeat,registered_at,session_key) VALUES('Keyed','c','o',1,1,'K')")
+	if n := affected(t, old, v16InsertSQL, "Other", "ctx", "oldowner", 1, 1, "", "", 0, 0); n != 1 {
+		t.Fatalf("second keyless insert affected %d rows, want 1", n)
+	}
+}
+
+// TestMigrate16To17TwoOpeners: two processes opening one schema 16 file
+// together both succeed and the step applies once.
+func TestMigrate16To17TwoOpeners(t *testing.T) {
+	cfg := shapeV16(t)
+	var wg sync.WaitGroup
+	buses := make([]*Bus, 2)
+	errs := make([]error, 2)
+	for i := range buses {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			buses[i], errs[i] = Open(cfg, slog.New(slog.NewTextHandler(io.Discard, nil)))
+		}()
+	}
+	wg.Wait()
+	for i := range buses {
+		if errs[i] != nil {
+			t.Fatalf("opener %d: %v", i, errs[i])
+		}
+		defer func() { _ = buses[i].Close() }()
+	}
+	var uv int
+	if err := buses[0].db.QueryRow("PRAGMA user_version").Scan(&uv); err != nil || uv != 17 {
+		t.Fatalf("user_version = %d, %v, want 17", uv, err)
+	}
+	if n := sessionKeyColumns(t, buses[0].db); n != 1 {
+		t.Fatalf("session_key columns = %d, want 1", n)
+	}
+}
+
+// TestMigrate16To17FailureRollsBack: a failure after the step's writes
+// leaves the file at 16 with nothing added; the next open succeeds.
+func TestMigrate16To17FailureRollsBack(t *testing.T) {
+	cfg := shapeV16(t)
+	orig := migrations[16]
+	migrations[16] = func(tx *sql.Tx) error {
+		if err := orig(tx); err != nil {
+			return err
+		}
+		return errors.New("injected failure after the step's writes")
+	}
+	restored := false
+	restore := func() {
+		if !restored {
+			migrations[16] = orig
+			restored = true
+		}
+	}
+	t.Cleanup(restore)
+	if _, err := Open(cfg, slog.New(slog.NewTextHandler(io.Discard, nil))); err == nil {
+		t.Fatal("Open must fail when the migration step fails")
+	}
+	db := rawDB(t, cfg)
+	var uv int
+	if err := db.QueryRow("PRAGMA user_version").Scan(&uv); err != nil || uv != 16 {
+		t.Fatalf("user_version after a failed step = %d, %v, want 16", uv, err)
+	}
+	if sessionKeyColumns(t, db) != 0 || hasObject(t, db, "table", "session_bindings") || hasObject(t, db, "table", "hook_handoffs") {
+		t.Fatal("a failed step left schema 17 objects behind")
+	}
+	restore()
+	b := reopenQuiet(t, cfg)
+	defer func() { _ = b.Close() }()
+	if err := b.db.QueryRow("PRAGMA user_version").Scan(&uv); err != nil || uv != 17 {
+		t.Fatalf("user_version after retry = %d, %v, want 17", uv, err)
+	}
+}
+
+// TestSessionKeyUniqueIndex: one top-level row per non-empty session_key;
+// subagent rows and keyless rows are exempt.
+func TestSessionKeyUniqueIndex(t *testing.T) {
+	b := newTestBus(t)
+	ins := "INSERT INTO sessions(sender,context,owner,heartbeat,registered_at,session_key) VALUES(?,'c','o',1,1,?)"
+	mustExec(t, b.db, ins, "A", "K")
+	if _, err := b.db.Exec(ins, "B", "K"); err == nil {
+		t.Fatal("a second top-level row with the same session_key must fail")
+	}
+	mustExec(t, b.db, ins, "A/child", "K")
+	mustExec(t, b.db, ins, "C", "")
+	mustExec(t, b.db, ins, "D", "")
 }

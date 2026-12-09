@@ -1,6 +1,42 @@
 package bus
 
-const schemaVersion = 16
+const schemaVersion = 17
+
+// minCompatibleSchema is the lowest schema version whose binaries may keep
+// using a schema 17 database (spec 2026-12-08, section 3.1). Schema 17 is
+// additive, so binaries on 16 stay compatible.
+const minCompatibleSchema = 16
+
+// sessionKeyDDL is shared by schema.go (fresh databases) and the 16 -> 17
+// migration: the partial unique index over sessions.session_key (at most one
+// top-level row per non-empty key), session_bindings and hook_handoffs.
+// Every statement is idempotent.
+const sessionKeyDDL = `
+CREATE UNIQUE INDEX IF NOT EXISTS sessions_live_session_key
+  ON sessions(session_key)
+  WHERE session_key <> '' AND instr(sender, '/') = 0;
+CREATE TABLE IF NOT EXISTS session_bindings (
+  session_key TEXT PRIMARY KEY,
+  sender TEXT NOT NULL,
+  owner TEXT NOT NULL,
+  binding_epoch INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS session_bindings_updated_at ON session_bindings(updated_at);
+CREATE TABLE IF NOT EXISTS hook_handoffs (
+  session_key TEXT PRIMARY KEY,
+  harness_pid INTEGER NOT NULL,
+  harness_start INTEGER NOT NULL,
+  authorized_root TEXT NOT NULL,
+  rel_cwd TEXT NOT NULL DEFAULT '',
+  suggested_name TEXT NOT NULL,
+  source TEXT NOT NULL DEFAULT '',
+  created_at INTEGER NOT NULL,
+  expires_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS hook_handoffs_harness ON hook_handoffs(harness_pid, harness_start);
+CREATE INDEX IF NOT EXISTS hook_handoffs_expires_at ON hook_handoffs(expires_at);
+`
 
 // tagSubscriptionTagsDDL is shared by schema.go (fresh databases) and
 // migrate.go's splitTagSets step (v4 -> v5, #13): one row per tag of each
@@ -113,7 +149,9 @@ CREATE TABLE IF NOT EXISTS sessions (
   harness TEXT NOT NULL DEFAULT '',
   harness_version TEXT NOT NULL DEFAULT '',
   harness_pid INTEGER NOT NULL DEFAULT 0,
-  harness_start INTEGER NOT NULL DEFAULT 0
+  harness_start INTEGER NOT NULL DEFAULT 0,
+  session_key TEXT NOT NULL DEFAULT '',
+  binding_epoch INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS sessions_heartbeat ON sessions(heartbeat);
 CREATE TABLE IF NOT EXISTS subscriptions (
@@ -195,6 +233,7 @@ CREATE TABLE IF NOT EXISTS meta (
   key TEXT PRIMARY KEY,
   value INTEGER NOT NULL
 );
+INSERT OR IGNORE INTO meta(key,value) VALUES('min_compatible_schema',16);
 CREATE TABLE IF NOT EXISTS notices (
   kind TEXT PRIMARY KEY,
   message TEXT NOT NULL,
@@ -210,4 +249,5 @@ CREATE TABLE IF NOT EXISTS statuses (
   PRIMARY KEY (identity, revision)
 );
 ` + memoryAccessDDL + `
+` + sessionKeyDDL + `
 `

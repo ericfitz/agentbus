@@ -19,7 +19,8 @@ import (
 // (CREATE ... IF NOT EXISTS) runs after migrate and recreates whatever a
 // rebuild dropped (indexes, triggers). An older binary opening the upgraded
 // file refuses it (ADR 0003 A6); every running old-binary session must be
-// restarted.
+// restarted. Schema 17 is additive, so schema 16 processes already running
+// keep working (min_compatible_schema, session-key spec 3.1).
 var migrations = map[int]func(tx *sql.Tx) error{
 	1:  dropMessagesBytes,
 	2:  addTables,                               // message_tags (ADR 0009)
@@ -36,6 +37,7 @@ var migrations = map[int]func(tx *sql.Tx) error{
 	13: reindexTaskText,                         // FTS indexes task rows by subject and description (#52)
 	14: addMemoryHygiene,                        // memory_access serve, use, flag and prune columns (#53)
 	15: addLeaseHolder,                          // leases holder_version, holder_kind, holder_pid, holder_owner, last_tick_at (maintenance lease takeover)
+	16: addSessionKeys,                          // sessions.session_key, .binding_epoch; session_bindings, hook_handoffs, meta.min_compatible_schema (session-key spec 3.1)
 }
 
 // addTables is the step for a version that only adds tables: the schema DDL
@@ -320,6 +322,38 @@ func addSessionHarness(tx *sql.Tx) error {
 		}
 	}
 	return nil
+}
+
+// addSessionKeys (schema 16 -> 17, session-key spec 3.1) is additive: two
+// sessions columns, the partial unique index, session_bindings and
+// hook_handoffs, and meta.min_compatible_schema. It never touches
+// reset_generation or session rows, so running schema 16 processes keep
+// their rows. Everything runs inside the step's transaction because the
+// schema DDL after migrate runs outside it. meta is created here too: a
+// version 11 file reaches this step before the schema DDL creates it.
+func addSessionKeys(tx *sql.Tx) error {
+	for _, col := range []struct{ name, ddl string }{
+		{"session_key", "TEXT NOT NULL DEFAULT ''"},
+		{"binding_epoch", "INTEGER NOT NULL DEFAULT 0"},
+	} {
+		var has int
+		if err := tx.QueryRow("SELECT count(*) FROM pragma_table_info('sessions') WHERE name=?", col.name).Scan(&has); err != nil {
+			return err
+		}
+		if has == 0 {
+			if _, err := tx.Exec("ALTER TABLE sessions ADD COLUMN " + col.name + " " + col.ddl); err != nil {
+				return err
+			}
+		}
+	}
+	if _, err := tx.Exec("CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value INTEGER NOT NULL)"); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(sessionKeyDDL); err != nil {
+		return err
+	}
+	_, err := tx.Exec("INSERT INTO meta(key,value) VALUES('min_compatible_schema',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", minCompatibleSchema)
+	return err
 }
 
 // addSessionHarnessProcess (schema 8 -> 9, ADR 0017) adds the sessions

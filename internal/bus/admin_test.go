@@ -326,3 +326,18 @@ func TestStatusReportCountIncludesPruned(t *testing.T) {
 		t.Fatalf("after delete: %d, want 2", n)
 	}
 }
+
+// TestResetClearsBindingsAndHandoffs: Reset wipes the session-key tables.
+func TestResetClearsBindingsAndHandoffs(t *testing.T) {
+	b := newTestBus(t)
+	mustExec(t, b.db, "INSERT INTO session_bindings(session_key,sender,owner,binding_epoch,updated_at) VALUES('K','Sam','o',1,1)")
+	mustExec(t, b.db, "INSERT INTO hook_handoffs(session_key,harness_pid,harness_start,authorized_root,suggested_name,created_at,expires_at) VALUES('K',1,1,'/r','Sam',1,2)")
+	if err := b.Reset(); err != nil {
+		t.Fatal(err)
+	}
+	for _, tbl := range []string{"session_bindings", "hook_handoffs"} {
+		if n := countRows(t, b, "SELECT count(*) FROM "+tbl); n != 0 {
+			t.Fatalf("%s has %d rows after Reset, want 0", tbl, n)
+		}
+	}
+}

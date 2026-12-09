@@ -1,6 +1,7 @@
 package bus
 
 import (
+	"context"
 	"database/sql"
 	"errors"
 	"io"
@@ -1743,6 +1744,8 @@ func shapeV16(t *testing.T, stmts ...string) config.Config {
 		"ALTER TABLE sessions DROP COLUMN binding_epoch",
 		"DROP TABLE session_bindings",
 		"DROP TABLE hook_handoffs",
+		"DROP TABLE upgrade_drain",
+		"DROP TABLE upgrade_participants",
 		"DELETE FROM meta WHERE key='min_compatible_schema'",
 	}
 	for _, s := range append(append(pre, stmts...), "PRAGMA user_version = 16") {
@@ -1846,8 +1849,8 @@ func TestMigrate16To17KeepsRunningV16Sessions(t *testing.T) {
 				t.Fatalf("pass %d: missing %s %s", pass, o[0], o[1])
 			}
 		}
-		if err := b.db.QueryRow("SELECT value FROM meta WHERE key='min_compatible_schema'").Scan(&minc); err != nil || minc != 16 {
-			t.Fatalf("pass %d: min_compatible_schema = %d, %v, want 16", pass, minc, err)
+		if err := b.db.QueryRow("SELECT value FROM meta WHERE key='min_compatible_schema'").Scan(&minc); err != nil || minc != 17 {
+			t.Fatalf("pass %d: min_compatible_schema = %d, %v, want 17", pass, minc, err)
 		}
 		if err := b.db.QueryRow("SELECT value FROM meta WHERE key='reset_generation'").Scan(&gen); err != nil || gen != 3 {
 			t.Fatalf("pass %d: reset_generation = %d, %v, want 3", pass, gen, err)
@@ -1874,26 +1877,44 @@ func TestMigrate16To17KeepsRunningV16Sessions(t *testing.T) {
 	}
 }
 
-// TestMigrate16To17TwoOpeners: two processes opening one schema 16 file
-// together both succeed and the step applies once.
+// TestMigrate16To17TwoOpeners (#69): two processes opening one schema 16
+// file together both succeed and the step applies once. A raw connection
+// holds the write lock until both openers have signaled, so the overlap is
+// forced rather than hoped for.
 func TestMigrate16To17TwoOpeners(t *testing.T) {
 	cfg := shapeV16(t)
+	holder := rawDB(t, cfg)
+	conn, err := holder.Conn(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = conn.Close() }()
+	if _, err := conn.ExecContext(context.Background(), "BEGIN IMMEDIATE"); err != nil {
+		t.Fatal(err)
+	}
 	var wg sync.WaitGroup
+	ready := make(chan struct{}, 2)
 	buses := make([]*Bus, 2)
 	errs := make([]error, 2)
 	for i := range buses {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
+			ready <- struct{}{}
 			buses[i], errs[i] = Open(cfg, slog.New(slog.NewTextHandler(io.Discard, nil)))
 		}()
+	}
+	<-ready
+	<-ready
+	if _, err := conn.ExecContext(context.Background(), "ROLLBACK"); err != nil {
+		t.Fatal(err)
 	}
 	wg.Wait()
 	for i := range buses {
 		if errs[i] != nil {
 			t.Fatalf("opener %d: %v", i, errs[i])
 		}
-		defer func() { _ = buses[i].Close() }()
+		t.Cleanup(func() { _ = buses[i].Close() })
 	}
 	var uv int
 	if err := buses[0].db.QueryRow("PRAGMA user_version").Scan(&uv); err != nil || uv != 17 {
@@ -1901,6 +1922,73 @@ func TestMigrate16To17TwoOpeners(t *testing.T) {
 	}
 	if n := sessionKeyColumns(t, buses[0].db); n != 1 {
 		t.Fatalf("session_key columns = %d, want 1", n)
+	}
+}
+
+// checkDrainSchema asserts the schema 17 end state the three starts share.
+func checkDrainSchema(t *testing.T, label string, b *Bus) {
+	t.Helper()
+	var uv, floor int
+	if err := b.db.QueryRow("PRAGMA user_version").Scan(&uv); err != nil || uv != 17 {
+		t.Fatalf("%s: user_version = %d, %v, want 17", label, uv, err)
+	}
+	if err := b.db.QueryRow("SELECT value FROM meta WHERE key='min_compatible_schema'").Scan(&floor); err != nil || floor != 17 {
+		t.Fatalf("%s: floor = %d, %v, want 17", label, floor, err)
+	}
+	var rows int
+	var phase string
+	if err := b.db.QueryRow("SELECT count(*), coalesce(max(phase),'') FROM upgrade_drain").Scan(&rows, &phase); err != nil || rows != 1 || phase != "none" {
+		t.Fatalf("%s: upgrade_drain rows=%d phase=%q, %v", label, rows, phase, err)
+	}
+	if !hasObject(t, b.db, "table", "upgrade_participants") {
+		t.Fatalf("%s: upgrade_participants missing", label)
+	}
+}
+
+// TestSchema17FromThreeStarts: a fresh directory, a schema 16 file and a
+// schema 17 file lacking the drain tables (floor 16) all end at the same
+// state, and a second open changes nothing.
+func TestSchema17FromThreeStarts(t *testing.T) {
+	fresh := config.Default()
+	fresh.DataDirectory = t.TempDir()
+	fresh.Path = filepath.Join(fresh.DataDirectory, "config.json")
+
+	v16 := shapeV16(t)
+	old := rawDB(t, v16)
+	mustExec(t, old, v16InsertSQL, "Old", "ctx", "oldowner", 1000, 1000, "claude", "1", 42, 43)
+	mustExec(t, old, "INSERT INTO channels(name,kind,created_seq) VALUES('dev','ordinary',0)")
+	mustExec(t, old, "INSERT INTO messages(channel,sender,context,created_at,type,content) VALUES('dev','Old','r',1,'','kept')")
+
+	dev := config.Default()
+	dev.DataDirectory = t.TempDir()
+	dev.Path = filepath.Join(dev.DataDirectory, "config.json")
+	b0 := reopenQuiet(t, dev)
+	mustExec(t, b0.db, "DROP TABLE upgrade_drain")
+	mustExec(t, b0.db, "DROP TABLE upgrade_participants")
+	mustExec(t, b0.db, "UPDATE meta SET value=16 WHERE key='min_compatible_schema'")
+	if err := b0.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, tc := range []struct {
+		name string
+		cfg  config.Config
+	}{{"fresh", fresh}, {"v16", v16}, {"dev17", dev}} {
+		for pass := 1; pass <= 2; pass++ {
+			b := reopenQuiet(t, tc.cfg)
+			checkDrainSchema(t, tc.name, b)
+			if tc.name == "v16" {
+				if n := countRows(t, b, "SELECT count(*) FROM sessions WHERE sender='Old'"); n != 1 {
+					t.Fatalf("pass %d: session row lost", pass)
+				}
+				if n := countRows(t, b, "SELECT count(*) FROM messages WHERE content='kept'"); n != 1 {
+					t.Fatalf("pass %d: message lost", pass)
+				}
+			}
+			if err := b.Close(); err != nil {
+				t.Fatal(err)
+			}
+		}
 	}
 }
 

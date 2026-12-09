@@ -341,3 +341,23 @@ func TestResetClearsBindingsAndHandoffs(t *testing.T) {
 		}
 	}
 }
+
+func TestResetClearsDrain(t *testing.T) {
+	b := newTestBus(t)
+	mustExec(t, b.db, "UPDATE upgrade_drain SET drain_id=2, phase='final', started_at=1, deadline_at=2, final_at=3, ended_at=4, started_build='x'")
+	mustExec(t, b.db, "INSERT INTO upgrade_participants(sender,drain_dm_seq,final_dm_seq) VALUES('Sam',1,2)")
+	if err := b.Reset(); err != nil {
+		t.Fatal(err)
+	}
+	var phase, build string
+	var started, deadline, final, ended int64
+	if err := b.db.QueryRow("SELECT phase, started_at, deadline_at, final_at, ended_at, started_build FROM upgrade_drain").Scan(&phase, &started, &deadline, &final, &ended, &build); err != nil {
+		t.Fatal(err)
+	}
+	if phase != "none" || started != 0 || deadline != 0 || final != 0 || ended != 0 || build != "" {
+		t.Fatalf("drain not cleared: %q %d %d %d %d %q", phase, started, deadline, final, ended, build)
+	}
+	if n := countRows(t, b, "SELECT count(*) FROM upgrade_participants"); n != 0 {
+		t.Fatalf("participants = %d", n)
+	}
+}

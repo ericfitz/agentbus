@@ -497,3 +497,28 @@ func TestRejectsOutOfRangeHygieneKeys(t *testing.T) {
 		}
 	}
 }
+
+func TestUpgradeDrainMinutes(t *testing.T) {
+	t.Setenv("AGENTBUS_CONFIG", filepath.Join(t.TempDir(), "missing.json"))
+	t.Setenv("AGENTBUS_DATA_DIR", "")
+	c, _, err := Load("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.UpgradeDrainMinutes != 30 {
+		t.Fatalf("default = %d, want 30", c.UpgradeDrainMinutes)
+	}
+	for _, body := range []string{
+		`{"upgrade_drain_minutes": 0}`, `{"upgrade_drain_minutes": -1}`,
+		`{"upgrade_drain_minutes": 1441}`, `{"upgrade_drain_minutes": null}`,
+	} {
+		_, _, err := Load(write(t, t.TempDir(), body))
+		if err == nil || !strings.Contains(err.Error(), "upgrade_drain_minutes") {
+			t.Errorf("%s: want an error naming upgrade_drain_minutes, got %v", body, err)
+		}
+	}
+	c, _, err = Load(write(t, t.TempDir(), `{"upgrade_drain_minutes": 1440}`))
+	if err != nil || c.UpgradeDrainMinutes != 1440 {
+		t.Fatalf("1440: %+v, %v", c.UpgradeDrainMinutes, err)
+	}
+}

@@ -19,8 +19,8 @@ import (
 // (CREATE ... IF NOT EXISTS) runs after migrate and recreates whatever a
 // rebuild dropped (indexes, triggers). An older binary opening the upgraded
 // file refuses it (ADR 0003 A6); every running old-binary session must be
-// restarted. Schema 17 is additive, so schema 16 processes already running
-// keep working (min_compatible_schema, session-key spec 3.1).
+// restarted. Schema 17 is additive, but schema 16 processes are no longer
+// expected to keep working: min_compatible_schema is 17 (ADR 0037).
 var migrations = map[int]func(tx *sql.Tx) error{
 	1:  dropMessagesBytes,
 	2:  addTables,                               // message_tags (ADR 0009)
@@ -326,7 +326,7 @@ func addSessionHarness(tx *sql.Tx) error {
 
 // addSessionKeys (schema 16 -> 17, session-key spec 3.1) is additive: two
 // sessions columns, the partial unique index, session_bindings and
-// hook_handoffs, and meta.min_compatible_schema. It never touches
+// hook_handoffs, the drain tables, and meta.min_compatible_schema. It never touches
 // reset_generation or session rows, so running schema 16 processes keep
 // their rows. Everything runs inside the step's transaction because the
 // schema DDL after migrate runs outside it. meta is created here too: a
@@ -350,6 +350,9 @@ func addSessionKeys(tx *sql.Tx) error {
 		return err
 	}
 	if _, err := tx.Exec(sessionKeyDDL); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(upgradeDDL); err != nil {
 		return err
 	}
 	_, err := tx.Exec("INSERT INTO meta(key,value) VALUES('min_compatible_schema',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", minCompatibleSchema)

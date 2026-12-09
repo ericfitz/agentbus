@@ -217,10 +217,13 @@ func (b *Bus) Reset() error {
 		return internal(err)
 	}
 	defer func() { _ = tx.Rollback() }()
-	for _, t := range []string{"embeddings", "embed_failures", "message_tags", "tag_subscription_tags", "tag_subscriptions", "messages", "memory_access", "subscriptions", "sessions", "channels", "receipts", "notices", "statuses", "session_bindings", "hook_handoffs"} {
+	for _, t := range []string{"embeddings", "embed_failures", "message_tags", "tag_subscription_tags", "tag_subscriptions", "messages", "memory_access", "subscriptions", "sessions", "channels", "receipts", "notices", "statuses", "session_bindings", "hook_handoffs", "upgrade_participants"} {
 		if _, err := tx.Exec("DELETE FROM " + t); err != nil {
 			return internal(err)
 		}
+	}
+	if _, err := tx.Exec("UPDATE upgrade_drain SET phase='none', started_at=0, deadline_at=0, final_at=0, ended_at=0, started_build=''"); err != nil {
+		return internal(err)
 	}
 	if _, err := tx.Exec("INSERT INTO messages_fts(messages_fts) VALUES('rebuild')"); err != nil {
 		return internal(err)

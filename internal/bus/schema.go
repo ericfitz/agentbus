@@ -3,9 +3,34 @@ package bus
 const schemaVersion = 17
 
 // minCompatibleSchema is the lowest schema version whose binaries may keep
-// using a schema 17 database (spec 2026-12-08, section 3.1). Schema 17 is
-// additive, so binaries on 16 stay compatible.
-const minCompatibleSchema = 16
+// using a schema 17 database. The drain tables raise it to 17: a schema 16
+// process knows nothing of a drain and must be restarted (ADR 0037).
+const minCompatibleSchema = 17
+
+// upgradeDDL holds the coordinated-upgrade drain state: one row for the drain
+// itself and one row per participant. Shared by schema.go and the 16 -> 17
+// migration; every statement is idempotent.
+const upgradeDDL = `
+CREATE TABLE IF NOT EXISTS upgrade_drain (
+  id INTEGER PRIMARY KEY CHECK (id = 1),
+  drain_id INTEGER NOT NULL DEFAULT 0,
+  phase TEXT NOT NULL DEFAULT 'none' CHECK (phase IN ('none','draining','final')),
+  started_at INTEGER NOT NULL DEFAULT 0,
+  deadline_at INTEGER NOT NULL DEFAULT 0,
+  final_at INTEGER NOT NULL DEFAULT 0,
+  ended_at INTEGER NOT NULL DEFAULT 0,
+  started_build TEXT NOT NULL DEFAULT ''
+);
+INSERT OR IGNORE INTO upgrade_drain(id) VALUES (1);
+CREATE TABLE IF NOT EXISTS upgrade_participants (
+  sender TEXT PRIMARY KEY,
+  drain_dm_seq INTEGER NOT NULL,
+  final_dm_seq INTEGER NOT NULL DEFAULT 0,
+  ready_at INTEGER NOT NULL DEFAULT 0,
+  ready_seq INTEGER NOT NULL DEFAULT 0,
+  ready_text TEXT NOT NULL DEFAULT ''
+);
+`
 
 // sessionKeyDDL is shared by schema.go (fresh databases) and the 16 -> 17
 // migration: the partial unique index over sessions.session_key (at most one
@@ -233,7 +258,7 @@ CREATE TABLE IF NOT EXISTS meta (
   key TEXT PRIMARY KEY,
   value INTEGER NOT NULL
 );
-INSERT OR IGNORE INTO meta(key,value) VALUES('min_compatible_schema',16);
+INSERT INTO meta(key,value) VALUES('min_compatible_schema',17) ON CONFLICT(key) DO UPDATE SET value=max(value,excluded.value);
 CREATE TABLE IF NOT EXISTS notices (
   kind TEXT PRIMARY KEY,
   message TEXT NOT NULL,
@@ -249,5 +274,5 @@ CREATE TABLE IF NOT EXISTS statuses (
   PRIMARY KEY (identity, revision)
 );
 ` + memoryAccessDDL + `
-` + sessionKeyDDL + `
+` + sessionKeyDDL + upgradeDDL + `
 `

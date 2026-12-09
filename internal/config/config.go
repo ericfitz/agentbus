@@ -70,7 +70,10 @@ type Config struct {
 	StatusHistoryCount int `json:"status_history_count"`
 	StatusOfflineHours int `json:"status_offline_hours"`
 	StatusStaleMinutes int `json:"status_stale_minutes"`
-	TUIRailWidth       int `json:"tui_rail_width"` // channel rail columns the TUI saves on < and >; 0 means the default
+	// UpgradeDrainMinutes is how long a coordinated upgrade waits for agents
+	// to finish before it forces the restart.
+	UpgradeDrainMinutes int `json:"upgrade_drain_minutes"`
+	TUIRailWidth        int `json:"tui_rail_width"` // channel rail columns the TUI saves on < and >; 0 means the default
 
 	// Path is the config file that was loaded (or would have been). Not a setting.
 	Path string `json:"-"`
@@ -95,6 +98,7 @@ func Default() Config {
 		StatusHistoryCount:           20,
 		StatusOfflineHours:           24,
 		StatusStaleMinutes:           30,
+		UpgradeDrainMinutes:          30,
 		ReceiptRetentionMinutes:      60,
 		MaxMessageKiB:                64,
 		SendMessagesPerSecond:        100,
@@ -374,6 +378,7 @@ func (c *Config) validate() error {
 		{"status_history_count", c.StatusHistoryCount, 1, 200},
 		{"status_offline_hours", c.StatusOfflineHours, 0, 720},
 		{"status_stale_minutes", c.StatusStaleMinutes, 0, 1440},
+		{"upgrade_drain_minutes", c.UpgradeDrainMinutes, 1, 1440},
 		// 0 is unset; the TUI clamps any other value to the terminal.
 		{"tui_rail_width", c.TUIRailWidth, 0, 1000},
 	}

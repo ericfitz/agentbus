@@ -1323,3 +1323,72 @@ func TestDrainSilencesStop(t *testing.T) {
 		t.Fatal("an old row is not silenced")
 	}
 }
+
+// A subagent's wait stops or keeps going with its top-level parent: the
+// check reads the top segment of the waiting name.
+func TestWaitSubagentFollowsTopSegment(t *testing.T) {
+	fastPoll(t)
+	b := newTestBus(t)
+	api := agentOn(t, b.cfg, "api", "K1")
+	repo := agentOn(t, b.cfg, "repo", "K2")
+	apiSub := otherBus(t, b.cfg)
+	reg, err := apiSub.Register("impl", "api", "repo", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	repoSub := otherBus(t, b.cfg)
+	regRepo, err := repoSub.Register("impl", "repo", "repo", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if reg.Sender != "api/impl" || regRepo.Sender != "repo/impl" {
+		t.Fatalf("%q %q", reg.Sender, regRepo.Sender)
+	}
+	apiSub.GuardUpgrade()
+	repoSub.GuardUpgrade()
+	if _, _, err := b.StartDrain("1"); err != nil {
+		t.Fatal(err)
+	}
+	st, err := b.ForceDrain()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, x := range []struct {
+		bus *Bus
+		as  string
+	}{{apiSub, "api/impl"}, {repoSub, "repo/impl"}, {api, "api"}, {repo, "repo"}} {
+		if _, err := x.bus.Receive(x.as, ReceiveInput{}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// api never comes back; repo restarts from a new process.
+	if err := api.EndSessions(); err != nil {
+		t.Fatal(err)
+	}
+	if err := repo.EndSessions(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := b.db.Exec("DELETE FROM sessions WHERE sender IN ('api','api/impl','repo/impl')"); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(3 * time.Millisecond)
+	re := otherBus(t, b.cfg)
+	re.openedAt = st.FinalAt + 1
+	later := time.UnixMilli(st.FinalAt + 5000)
+	re.Now = func() time.Time { return later }
+	if _, err := re.RegisterSession(RegisterOptions{Name: "repo", Context: "repo", Resume: true, SessionKey: "K2"}); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := re.DrainStatus(); err != nil || got.Phase != DrainNone {
+		t.Fatalf("%+v %v", got, err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	if _, err := apiSub.Wait(ctx, "api/impl", nil, false, nil, time.Second); !errors.Is(err, ErrUpgradeInProgress) {
+		t.Fatalf("subagent of a parent that never came back: %v", err)
+	}
+	// repo registered after final_at: its subagent keeps waiting.
+	if msgs, err := repoSub.Wait(ctx, "repo/impl", nil, false, nil, 60*time.Millisecond); err != nil || len(msgs) != 0 {
+		t.Fatalf("subagent of a restarted parent: %v %v", msgs, err)
+	}
+}

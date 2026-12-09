@@ -6,6 +6,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"strings"
@@ -288,14 +289,14 @@ func finalWorld(t *testing.T) (config.Config, *bus.Bus) {
 func TestWaitAndWatchReturnRestartInFinal(t *testing.T) {
 	cfg, _ := finalWorld(t)
 	for _, noHarness := range []bool{true, false} {
-		t.Run("Wait", func(t *testing.T) {
+		t.Run(fmt.Sprintf("Wait/noHarnessWatch=%v", noHarness), func(t *testing.T) {
 			var out bytes.Buffer
 			err := Wait(context.Background(), WaitOptions{Config: cfg, As: "Pat", IdentitySource: SourceAs, NoHarnessWatch: noHarness, Timeout: 30 * time.Second}, &out)
 			if !errors.Is(err, ErrWaitRestart) || out.Len() != 0 {
 				t.Fatalf("Wait = %v, out %q", err, out.String())
 			}
 		})
-		t.Run("Watch", func(t *testing.T) {
+		t.Run(fmt.Sprintf("Watch/noHarnessWatch=%v", noHarness), func(t *testing.T) {
 			var out bytes.Buffer
 			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 			defer cancel()

@@ -51,14 +51,24 @@ func keyedReg(t *testing.T, b *bus.Bus, name, key string, rename bool) {
 	}
 }
 
-func startWait(cfg config.Config, as string, out io.Writer) <-chan error {
-	return startWaitWith(WaitOptions{Config: cfg, As: as, IdentitySource: SourceAs}, out)
+func startWait(t *testing.T, cfg config.Config, as string, out io.Writer) <-chan error {
+	t.Helper()
+	return startWaitWith(t, WaitOptions{Config: cfg, As: as, IdentitySource: SourceAs}, out)
 }
 
-func startWaitWith(o WaitOptions, out io.Writer) <-chan error {
+// startWaitWith runs Wait in a goroutine. The cleanup cancels it and waits for
+// it to exit, so a wait never outlives its test (it would otherwise race the
+// next test's fastWatch on bus.WaitPollInterval).
+func startWaitWith(t *testing.T, o WaitOptions, out io.Writer) <-chan error {
+	t.Helper()
 	done := make(chan error, 1)
+	exited := make(chan struct{})
 	ctx, cancel := context.WithCancel(context.Background())
-	go func() { done <- Wait(ctx, o, out); cancel() }()
+	go func() {
+		defer close(exited)
+		done <- Wait(ctx, o, out)
+	}()
+	t.Cleanup(func() { cancel(); <-exited })
 	return done
 }
 
@@ -89,7 +99,7 @@ func TestWaitWakesWhenIdentityRenamed(t *testing.T) {
 	b := harnessBus(t, e.cfg, e.h)
 	keyedReg(t, b, "repo2", "K1", false)
 	out := &syncBuf{}
-	done := startWait(e.cfg, "repo2", out)
+	done := startWait(t, e.cfg, "repo2", out)
 	stillRunning(t, done, 300*time.Millisecond)
 	keyedReg(t, b, "repo", "K1", true)
 	if err := result(t, done); err != nil {
@@ -108,7 +118,7 @@ func TestWaitWakesWhenSessionMissing(t *testing.T) {
 		t.Fatal(err)
 	}
 	out := &syncBuf{}
-	if err := result(t, startWait(e.cfg, "repo", out)); err != nil {
+	if err := result(t, startWait(t, e.cfg, "repo", out)); err != nil {
 		t.Fatal(err)
 	}
 	if out.String() != wakeJSON("repo") {
@@ -121,7 +131,7 @@ func TestWaitWakesWhenSessionMissing(t *testing.T) {
 		t.Fatal(err)
 	}
 	out = &syncBuf{}
-	if err := result(t, startWait(e.cfg, "repo", out)); err != nil {
+	if err := result(t, startWait(t, e.cfg, "repo", out)); err != nil {
 		t.Fatal(err)
 	}
 	lines := splitLines(out.String())
@@ -144,7 +154,7 @@ func TestWaitExitsWhenRowTakenOver(t *testing.T) {
 			}
 		}
 		keyedReg(t, harnessBus(t, e.cfg, other), "repo", "K1", false)
-		err := result(t, startWait(e.cfg, "repo", out))
+		err := result(t, startWait(t, e.cfg, "repo", out))
 		if !errors.Is(err, ErrWaitReplaced) || errors.Is(err, ErrHarnessGone) {
 			t.Fatalf("withDM=%v: err = %v, want ErrWaitReplaced", withDM, err)
 		}
@@ -160,7 +170,7 @@ func TestKeyedWaitsSharingHarnessSurvive(t *testing.T) {
 	keyedReg(t, b, "repo-a", "T1", false)
 	keyedReg(t, b, "repo-b", "T2", false)
 	outA, outB := &syncBuf{}, &syncBuf{}
-	doneA, doneB := startWait(e.cfg, "repo-a", outA), startWait(e.cfg, "repo-b", outB)
+	doneA, doneB := startWait(t, e.cfg, "repo-a", outA), startWait(t, e.cfg, "repo-b", outB)
 	stillRunning(t, doneA, 300*time.Millisecond)
 	stillRunning(t, doneB, 0)
 	sam := peerBus(t, e.cfg, "Sam")
@@ -186,7 +196,7 @@ func TestWaitKeepsWaiting(t *testing.T) {
 		b := harnessBus(t, e.cfg, procs.Ref{})
 		keyedReg(t, b, "repo", "K1", false)
 		out := &syncBuf{}
-		err := result(t, startWaitWith(WaitOptions{Config: e.cfg, As: "repo", IdentitySource: SourceAs, Timeout: 300 * time.Millisecond}, out))
+		err := result(t, startWaitWith(t, WaitOptions{Config: e.cfg, As: "repo", IdentitySource: SourceAs, Timeout: 300 * time.Millisecond}, out))
 		if !errors.Is(err, ErrWaitTimeout) || out.String() != "" {
 			t.Fatalf("err = %v, output = %q", err, out.String())
 		}
@@ -199,7 +209,7 @@ func TestWaitKeepsWaiting(t *testing.T) {
 			t.Fatal(err)
 		}
 		out := &syncBuf{}
-		err := result(t, startWaitWith(WaitOptions{Config: e.cfg, As: "repo", IdentitySource: SourceAs, NoHarnessWatch: true, Timeout: 300 * time.Millisecond}, out))
+		err := result(t, startWaitWith(t, WaitOptions{Config: e.cfg, As: "repo", IdentitySource: SourceAs, NoHarnessWatch: true, Timeout: 300 * time.Millisecond}, out))
 		if !errors.Is(err, ErrWaitTimeout) || out.String() != "" {
 			t.Fatalf("err = %v, output = %q", err, out.String())
 		}
@@ -212,9 +222,13 @@ func TestWatchWakesWhenIdentityRenamed(t *testing.T) {
 	keyedReg(t, b, "repo2", "K1", false)
 	out := &syncBuf{}
 	done := make(chan error, 1)
+	exited := make(chan struct{})
+	ctx, cancel := context.WithCancel(context.Background())
 	go func() {
-		done <- Watch(context.Background(), WatchOptions{Config: e.cfg, As: "repo2", IdentitySource: SourceAs}, out)
+		defer close(exited)
+		done <- Watch(ctx, WatchOptions{Config: e.cfg, As: "repo2", IdentitySource: SourceAs}, out)
 	}()
+	t.Cleanup(func() { cancel(); <-exited })
 	stillRunning(t, done, 300*time.Millisecond)
 	keyedReg(t, b, "repo", "K1", true)
 	if err := result(t, done); err != nil {

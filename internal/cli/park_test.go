@@ -174,7 +174,10 @@ func TestRunningWaitSeesParkAndUnpark(t *testing.T) {
 	o := WaitOptions{Config: cfg, As: "Pat", IdentitySource: SourceAs, NoHarnessWatch: true, Timeout: 5 * time.Second}
 	done := make(chan error, 1)
 	var out bytes.Buffer
-	go func() { done <- Wait(context.Background(), o, &out) }()
+	exited := make(chan struct{})
+	ctx, cancel := context.WithCancel(context.Background())
+	go func() { defer close(exited); done <- Wait(ctx, o, &out) }()
+	t.Cleanup(func() { cancel(); <-exited })
 	time.Sleep(50 * time.Millisecond)
 	if err := b.Park("Pat"); err != nil { // parked while the wait is running
 		t.Fatal(err)

@@ -300,6 +300,10 @@ func run(cmd string, args []string) int {
 		path := fs.String("config", "", "configuration file")
 		as := fs.String("as", "", "identity to "+cmd+" (default: the session registered from the same harness, else what `agentbus identity` reports)")
 		hook := cmd == "unpark"
+		format := new(string)
+		if hook {
+			format = fs.String("format", "", "hook stdin/stdout format: antigravity")
+		}
 		fail := 2
 		if hook {
 			fail = 0
@@ -340,12 +344,17 @@ func run(cmd string, args []string) int {
 		if hook {
 			// As the UserPromptSubmit hook, resolve from the hook's cwd like
 			// the stop hook does (ADR 0025 "Unpark hook").
-			hi, _ := cli.StdinHookInput(os.Stdin)
-			if hi.Cwd != "" {
-				cwd = hi.Cwd
+			hi, ok := cli.StdinHookInput(os.Stdin)
+			switch *format {
+			case "":
+				if hi.Cwd != "" {
+					cwd = hi.Cwd
+				}
+				cli.UnparkHook(cfg, *as, hi, cwd, io.Discard)
+			case "antigravity":
+				cli.UnparkAntigravity(cfg, hi, ok)
 			}
-			cli.UnparkHook(cfg, *as, hi, cwd, io.Discard)
-			return 0
+			return 0 // an unknown format changes nothing: the hook never blocks
 		}
 		if err := cli.Park(cfg, *as, cwd, os.Stdout, os.Stderr); err != nil {
 			fmt.Fprintln(os.Stderr, "agentbus:", err)
@@ -424,15 +433,24 @@ func run(cmd string, args []string) int {
 	case "stop-hook":
 		// Installed as a Stop hook by agentbus install. Always exits 0 so a
 		// broken bus never keeps a harness from stopping.
-		cfg, err := loadConfig(cmd, args)
-		if errors.Is(err, flag.ErrHelp) {
+		fs := flag.NewFlagSet("agentbus stop-hook", flag.ContinueOnError)
+		path := fs.String("config", "", "configuration file")
+		format := fs.String("format", "", "hook stdin/stdout format: antigravity")
+		if err := parseFlags(fs, args); err != nil {
 			return 0
 		}
+		cfg, _, err := config.Load(*path)
 		if err != nil {
 			fmt.Fprintln(os.Stderr, "agentbus:", err)
 			return 0
 		}
-		cli.StopHook(cfg, os.Stdin, os.Stdout, os.Stderr)
+		switch *format {
+		case "":
+			cli.StopHook(cfg, os.Stdin, os.Stdout, os.Stderr)
+		case "antigravity":
+			hi, ok := cli.StdinHookInput(os.Stdin)
+			cli.StopHookAntigravity(cfg, hi, ok, os.Stdout, os.Stderr)
+		}
 		return 0
 	case "subagent-hook":
 		// Installed as a Claude Code SubagentStart hook by agentbus install
@@ -460,24 +478,33 @@ func run(cmd string, args []string) int {
 		fmt.Println(mcpserver.Version)
 		return 0
 	case "identity":
-		cfgFlags := flag.NewFlagSet("agentbus identity", flag.ContinueOnError)
-		cfgFlags.String("config", "", "configuration file")
-		if err := parseFlags(cfgFlags, args); err != nil {
+		fs := flag.NewFlagSet("agentbus identity", flag.ContinueOnError)
+		path := fs.String("config", "", "configuration file")
+		format := fs.String("format", "", "hook stdin/stdout format: antigravity")
+		if err := parseFlags(fs, args); err != nil {
 			return parseExit(err)
+		}
+		if *format != "" && *format != "antigravity" {
+			fmt.Fprintf(os.Stderr, "agentbus: unknown -format %q; the only accepted value is antigravity\n", *format)
+			return 2
 		}
 		cwd, err := os.Getwd()
 		if err != nil {
 			fmt.Fprintln(os.Stderr, "agentbus:", err)
 			return 1
 		}
-		// The bus is optional here: a bad config or flag still prints the cwd name.
+		// The bus is optional here: a bad config still prints the cwd name.
 		var busCfg *config.Config
-		if cfg, err := loadConfig(cmd, args); err != nil {
+		if cfg, _, err := config.Load(*path); err != nil {
 			fmt.Fprintln(os.Stderr, "agentbus:", err)
 		} else {
 			busCfg = &cfg
 		}
-		hi, _ := cli.StdinHookInput(os.Stdin)
+		hi, ok := cli.StdinHookInput(os.Stdin)
+		if *format == "antigravity" {
+			cli.IdentityAntigravity(busCfg, hi, ok, os.Stdout, os.Stderr)
+			return 0
+		}
 		if err := cli.IdentityHook(busCfg, hi, cwd, os.Stdout, os.Stderr); err != nil {
 			fmt.Fprintln(os.Stderr, "agentbus:", err)
 			return 1

@@ -65,7 +65,17 @@ type result struct {
 
 func execBin(t *testing.T, args ...string) result {
 	t.Helper()
+	return execBinIn(t, "", args...)
+}
+
+// execBinIn is execBin with stdin; an empty stdin is the null device, as
+// before.
+func execBinIn(t *testing.T, stdin string, args ...string) result {
+	t.Helper()
 	cmd := exec.Command(testBinary(t), args...)
+	if stdin != "" {
+		cmd.Stdin = strings.NewReader(stdin)
+	}
 	// Isolate from any real configuration or bus.
 	cmd.Dir = t.TempDir()
 	cmd.Env = append(os.Environ(), "HOME="+cmd.Dir, "USERPROFILE="+cmd.Dir)
@@ -375,5 +385,33 @@ func TestWatchExits0WhenSessionMissing(t *testing.T) {
 	r := execBin(t, "watch", "-config", cfgFile, "-as", "Pat")
 	if r.code != 0 || r.stdout != "agentbus: no live session for Pat; call receive\n" || r.stderr != "" {
 		t.Errorf("exit %d stdout %q stderr %q; want exit 0 and the wake line only", r.code, r.stdout, r.stderr)
+	}
+}
+
+func TestHookFormatFlag(t *testing.T) {
+	r := execBin(t, "identity", "-format", "bogus")
+	if r.code != 2 || !strings.Contains(r.stderr, "antigravity") || r.stdout != "" {
+		t.Errorf("identity -format bogus: %+v, want exit 2, stderr naming antigravity, empty stdout", r)
+	}
+	for _, cmd := range []string{"stop-hook", "unpark"} {
+		r := execBinIn(t, `{"hookEventName":"Stop","conversationId":"A","rootConversationId":"A"}`, cmd, "-format", "bogus")
+		if r.code != 0 || r.stdout != "" {
+			t.Errorf("%s -format bogus: %+v, want exit 0 and empty stdout", cmd, r)
+		}
+	}
+}
+
+func TestAntigravityHooksRejectMalformedStdin(t *testing.T) {
+	for _, in := range []string{
+		`[]`,
+		`{"hookEventName":"SessionStart","conversationId":"A","rootConversationId":"A","executionNum":"1"}`,
+		`not json`,
+	} {
+		for _, cmd := range []string{"identity", "stop-hook", "unpark"} {
+			r := execBinIn(t, in, cmd, "-format", "antigravity")
+			if r.code != 0 || r.stdout != "" {
+				t.Errorf("%s with %q: %+v, want exit 0 and empty stdout", cmd, in, r)
+			}
+		}
 	}
 }

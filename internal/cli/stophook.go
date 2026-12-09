@@ -41,6 +41,16 @@ func StopHook(cfg config.Config, in io.Reader, out, warn io.Writer) {
 	if as == "" {
 		return // this session has not registered, and the cwd name is another's
 	}
+	if reason := stopReason(b, cfg, as); reason != "" {
+		_ = json.NewEncoder(out).Encode(map[string]string{"decision": "block", "reason": reason})
+	}
+}
+
+// stopReason is the text that keeps a stopping agent working: the status
+// nudge and/or the new-message wake instruction for as, or "" to let it stop.
+// It carries counts, channel names and the wake command, never message
+// content or subjects. Every harness shares it; only the envelope differs.
+func stopReason(b *bus.Bus, cfg config.Config, as string) string {
 	nudge := statusNudge(b, cfg, as, time.Now())
 	// A nanosecond timeout makes Wait check once and return.
 	// A parked session keeps only its direct messages (ADR 0025 decision 3).
@@ -48,10 +58,7 @@ func StopHook(cfg config.Config, in io.Reader, out, warn io.Writer) {
 	if err != nil || len(msgs) == 0 {
 		// Not subscribed here (not an agentbus session), or nothing new: the
 		// nudge, when there is one, is the whole reason.
-		if nudge != "" {
-			_ = json.NewEncoder(out).Encode(map[string]string{"decision": "block", "reason": nudge})
-		}
-		return
+		return nudge
 	}
 	seen := map[string]bool{}
 	var chans []string
@@ -75,7 +82,7 @@ func StopHook(cfg config.Config, in io.Reader, out, warn io.Writer) {
 	if nudge != "" {
 		reason = nudge + " " + reason
 	}
-	_ = json.NewEncoder(out).Encode(map[string]string{"decision": "block", "reason": reason})
+	return reason
 }
 
 // statusNudge is the nudge for as: "" unless as is a top-level, unparked

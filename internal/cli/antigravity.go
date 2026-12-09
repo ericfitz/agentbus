@@ -1,0 +1,140 @@
+package cli
+
+import (
+	"encoding/json"
+	"fmt"
+	"io"
+	"log/slog"
+
+	"github.com/ericfitz/agentbus/internal/bus"
+	"github.com/ericfitz/agentbus/internal/config"
+)
+
+// Antigravity hook adapters (spec 4.3). Antigravity hooks resolve only by
+// session key (rootConversationId): no process or working-directory fallback
+// and no pre-upgrade keyless-row check, since no pre-upgrade server speaks to
+// Antigravity. Any invalid, missing or malformed input prints nothing and
+// changes nothing. Diagnostics never contain stdin, subjects or message
+// bodies.
+
+// agyInput reports whether hi is a well-formed event of the given name with
+// valid conversation ids, and whether it came from a subagent.
+func agyInput(hi HookInput, ok bool, event string) (sub, valid bool) {
+	if !ok || hi.HookEventName != event ||
+		!bus.ValidSessionKey(hi.ConversationID) || !bus.ValidSessionKey(hi.RootConversationID) {
+		return false, false
+	}
+	return hi.ConversationID != hi.RootConversationID, true
+}
+
+// agyBus opens the bus for an adapter; nil on failure, after a warning that
+// names only the open error.
+func agyBus(cfg config.Config, warn io.Writer) *bus.Bus {
+	b, err := bus.Open(cfg, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	if err != nil {
+		_, _ = fmt.Fprintln(warn, "agentbus:", err)
+		return nil
+	}
+	return b
+}
+
+// agyInject is the SessionStart output: one systemMessage step.
+func agyInject(out io.Writer, text string) {
+	type msg struct {
+		SystemMessage string `json:"systemMessage"`
+	}
+	type step struct {
+		SystemMessage msg `json:"systemMessage"`
+	}
+	data, err := json.Marshal(struct {
+		InjectSteps []step `json:"injectSteps"`
+	}{[]step{{msg{text}}}})
+	if err != nil {
+		return
+	}
+	_, _ = out.Write(data)
+}
+
+// IdentityAntigravity is `agentbus identity -format antigravity`
+// (SessionStart). A top-level conversation is bound like any keyed
+// SessionStart (hook handoff, spec 3.2) and told its name and key. A
+// subagent whose root has a live session gets the ADR 0016 opt-in note and
+// no handoff.
+func IdentityAntigravity(cfg *config.Config, hi HookInput, ok bool, out, warn io.Writer) {
+	sub, valid := agyInput(hi, ok, "SessionStart")
+	if !valid || cfg == nil {
+		return
+	}
+	cwd := hi.Cwd
+	if cwd == "" && len(hi.WorkspacePaths) > 0 {
+		cwd = hi.WorkspacePaths[0]
+	}
+	if !sub && cwd == "" {
+		return
+	}
+	b := agyBus(*cfg, warn)
+	if b == nil {
+		return
+	}
+	defer func() { _ = b.Close() }()
+	if sub {
+		parent, err := b.IdentityForSessionKey(hi.RootConversationID)
+		if err != nil || parent == "" {
+			return
+		}
+		agyInject(out, subagentNote(parent, subagentName("")))
+		return
+	}
+	if name, bound := bindSessionStart(b, hi.RootConversationID, cwd, hi.WorkspacePaths, hi.Source, warn); bound {
+		agyInject(out, identityLineKeyed(name, hi.RootConversationID))
+	}
+}
+
+// StopHookAntigravity is `agentbus stop-hook -format antigravity` (Stop). It
+// prints {"decision":"continue","reason":...} for a top-level conversation
+// with a live session when stopReason has something to say, and only for the
+// first stop of a turn (agy 1.5.25 reports continuationActive false on its
+// second stop, so executionNum is checked too).
+func StopHookAntigravity(cfg config.Config, hi HookInput, ok bool, out, warn io.Writer) {
+	sub, valid := agyInput(hi, ok, "Stop")
+	if !valid || sub || hi.ContinuationActive || hi.ExecutionNum > 0 ||
+		(hi.TerminationReason != "" && hi.TerminationReason != "NO_TOOL_CALL") {
+		return
+	}
+	b := agyBus(cfg, warn)
+	if b == nil {
+		return
+	}
+	defer func() { _ = b.Close() }()
+	as, err := b.IdentityForSessionKey(hi.RootConversationID)
+	if err != nil || as == "" {
+		return
+	}
+	reason := stopReason(b, cfg, as)
+	if reason == "" {
+		return
+	}
+	data, err := json.Marshal(map[string]string{"decision": "continue", "reason": reason})
+	if err != nil {
+		return
+	}
+	_, _ = out.Write(data)
+}
+
+// UnparkAntigravity is `agentbus unpark -format antigravity` (PreInvocation):
+// the first invocation of a top-level conversation unparks its session. It
+// prints nothing.
+func UnparkAntigravity(cfg config.Config, hi HookInput, ok bool) {
+	sub, valid := agyInput(hi, ok, "PreInvocation")
+	if !valid || sub || hi.InvocationNum != 0 {
+		return
+	}
+	b := agyBus(cfg, io.Discard)
+	if b == nil {
+		return
+	}
+	defer func() { _ = b.Close() }()
+	if as, err := b.IdentityForSessionKey(hi.RootConversationID); err == nil && as != "" {
+		_ = b.Unpark(as)
+	}
+}

@@ -59,12 +59,19 @@ func SubagentHook(cfg config.Config, in io.Reader, out, warn io.Writer) {
 	if live, err := b.SessionLive(parent); err != nil || !live {
 		return
 	}
-	ctx := fmt.Sprintf("Agentbus: If your prompt says to use agentbus, call register with "+
-		"parent=%q and name=%q (or those your prompt names), then follow the using-agentbus "+
-		"skill. Do not start agentbus wait or watch; use receive. Otherwise ignore this.",
-		parent, subagentName(hi.AgentType))
+	ctx := subagentNote(parent, subagentName(hi.AgentType))
 	_ = json.NewEncoder(out).Encode(map[string]any{"hookSpecificOutput": map[string]string{
 		"hookEventName":     "SubagentStart",
 		"additionalContext": ctx,
 	}})
+}
+
+// subagentNote is the ADR 0016 sentence for a subagent of parent: register
+// with that parent and the distinct name only if its own prompt asks for
+// agentbus. parent passes bus.NameRule; name is a slug.
+func subagentNote(parent, name string) string {
+	return fmt.Sprintf("Agentbus: If your prompt says to use agentbus, call register with "+
+		"parent=%q and name=%q (or those your prompt names), then follow the using-agentbus "+
+		"skill. Do not start agentbus wait or watch; use receive. Otherwise ignore this.",
+		parent, name)
 }

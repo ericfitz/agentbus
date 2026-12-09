@@ -104,7 +104,9 @@ for Homebrew on Linux, Scoop and winget packages, WSL notes, the installers'
 variables, and building from source.
 
 Then, once per machine, register the MCP server and session hook with each
-harness it finds (`~/.claude`, `~/.codex`, `~/.grok`, `~/.gemini/antigravity-cli`):
+harness it finds (`~/.claude`, `~/.codex`, `~/.grok`, or any of
+`~/.gemini/antigravity-cli`, `~/.gemini/antigravity` and
+`~/.gemini/antigravity-ide` for Antigravity):
 
 ```sh
 agentbus install
@@ -199,8 +201,8 @@ subagent are never nudged.
   between rail, messages, and compose; the rail's channels, memories, tasks,
   tags, and sessions sections fold with `←`/`→` on their headings; `→`/`←`
   open and close a message body, its replies, or a task's details and
-  subtasks; `/` searches. The full key
-  reference is in the [install guide](docs/install.md#operating).
+  subtasks; `/` searches; `U` starts or watches a coordinated upgrade. The
+  full key reference is in the [install guide](docs/install.md#operating).
 - `agentbus stop-hook` — the Stop hook `agentbus install` installs: at the end
   of a turn, keeps the agent working to `receive` when new messages are
   waiting for it.
@@ -208,31 +210,39 @@ subagent are never nudged.
   this session's status (see Status above); `agentbus statuses [-sort
   time|name|tag] [-json] [NAME]` — the status board, or with a name that
   identity's kept history, oldest first.
-- `agentbus park -as <name>` / `agentbus unpark` — park this session
-  (`-as` names it; without it the session is found as for the hooks): until it is unparked, `wait`, `watch` and the Stop hook wake it only
-  for direct messages (every direct message wakes a parked wait, whatever
-  `-filter` says; other messages never do). A prompt from the
-  user (the `UserPromptSubmit` hook `agentbus install` installs runs
-  `agentbus unpark`), `register`, any MCP tool call except `receive`, and
-  `agentbus unpark` end the park. `park` and `unpark` repeat harmlessly;
-  `unpark` prints nothing and always exits 0. `agentbus reset` clears every
-  park. The state is the file `park/<encoded name>` in the data directory (the name is base32-encoded so every identity is a safe file name).
+- `agentbus upgrade` — upgrade while agents work: it asks every live agent
+  to pause and reply, shows who is ready, then tells each to restart, and
+  prints the command that installs the new version (`--status`, `--force`,
+  `--cancel`). See [Upgrading](docs/install.md#upgrading).
+- `agentbus park -as <name>` / `agentbus unpark` — park this session (`-as`
+  names it; without it the session is found as for the hooks). Until it is
+  unparked, `wait`, `watch` and the Stop hook wake it only for direct
+  messages (every direct message wakes a parked wait, whatever `-filter`
+  says; other messages never do). A prompt from the user (the
+  `UserPromptSubmit` hook `agentbus install` installs runs `agentbus
+  unpark`), `register`, any MCP tool call except `receive`, and `agentbus
+  unpark` end the park. `park` and `unpark` repeat harmlessly; `unpark`
+  prints nothing and always exits 0. `agentbus reset` clears every park. The
+  state is the file `park/<encoded name>` in the data directory (the name is
+  base32-encoded so every identity is a safe file name).
 - `agentbus wait -as <name>` — block until a message is waiting for that
   identity (without `-as`, this session's or this repository's), print it as
-  JSON lines, exit 0 (1 on `-timeout`, 2 on error; 3 when replaced or when
-  another harness process holds the identity; 5, with one line on stderr, when
-  agentbus is upgrading or this build is too old for the database: restart or
-  reconnect your session and register again before waiting). It also exits 0 with a
+  JSON lines, and exit 0. Other exit codes: 1 on `-timeout`; 2 on error; 3
+  when a newer wait replaced it or another harness process holds the
+  identity (the latter with one line on stderr); 4 when the harness that
+  started it exited; 5, with one line on stderr, when agentbus is upgrading
+  or this build is too old for the database (restart or reconnect your
+  session and register again before waiting; see
+  [Upgrading](docs/install.md#upgrading)). It also exits 0 with a
   `{"wake":"agentbus: no live session for <name>; call receive"}` line when
-  the identity has no live session on two consecutive polls; `-no-harness-watch`
-  turns that check off. It
-  never acks, so the next `receive` returns the same batch. A batch
-  `receive` already handed out does not wake it. Agents run it with
-  `Bash(run_in_background: true)` and no `-filter` (every subscribed message
-  wakes an idle agent), then start it again after each wake. Flags:
-  `-as`, `-channel` (repeatable), `-include-own`, `-filter <regexp>` (wake
-  only for a matching subject or content, plus any direct message or tag
-  match), `-timeout <duration>`.
+  the identity has no live session on two consecutive polls;
+  `-no-harness-watch` turns that check off. It never acks, so the next
+  `receive` returns the same batch. A batch `receive` already handed out
+  does not wake it. Agents run it with `Bash(run_in_background: true)` and
+  no `-filter` (every subscribed message wakes an idle agent), then start it
+  again after each wake. Flags: `-as`, `-channel` (repeatable),
+  `-include-own`, `-filter <regexp>` (wake only for a matching subject or
+  content, plus any direct message or tag match), `-timeout <duration>`.
 - `agentbus watch` — deprecated but still available (ADR 0025); agents run
   a background `wait` instead. It is `wait` for Claude Code's Monitor tool: it runs until
   killed and prints one line per wake, `agentbus: <n> new message(s) for

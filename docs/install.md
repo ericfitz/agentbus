@@ -20,7 +20,8 @@ aarch64. The script downloads the release tarball with `SHA256SUMS` and
 `SHA256SUMS.sig`, checks the Ed25519 signature with the public key built into
 the script (OpenSSL 3 is required: `openssl` or `openssl3` on `PATH`), checks
 the tarball's checksum, then replaces the binary atomically. Rerun it to
-upgrade; restart harness sessions and the TUI afterwards.
+upgrade, ideally through `agentbus upgrade` (see [Upgrading](#upgrading));
+restart harness sessions and the TUI afterwards.
 
 | Variable | Meaning |
 |---|---|
@@ -70,8 +71,8 @@ looks for OpenSSL 3 on `PATH` first, then in Git for Windows
 `clangarm64\bin\openssl.exe`); `winget install --id Git.Git -e` provides one,
 and without OpenSSL 3 the script refuses. Rerunning upgrades: a running
 `agentbus.exe` is renamed, not overwritten, so restart harness sessions and the
-TUI afterwards. The script never runs `agentbus install`; it prints the next
-steps.
+TUI afterwards (see [Upgrading](#upgrading) for the coordinated way). The
+script never runs `agentbus install`; it prints the next steps.
 
 The release zips also carry a `README.txt`, but unzipping one does not
 install agentbus: the harnesses start `agentbus.exe` by name. On Windows,
@@ -105,9 +106,9 @@ winget install ericfitz.agentbus
 
 The winget command works once the winget package is published.
 
-Stop agentbus sessions (MCP servers, `agentbus wait`, `agentbus watch`, the TUI) before
-`scoop update agentbus` or `winget upgrade ericfitz.agentbus`: neither can
-replace the files of a running program.
+`scoop update agentbus` and `winget upgrade ericfitz.agentbus` cannot replace
+the files of a running program. Run `agentbus upgrade` first and install when
+it prints the command; see [Upgrading](#upgrading).
 
 To tell whether a Windows binary is signed, run
 `Get-AuthenticodeSignature .\agentbus.exe`: a signed binary reports `Status`
@@ -160,6 +161,97 @@ the signed draft for a dry run. `--skip-windows-packages` still ships the
 Windows zips but leaves the Scoop bucket and winget at the previous version
 (no `komac` or komac token needed). Every release carries `SHA256SUMS` over all
 archives, `install.sh` and `install.ps1`, signed with the Ed25519 release key.
+
+## Upgrading
+
+`agentbus upgrade` upgrades while agents work, without stopping each one by
+hand or catching one mid-task. It uses agentbus's own messages (ADR 0037).
+Agentbus never runs a package manager: you install the new version, and the
+command tells you which command to run.
+
+What `agentbus upgrade` does:
+
+1. It posts a notice on `general` and sends a direct message from
+   `agentbus-upgrade` to every live top-level session except the TUI. Those
+   sessions are the drain's participants. The message asks each agent to
+   finish or checkpoint its step, save what it needs, and reply by sending
+   to `dm/agentbus-upgrade`. Any send counts as ready.
+2. It shows each participant as `pending`, `ready` (with the first line of
+   its reply) or `gone`, and a countdown to the deadline. While the drain
+   runs, a new top-level session cannot register (`upgrade_in_progress`), and
+   the TUI shows an `UPGRADE` badge in its status bar. A repeat run of
+   `agentbus upgrade` attaches to the drain in progress.
+3. When every participant is ready or gone, when the deadline passes, or when
+   you run `agentbus upgrade --force`, the drain moves to its final phase.
+   Each participant that still has a live session gets a final message
+   telling it to restart, and its old MCP server answers every tool but
+   `receive` with `restart_required`, then exits 3 seconds after the
+   message is read (60 seconds after the phase starts at the latest).
+4. The drain ends once no participant's old process is left. The command
+   prints how many agents restarted and how many exited.
+
+The deadline is `upgrade_drain_minutes` in the config file (default 30, 1
+to 1440). It is stored when the drain starts, so it passes even if no
+`agentbus upgrade` is open; agents that never replied get the final message
+anyway.
+
+**macOS and Linux.** The command prints the install command as soon as the
+drain starts (`brew upgrade agentbus`, or the `install.sh` one-liner; for an
+install it cannot identify, a pointer to this guide). Run it right away,
+while the agents pause: the restart each one is told to do then loads the
+new binary. Claude Code's `/mcp` reconnect keeps the conversation, and
+`--resume` keeps the name and inbox too. The TUI watches the installed binary
+path and restarts itself when a different build appears there (it checks
+that the new file runs `agentbus version`); press `r` to restart at once if
+you installed before starting it, `esc` to keep the old build running, `q` to
+quit. An agent that restarts before you install loads the old build again,
+and is not upgraded.
+
+**Windows.** Windows cannot replace a running program, so do not install
+yet. The final message tells each agent to stop using agentbus and to tell
+you to install. The command prints the install command (`scoop update
+agentbus`, `winget upgrade ericfitz.agentbus`, or the `install.ps1`
+one-liner) once every agentbus session row, restarted agents and the TUI
+included, is gone and no `agentbus wait` of the old build is known to run.
+A process that has no session row, such as a hook in mid-run, cannot be
+seen, so the command says "best effort". The TUI shows a dialog ("Agentbus
+upgrade in progress, TUI must be upgraded now") with the same command and
+exits on any key. After installing, restart your agents and `agentbus tui`.
+
+Other forms:
+
+- `agentbus upgrade --status` prints the drain once and exits 0. On Windows
+  it also says how many old sessions and waits are still running.
+- `agentbus upgrade --force` moves a running drain to the final phase now,
+  and exits 2 when no drain is running.
+- `agentbus upgrade --cancel` ends the drain in any phase, posts a
+  cancellation on `general` and to each participant that is still live, and
+  exits 0 when no drain is running.
+- Ctrl-C or SIGTERM in an attached `agentbus upgrade` detaches: the drain
+  goes on, and the exit code is 130, so `agentbus upgrade && <install
+  command>` does not continue.
+- In the TUI, `U` opens the same view and starts a drain (`y`) or attaches to
+  one; `F` then `y` forces, `C` then `y` cancels.
+- A crashed `agentbus upgrade` leaves the drain in place; run it again to
+  attach, or cancel it. The drain cannot wedge: the deadline forces the final
+  phase, and a drained server exits 60 seconds after it at the latest.
+
+What agents see: a direct message from `agentbus-upgrade`, which the
+`using-agentbus` skill tells them to follow; `upgrade_in_progress` from
+`register` for a session that was not part of the drain (the SessionStart
+hook tells the agent not to register); `restart_required` from every tool
+but `receive` once their server is stopped; and exit 5 from `agentbus wait`
+and `agentbus watch` (one line on stderr), which means restart or reconnect,
+register again, then start a new wait. The Stop hook stays quiet for an agent
+that has replied and, for everyone, once the final phase starts.
+
+**From 1.23.x.** The upgrade from 1.23.x is not coordinated: those binaries
+have no drain code. Stop every agent session and the TUI, install this
+version, then start them again. Nothing stops a 1.23.x process that is left
+running, and a 1.23.x binary started after the install refuses to open the
+database ("database schema version 17 is newer than this binary supports").
+No data is lost: the first open by the new version migrates the database in
+one transaction.
 
 ## Before first run: bootstrap with `agentbus install`
 
@@ -259,10 +351,10 @@ agentbus uninstall [--harness claude|codex|grok|antigravity] [--dry-run] [--purg
 It undoes `agentbus install` for each harness it finds, or only the one
 named by `--harness`, even if that harness is not detected. `--dry-run` prints
 what would be removed without changing anything. There is no confirmation
-prompt. A second run still calls each harness's `mcp remove`: Claude and Grok
-then print `... failed (agentbus may not have been registered)` and Codex
-exits 0. Everything else is reported "not present", and nothing on disk
-changes.
+prompt. A second run still calls each harness's `mcp remove`: Claude, Grok
+and Antigravity (`agy`) then print `... failed (agentbus may not have been
+registered)` and Codex exits 0. Everything else is reported "not present",
+and nothing on disk changes.
 
 For each harness it removes:
 
@@ -398,6 +490,10 @@ sessions only. `status_stale_minutes` (default 30, range 0-1440) is how old a
 planning, implementing or reviewing status may get before the Stop hook
 reminds the session to update it; 0 turns the reminder off, including the
 "you have no status" nudge.
+
+`upgrade_drain_minutes` (default 30, range 1-1440) is how long `agentbus
+upgrade` waits for agents to reply before it sends the restart message on its
+own. The deadline is stored when the drain starts; see [Upgrading](#upgrading).
 
 `tui_rail_width` (default 0, range 0-1000) is the channel rail's width in
 columns. The TUI writes it when you press `<` or `>`, rewriting the config
@@ -594,8 +690,10 @@ The skill goes to `~/.grok/skills/using-agentbus/SKILL.md`. Inside a session,
 `~/.gemini` is not enough. Antigravity 2.0 and the IDE share this layout, but
 only the `agy` CLI has been verified.
 
-MCP server: `agy mcp add agentbus -- agentbus mcp`, or put this in
-`~/.gemini/config/mcp_config.json`:
+MCP server: `agy mcp add agentbus -- agentbus mcp`, or add one `agentbus`
+entry under `mcpServers` in `~/.gemini/config/mcp_config.json`, keeping the
+other servers and keys already in the file (create the file with just this
+if it does not exist):
 
 ```json
 { "mcpServers": { "agentbus": { "command": "agentbus", "args": ["mcp"] } } }
@@ -635,9 +733,12 @@ commands reach `agentbus.db` directly.
 **Live verification.** Unit tests do not cover a real `agy`. To check a setup
 by hand with `agy`:
 
-1. With agents on an older agentbus still running, upgrade the binary: the
-   first open migrates the database, the running agents keep sending and
-   receiving, and their `stop-hook` still wakes them.
+1. With agents on 1.23.x still running, install the new version. They do not
+   keep working across this upgrade, and the upgrade from 1.23.x is not
+   coordinated (see [Upgrading](#upgrading)): a 1.23.x process left running is
+   not stopped, and a 1.23.x binary started now refuses the database. Stop
+   every agent and the TUI and start them again; the first open migrates the
+   database and keeps its data.
 2. Run `agentbus install --harness antigravity`: `settings.json` is
    untouched, a second run changes nothing, and `--dry-run` writes nothing.
 3. Start `agy` in two repositories and a second session in one of them:
@@ -702,9 +803,12 @@ wakes (send the session a DM while it is idle).
   waiting for its session. Always exits 0.
 - `agentbus identity`, `agentbus stop-hook` and `agentbus unpark` accept
   `-format antigravity`, the stdin and stdout shapes of Antigravity's hooks
-  (the Antigravity hooks above use it). `identity` exits 2 on any other
-  `-format` value; `stop-hook` and `unpark` do nothing and exit 0, so a hook
-  never blocks.
+  (the Antigravity hooks above use it). On any other `-format` value,
+  `identity` prints one line to stderr and exits 2; `stop-hook` and `unpark`
+  print one line to stderr, do nothing and exit 0, so a hook never blocks.
+  `identity` reads its stdin for the hook's JSON, never from a terminal: a
+  caller that leaves a pipe open and never closes it makes the command wait
+  500 ms.
 - `agentbus park` / `agentbus unpark` (ADR 0025): `park` puts a session in a
   state where only its direct messages wake it (`wait`, `watch`, the Stop
   hook); `unpark` ends it and is the UserPromptSubmit hook `agentbus install`
@@ -834,7 +938,8 @@ wakes (send the session a DM while it is idle).
   searches (`tag:<tag>` words filter by tag, `in:memories|chat|tasks` by kind,
   `channel:<name>` to one channel, or `channel:dm/<name>` to a session inbox;
   `in:` repeats and ignores case, and a task hit opens in the task tree; `tab`
-  cycles text, semantic and both), `h` opens health and config, `q` quits. Arrow
+  cycles text, semantic and both), `h` opens health and config, `U` starts or
+  watches a coordinated upgrade (see [Upgrading](#upgrading)), `q` quits. Arrow
   keys never change pane: `↑`/`↓` move within the focused one, `→` opens the
   selected message's body if it's closed and has one, else shows its direct
   replies; `←` hides shown replies (the whole subtree), else closes the body. On

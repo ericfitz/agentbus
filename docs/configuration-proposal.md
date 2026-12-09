@@ -62,6 +62,7 @@ that every allowed budget is appropriate for every host.
 | `inspection_command` | `[]` (disabled) | Empty or executable argv | At most 64 entries, 32 KiB encoded total | Executable followed by literal arguments; no shell interpolation |
 | `inspection_timeout_seconds` | 5 | 0.1 | 60 | Deadline for one hook invocation |
 | `log_level` | `info` | N/A | `debug`, `info`, `warn`, `error` | Diagnostic verbosity; no payload logging |
+| `upgrade_drain_minutes` | 30 | 1 | 1440 | How long `agentbus upgrade` waits for agents to reply before it sends the restart message on its own |
 
 ## Accounting and interactions
 

@@ -473,9 +473,23 @@ func (b *Bus) registerKeyless(tx *sql.Tx, o RegisterOptions, now int64) (display
 		// registered_at moves too: IdentityForHarness takes the most recent
 		// register from a harness, and re-registering an older name (after
 		// a /clear) makes it the current one again (ADR 0017).
-		if _, err := tx.Exec("UPDATE sessions SET context=?, heartbeat=?, registered_at=?, harness=?, harness_version=?, harness_pid=?, harness_start=? WHERE sender=?",
+		//
+		// A keyless register over this process's own keyed row makes it an
+		// ordinary keyless row: the key is cleared and its binding retired
+		// (ADR 0035 decision 10), so the harness-PID fallback finds it and
+		// a restore brings it back as the keyless row it now is.
+		var oldKey string
+		if err := tx.QueryRow("SELECT session_key FROM sessions WHERE sender=?", display).Scan(&oldKey); err != nil {
+			return "", false, nil, internal(err)
+		}
+		if _, err := tx.Exec("UPDATE sessions SET context=?, heartbeat=?, registered_at=?, harness=?, harness_version=?, harness_pid=?, harness_start=?, session_key='', binding_epoch=0 WHERE sender=?",
 			context, now, now, harness, harnessVersion, b.harness.Pid, b.harness.Start, display); err != nil {
 			return "", false, nil, internal(err)
+		}
+		if oldKey != "" {
+			if _, err := tx.Exec("DELETE FROM session_bindings WHERE session_key=? AND sender=?", oldKey, display); err != nil {
+				return "", false, nil, internal(err)
+			}
 		}
 	} else if _, err := tx.Exec("INSERT INTO sessions(sender,context,owner,heartbeat,registered_at,harness,harness_version,harness_pid,harness_start) VALUES(?,?,?,?,?,?,?,?,?)",
 		display, context, b.owner, now, now, harness, harnessVersion, b.harness.Pid, b.harness.Start); err != nil {

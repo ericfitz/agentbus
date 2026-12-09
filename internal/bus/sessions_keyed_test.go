@@ -335,3 +335,40 @@ func TestKeyedAdoptsOwnKeylessRow(t *testing.T) {
 		t.Fatal(k, err)
 	}
 }
+
+// ADR 0035 decision 10: a keyless register that reuses this process's own
+// keyed row makes it an ordinary keyless row and retires the key's binding,
+// so the harness-PID fallback finds it and a restore brings it back keyless.
+func TestKeylessRegisterOverKeyedRowClearsKey(t *testing.T) {
+	b := newTestBus(t)
+	h := procs.Ref{Pid: 100, Start: 5}
+	b.SetHarness(h)
+	keyed(t, b, "repo", "K1")
+	if _, err := b.RegisterWithClient("repo", "", "c", true, false, "", ""); err != nil {
+		t.Fatal(err)
+	}
+	var k string
+	var ep int64
+	if err := b.db.QueryRow("SELECT session_key, binding_epoch FROM sessions WHERE sender='repo'").Scan(&k, &ep); err != nil || k != "" || ep != 0 {
+		t.Fatalf("session_key=%q epoch=%d err=%v", k, ep, err)
+	}
+	if n := countRows(t, b, "SELECT count(*) FROM session_bindings WHERE session_key='K1'"); n != 0 {
+		t.Fatalf("binding for the old key survives: %d", n)
+	}
+	if name, err := b.IdentityForHarnessKeyless(h); err != nil || name != "repo" {
+		t.Fatalf("IdentityForHarnessKeyless = %q, %v", name, err)
+	}
+	if name, _ := b.IdentityForSessionKey("K1"); name != "" {
+		t.Fatalf("old key still resolves to %q", name)
+	}
+	sleepSweep(t, b)
+	if err := b.Heartbeat(); err != nil {
+		t.Fatal(err)
+	}
+	if err := b.db.QueryRow("SELECT session_key FROM sessions WHERE sender='repo'").Scan(&k); err != nil || k != "" {
+		t.Fatalf("restored row: session_key=%q err=%v", k, err)
+	}
+	if n := countRows(t, b, "SELECT count(*) FROM session_bindings WHERE session_key='K1'"); n != 0 {
+		t.Fatalf("restore re-created the binding: %d", n)
+	}
+}

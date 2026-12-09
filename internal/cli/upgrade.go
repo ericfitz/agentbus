@@ -93,10 +93,25 @@ func DrainRemaining(st bus.DrainStatus, now time.Time) time.Duration {
 	return max(d, 0)
 }
 
-// DrainSummary is `<done> of <n> done; deadline in <duration>`.
+// DrainDeadline is `deadline in <duration>` while the drain is draining and
+// empty otherwise: in final the deadline has passed or been forced and means
+// nothing.
+func DrainDeadline(st bus.DrainStatus, now time.Time) string {
+	if st.Phase != bus.DrainDraining {
+		return ""
+	}
+	return "deadline in " + DrainRemaining(st, now).String()
+}
+
+// DrainSummary is `<done> of <n> done; deadline in <duration>`; in final it
+// is `<done> of <n> done`.
 func DrainSummary(st bus.DrainStatus, now time.Time) string {
 	done, n := DrainProgress(st)
-	return fmt.Sprintf("%d of %d done; deadline in %s", done, n, DrainRemaining(st, now))
+	s := fmt.Sprintf("%d of %d done", done, n)
+	if d := DrainDeadline(st, now); d != "" {
+		s += "; " + d
+	}
+	return s
 }
 
 // liveWaits counts pidfiles under <dataDir>/wait that name a live process.
@@ -147,7 +162,7 @@ func Upgrade(ctx context.Context, o UpgradeOptions, out io.Writer) error {
 
 // windowsWaiting reports whether a Windows drain still holds the old
 // program open. The attached coordinator (allRows) counts every live session
-// row, as decision 15 says; the status view counts only an Old participant
+// row, as ADR 0037 ruling 15 says; the status view counts only an Old participant
 // row (opened before final_at) or a live wait pidfile, so a finished drain
 // whose agents restarted does not report waiting forever.
 func windowsWaiting(st bus.DrainStatus, o UpgradeOptions, allRows bool) (pending bool, line string) {
@@ -184,7 +199,11 @@ func upgradeStatus(b *bus.Bus, o UpgradeOptions, s *sticky) error {
 	if phase == bus.DrainNone {
 		phase = bus.DrainFinal
 	}
-	s.printf("upgrade drain #%d: %s, started by build %s, deadline in %s\n", st.ID, phase, st.StartedBuild, DrainRemaining(st, b.Now()))
+	line := fmt.Sprintf("upgrade drain #%d: %s, started by build %s", st.ID, phase, st.StartedBuild)
+	if d := DrainDeadline(st, b.Now()); d != "" {
+		line += ", " + d
+	}
+	s.printf("%s\n", line)
 	if s.err == nil {
 		s.err = WriteDrainTable(s.w, st)
 	}

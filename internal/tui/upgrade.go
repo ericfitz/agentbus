@@ -99,7 +99,11 @@ func (m Model) viewUpgrade() string {
 		b.WriteString("No drain in progress. y starts one: every agent is told to pause and reply, then to restart. esc closes.")
 		return m.overlay("upgrade", m.theme.Warn, b.String(), m.hints("y", "start", "esc", "close"))
 	}
-	fmt.Fprintf(&b, "drain #%d: %s, deadline in %s\n\n", st.ID, st.Phase, cli.DrainRemaining(st, m.clock()))
+	head := fmt.Sprintf("drain #%d: %s", st.ID, st.Phase)
+	if d := cli.DrainDeadline(st, m.clock()); d != "" {
+		head += ", " + d
+	}
+	b.WriteString(head + "\n\n")
 	if len(st.Participants) == 0 {
 		b.WriteString(m.theme.Style(m.theme.Dim).Render("no participants") + "\n")
 	}

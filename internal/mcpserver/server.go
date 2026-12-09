@@ -525,7 +525,7 @@ func newServer(exit context.Context, b *bus.Bus, cfg config.Config, log *slog.Lo
 					opts.ClearOnNewKey = noSourceSingleConversationCLI(harnessComm(b.Harness().Pid))
 				} else if ho.Harness.Pid > 0 && b.Harness().Pid > 0 {
 					if _, seen := harnessLogged.LoadOrStore(in.SessionKey, true); !seen && log != nil {
-						log.Info(fmt.Sprintf("handoff harness %d differs from this server's %d; treating the session as a separate conversation", ho.Harness.Pid, b.Harness().Pid))
+						log.Info(harnessMismatchMessage(ho.Harness, b.Harness()))
 					}
 				}
 			}
@@ -847,4 +847,14 @@ func StartBackgroundLoops(ctx context.Context, b *bus.Bus, cfg config.Config, lo
 		}
 	}()
 	return &wg
+}
+
+// harnessMismatchMessage is the log line for a handoff whose harness differs
+// from this server's. Equal pids with different start times (pid reuse) are
+// told apart by the start times.
+func harnessMismatchMessage(handoff, server procs.Ref) string {
+	if handoff.Pid == server.Pid {
+		return fmt.Sprintf("handoff harness %d (started %d) differs from this server's %d (started %d); treating the session as a separate conversation", handoff.Pid, handoff.Start, server.Pid, server.Start)
+	}
+	return fmt.Sprintf("handoff harness %d differs from this server's %d; treating the session as a separate conversation", handoff.Pid, server.Pid)
 }

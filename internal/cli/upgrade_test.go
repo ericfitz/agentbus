@@ -429,3 +429,22 @@ func TestUpgradeForceWithoutDrainDoesNotTouchBus(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+// In final the deadline means nothing, so no view prints it.
+func TestDrainDeadlineHiddenInFinal(t *testing.T) {
+	now := time.UnixMilli(1_000_000)
+	st := bus.DrainStatus{Phase: bus.DrainDraining, DeadlineAt: now.Add(90 * time.Second).UnixMilli()}
+	if got := DrainDeadline(st, now); got != "deadline in 1m30s" {
+		t.Fatalf("draining: %q", got)
+	}
+	if got := DrainSummary(st, now); !strings.Contains(got, "deadline in 1m30s") {
+		t.Fatalf("draining summary: %q", got)
+	}
+	st.Phase = bus.DrainFinal
+	if got := DrainDeadline(st, now); got != "" {
+		t.Fatalf("final: %q", got)
+	}
+	if got := DrainSummary(st, now); strings.Contains(got, "deadline") {
+		t.Fatalf("final summary: %q", got)
+	}
+}

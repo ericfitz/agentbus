@@ -192,8 +192,10 @@ func TestRegisterConsumesHandoff(t *testing.T) {
 	if reg["as"] != "repo-a" {
 		t.Fatalf("as = %v", reg["as"])
 	}
-	if got := stringsOf(reg["subscribed"]); !slices.Contains(got, "general/start") || slices.Contains(got, "general/repo-a") {
-		t.Fatalf("second register must read the startup file: %v", got)
+	// ADR 0035 decision 11: the directory this process recorded for K1 is
+	// reused, not the startup directory.
+	if got := stringsOf(reg["subscribed"]); !slices.Contains(got, "general/repo-a") || slices.Contains(got, "general/start") {
+		t.Fatalf("second register must reuse the directory recorded for the key: %v", got)
 	}
 	e.handoff(t, h)
 	reg, res = call(t, e.cs, "register", map[string]any{"session_key": "K1", "name": "repo-a"})
@@ -458,4 +460,17 @@ func TestSubscribeCwdIgnoredWhenNotPersistent(t *testing.T) {
 	call(t, e.cs, "create_channel", map[string]any{"as": "Sam", "name": "dev", "kind": "ordinary"})
 	out, res := call(t, e.cs, "subscribe", map[string]any{"as": "Sam", "channel": "dev", "cwd": "rel"})
 	mustOK(t, out, res)
+}
+
+// ADR 0035 decision 11: a key this process never saw falls back to the
+// startup directory.
+func TestRegisterUnseenKeyUsesStartupDirectory(t *testing.T) {
+	start := repoDir(t, "start", `{"identity":"start","channels":["general/start"]}`)
+	t.Chdir(start)
+	e := newProjEnv(t)
+	reg, res := call(t, e.cs, "register", map[string]any{"session_key": "K9", "name": "start"})
+	mustOK(t, reg, res)
+	if got := stringsOf(reg["subscribed"]); !slices.Contains(got, "general/start") {
+		t.Fatalf("subscribed = %v", got)
+	}
 }

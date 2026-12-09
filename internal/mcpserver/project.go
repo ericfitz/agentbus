@@ -16,8 +16,28 @@ import (
 // registered with, so a later subscribe or unsubscribe by that identity edits
 // the right repository file even when the server started elsewhere.
 type projectDirs struct {
-	mu sync.Mutex
-	m  map[string]string
+	mu   sync.Mutex
+	m    map[string]string
+	keys map[string]string // session_key -> directory recorded at a register
+}
+
+// setKey records the directory a register with sessionKey resolved, so a
+// later register with the same key and no handoff or cwd reuses it (ADR 0035
+// decision 11) instead of falling back to the startup directory.
+func (p *projectDirs) setKey(sessionKey, dir string) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.keys == nil {
+		p.keys = map[string]string{}
+	}
+	p.keys[sessionKey] = dir
+}
+
+func (p *projectDirs) getKey(sessionKey string) (string, bool) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	d, ok := p.keys[sessionKey]
+	return d, ok
 }
 
 func (p *projectDirs) set(as, dir string) {

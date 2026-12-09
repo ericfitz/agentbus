@@ -457,7 +457,9 @@ func newServer(b *bus.Bus, cfg config.Config, log *slog.Logger) *mcp.Server {
 				return nil, nil, &bus.Error{Code: "validation", Message: fmt.Sprintf("context %q is reserved for agentbus tui; pass another context or omit it", bus.TUIContext)}
 			}
 			// Project directory: an explicit cwd, else the handoff's, else (for
-			// a subagent) its parent's, else where this server started.
+			// a subagent) its parent's, else the directory this process
+			// recorded for the session_key at an earlier register, else where
+			// this server started (ADR 0035 decision 11).
 			dir, ctxDefault := cwd, defaultContext
 			switch {
 			case in.Cwd != "":
@@ -466,6 +468,10 @@ func newServer(b *bus.Bus, cfg config.Config, log *slog.Logger) *mcp.Server {
 				dir = filepath.Join(ho.AuthorizedRoot, ho.RelCwd)
 			case in.Parent != "":
 				if d, ok := dirs.get(in.Parent); ok {
+					dir = d
+				}
+			case in.SessionKey != "":
+				if d, ok := dirs.getKey(in.SessionKey); ok {
 					dir = d
 				}
 			}
@@ -493,6 +499,9 @@ func newServer(b *bus.Bus, cfg config.Config, log *slog.Logger) *mcp.Server {
 				return nil, nil, err
 			}
 			dirs.set(reg.Sender, dir)
+			if in.Parent == "" && in.SessionKey != "" {
+				dirs.setKey(in.SessionKey, dir)
+			}
 			applyPersistent(b, dir, &reg)
 			return result(reg, nil)
 		})

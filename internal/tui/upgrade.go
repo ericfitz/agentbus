@@ -145,32 +145,59 @@ func (m *Model) checkFinal() tea.Cmd {
 	}
 	m.mode = modeUpgradeFinal
 	m.finalErr, m.binCand = "", nil
-	if m.goos == "windows" {
-		return nil // nothing to wait for: the user exits and upgrades
+	if m.goos == "windows" || m.bin.path == "" {
+		return nil // nothing to wait for (Windows), or no file to watch
 	}
 	return binaryTick()
 }
 
-// onBinaryTick restarts on the new build once the file at the invoked path
-// has changed, is the same file on two ticks in a row, and runs `version`.
+// versionCmd runs `<path> version` off the update loop; auto marks a check
+// started by the tick rather than by r.
+func (m *Model) versionCmd(auto bool) tea.Cmd {
+	path := m.bin.path
+	m.versionBusy = true
+	return func() tea.Msg { return versionMsg{path: path, auto: auto, err: runVersion(path)} }
+}
+
+// onBinaryTick starts the restart check once the file at the invoked path
+// has changed and is the same file on two ticks in a row; onVersion finishes
+// it when `version` runs.
 func (m *Model) onBinaryTick() tea.Cmd {
-	if m.mode != modeUpgradeFinal || m.goos == "windows" {
+	if m.mode != modeUpgradeFinal || m.goos == "windows" || m.bin.path == "" {
 		return nil // the chain ends when the screen is left
 	}
 	cur, err := os.Stat(m.bin.path)
+	var check tea.Cmd
 	switch {
-	case err != nil || !m.bin.changed():
+	case err != nil || m.bin.info == nil || sameFile(m.bin.info, cur):
 		m.binCand = nil
 	case m.binCand != nil && sameFile(m.binCand, cur):
-		if runVersion(m.bin.path) == nil {
-			m.reexec = m.bin.path
-			return tea.Quit
+		if !m.versionBusy {
+			check = m.versionCmd(true)
 		}
-		// Half-written or not runnable yet: look again next tick.
 	default:
 		m.binCand = cur
 	}
-	return binaryTick()
+	return tea.Batch(check, binaryTick())
+}
+
+// onVersion handles a finished `version` run: restart on success, else say
+// why not and keep waiting.
+func (m *Model) onVersion(msg versionMsg) tea.Cmd {
+	m.versionBusy = false
+	if m.mode != modeUpgradeFinal || msg.path != m.bin.path {
+		return nil
+	}
+	if msg.err == nil {
+		m.reexec = msg.path
+		return tea.Quit
+	}
+	if msg.auto {
+		m.finalErr = "a new file exists at " + msg.path + " but does not run yet: " + errText(msg.err) + ". r tries again."
+	} else {
+		m.finalErr = "the binary at " + msg.path + " did not run: " + errText(msg.err)
+	}
+	return nil
 }
 
 func (m *Model) updateUpgradeFinal(msg tea.Msg) tea.Cmd {
@@ -183,12 +210,13 @@ func (m *Model) updateUpgradeFinal(msg tea.Msg) tea.Cmd {
 	}
 	switch k {
 	case "r":
-		if err := runVersion(m.bin.path); err != nil {
-			m.finalErr = "the binary at " + m.bin.path + " did not run: " + errText(err)
+		if m.bin.path == "" {
+			m.finalErr = "this TUI could not find its own binary, so it cannot restart itself: quit and run agentbus tui"
 			return nil
 		}
-		m.reexec = m.bin.path
-		return tea.Quit
+		if !m.versionBusy {
+			return m.versionCmd(false)
+		}
 	case "q":
 		return m.quit()
 	case "esc":
@@ -208,7 +236,11 @@ func (m Model) finalText() string {
 		}
 		return s
 	}
-	s := "Agentbus upgrade in progress, waiting for the new binary at " + m.bin.path + ".\n\n" + m.install.Hint() +
+	where := "waiting for the new binary at " + m.bin.path + "."
+	if m.bin.path == "" {
+		where = "this TUI could not find its own binary, so it cannot restart itself."
+	}
+	s := "Agentbus upgrade in progress, " + where + "\n\n" + m.install.Hint() +
 		"\n\nThis TUI restarts by itself when the new build appears. r restarts now (use it if you installed before starting this TUI). q quits; esc keeps this build running (not upgraded)."
 	if m.finalErr != "" {
 		s += "\n\n" + m.theme.Style(m.theme.Warn).Render(m.finalErr)

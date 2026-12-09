@@ -11,7 +11,13 @@ type (
 	statusTickMsg struct{}
 	// binaryTickMsg is the 1 s poll for a new binary in the final phase.
 	binaryTickMsg struct{}
-	statusMsg     struct {
+	// versionMsg is the result of running `<path> version` off the update loop.
+	versionMsg struct {
+		path string
+		auto bool
+		err  error
+	}
+	statusMsg struct {
 		st   bus.Status
 		tags [][]string
 		err  error

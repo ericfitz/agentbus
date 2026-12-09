@@ -60,7 +60,13 @@ func TestBinaryChangedSymlinkSwap(t *testing.T) {
 	}
 	dir := t.TempDir()
 	writeExe(t, filepath.Join(dir, "v1", "agentbus"), "one")
-	writeExe(t, filepath.Join(dir, "v2", "agentbus"), "two-longer")
+	writeExe(t, filepath.Join(dir, "v2", "agentbus"), "two") // same size as v1, and the same mtime below: only the file identity differs
+	same := time.Now().Add(-time.Hour).Truncate(time.Second)
+	for _, v := range []string{"v1", "v2"} {
+		if err := os.Chtimes(filepath.Join(dir, v, "agentbus"), same, same); err != nil {
+			t.Fatal(err)
+		}
+	}
 	link := filepath.Join(dir, "bin", "agentbus")
 	if err := os.MkdirAll(filepath.Dir(link), 0o755); err != nil {
 		t.Fatal(err)

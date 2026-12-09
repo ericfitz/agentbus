@@ -17,9 +17,11 @@ func Run(cfg config.Config, as string, stderr io.Writer) error {
 	if as == "" {
 		as = cfg.TUIName
 	}
-	bin, err := invokedBinary(os.Args[0])
-	if err != nil {
-		return err
+	// Failing to find our own binary only costs the automatic restart.
+	bin, binErr := invokedBinary(os.Args[0])
+	if binErr != nil {
+		bin = binaryID{}
+		_, _ = fmt.Fprintln(stderr, "agentbus: automatic restart after an upgrade is unavailable:", binErr)
 	}
 	log, err := mcpserver.OpenLog(cfg)
 	if err != nil {

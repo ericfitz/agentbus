@@ -147,6 +147,25 @@ func isQuit(cmd tea.Cmd) bool {
 	return ok
 }
 
+// pump runs cmd the way the program would (batches flattened, timers are
+// stubbed out), feeds version results back, and reports whether the TUI quit.
+func (f *fixture) pump(cmd tea.Cmd) (quit bool) {
+	if cmd == nil {
+		return false
+	}
+	switch msg := cmd().(type) {
+	case tea.QuitMsg:
+		return true
+	case tea.BatchMsg:
+		for _, c := range msg {
+			quit = f.pump(c) || quit
+		}
+	case versionMsg:
+		quit = f.pump(f.update(msg))
+	}
+	return quit
+}
+
 func (f *fixture) update(msg tea.Msg) tea.Cmd {
 	next, cmd := f.m.Update(msg)
 	f.m = next.(Model)
@@ -224,7 +243,7 @@ func TestFinalScreenUnix(t *testing.T) {
 
 	// Nothing changed: a tick keeps waiting.
 	stubRunVersion(t, nil)
-	if cmd := f.update(binaryTickMsg{}); isQuit(cmd) || f.m.reexec != "" {
+	if f.pump(f.update(binaryTickMsg{})) || f.m.reexec != "" {
 		t.Fatal("quit with an unchanged binary")
 	}
 	// A changed file must be seen on two ticks in a row; a half-written
@@ -232,18 +251,20 @@ func TestFinalScreenUnix(t *testing.T) {
 	replaceBinary(t, p, "the new build", time.Now().Add(time.Hour))
 	stubRunVersion(t, errors.New("exec format error"))
 	for range 3 {
-		if cmd := f.update(binaryTickMsg{}); isQuit(cmd) || f.m.reexec != "" {
+		if f.pump(f.update(binaryTickMsg{})) || f.m.reexec != "" {
 			t.Fatal("restarted although version failed")
 		}
 	}
+	if !strings.Contains(f.m.finalErr, "does not run yet") || !strings.Contains(f.m.finalText(), "exec format error") {
+		t.Fatalf("no hint that the new file does not run: %q", f.m.finalErr)
+	}
 	stubRunVersion(t, nil)
 	f.m.binCand = nil
-	if cmd := f.update(binaryTickMsg{}); isQuit(cmd) || f.m.reexec != "" {
+	if f.pump(f.update(binaryTickMsg{})) || f.m.reexec != "" {
 		t.Fatal("restarted on the first changed tick")
 	}
-	cmd := f.update(binaryTickMsg{})
-	if !isQuit(cmd) || f.m.reexec != p {
-		t.Fatalf("second changed tick: quit=%v reexec=%q, want quit and %q", isQuit(cmd), f.m.reexec, p)
+	if q := f.pump(f.update(binaryTickMsg{})); !q || f.m.reexec != p {
+		t.Fatalf("second changed tick: quit=%v reexec=%q, want quit and %q", q, f.m.reexec, p)
 	}
 }
 
@@ -255,7 +276,7 @@ func TestFinalScreenUnixChangingFileNeverSettles(t *testing.T) {
 	base := time.Now().Add(time.Hour)
 	for i := range 3 { // still being written: identity differs on every tick
 		replaceBinary(t, p, strings.Repeat("x", 10+i), base.Add(time.Duration(i)*time.Minute))
-		if isQuit(f.update(binaryTickMsg{})) {
+		if f.pump(f.update(binaryTickMsg{})) {
 			t.Fatalf("restarted on a file that changed again (tick %d)", i)
 		}
 	}
@@ -266,16 +287,15 @@ func TestFinalScreenUnixRestartNow(t *testing.T) {
 	p := f.useBinary(t, "same")
 	f.enterFinal(t, "linux")
 	stubRunVersion(t, errors.New("boom"))
-	if cmd := f.update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("r")}); isQuit(cmd) || f.m.reexec != "" {
+	if f.pump(f.update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("r")})) || f.m.reexec != "" {
 		t.Fatal("r restarted although version failed")
 	}
 	if !strings.Contains(f.m.finalText(), "boom") {
 		t.Fatalf("r's error not shown:\n%s", f.m.finalText())
 	}
 	stubRunVersion(t, nil)
-	cmd := f.update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("r")})
-	if !isQuit(cmd) || f.m.reexec != p {
-		t.Fatalf("r with an unchanged file: quit=%v reexec=%q", isQuit(cmd), f.m.reexec)
+	if q := f.pump(f.update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("r")})); !q || f.m.reexec != p {
+		t.Fatalf("r with an unchanged file: quit=%v reexec=%q", q, f.m.reexec)
 	}
 }
 
@@ -372,5 +392,70 @@ func TestFinalScreenWindows(t *testing.T) {
 	body = g.m.finalText()
 	if !strings.Contains(body, sentence) || strings.Contains(body, "Run `") {
 		t.Fatalf("unknown mechanism body:\n%s", body)
+	}
+}
+
+func TestFinalScreenUnixChangedUnchangedChangedDoesNotQuit(t *testing.T) {
+	f := newFixture(t)
+	p := f.useBinary(t, "old")
+	orig, err := os.Stat(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.enterFinal(t, "linux")
+	stubRunVersion(t, nil)
+	newer := time.Now().Add(time.Hour)
+	replaceBinary(t, p, "the new build", newer)
+	if f.pump(f.update(binaryTickMsg{})) { // changed: candidate recorded
+		t.Fatal("quit on the first changed tick")
+	}
+	replaceBinary(t, p, "old", orig.ModTime()) // back to the original size and time
+	if f.pump(f.update(binaryTickMsg{})) {     // unchanged: candidate dropped
+		t.Fatal("quit on an unchanged tick")
+	}
+	replaceBinary(t, p, "the new build", newer)
+	if f.pump(f.update(binaryTickMsg{})) { // changed again, but only once in a row
+		t.Fatal("quit although the file was not changed on two ticks in a row")
+	}
+}
+
+func TestFinalScreenUpdateDoesNotRunVersionInline(t *testing.T) {
+	f := newFixture(t)
+	p := f.useBinary(t, "old")
+	f.enterFinal(t, "linux")
+	calls := 0
+	old := runVersion
+	runVersion = func(string) error { calls++; return nil }
+	t.Cleanup(func() { runVersion = old })
+	cmd := f.update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("r")})
+	if cmd == nil || calls != 0 {
+		t.Fatalf("r: cmd nil=%v, runVersion calls=%d before the command ran", cmd == nil, calls)
+	}
+	if !f.pump(cmd) || calls != 1 { // the command runs it and the result quits
+		t.Fatalf("r command: runVersion calls=%d", calls)
+	}
+	f.m.reexec, f.m.versionBusy = "", false
+	replaceBinary(t, p, "new", time.Now().Add(time.Hour))
+	f.update(binaryTickMsg{})
+	if cmd := f.update(binaryTickMsg{}); cmd == nil || calls != 1 {
+		t.Fatalf("tick: cmd nil=%v, runVersion calls=%d before the command ran", cmd == nil, calls)
+	}
+}
+
+func TestFinalScreenWithoutBinaryPath(t *testing.T) {
+	f := newFixture(t)
+	f.m.bin = binaryID{} // invokedBinary failed at startup
+	if n := f.enterFinal(t, "linux"); n != 0 {
+		t.Fatalf("scheduled %d timers with nothing to watch", n)
+	}
+	if f.m.mode != modeUpgradeFinal || !strings.Contains(f.m.finalText(), "could not find its own binary") {
+		t.Fatalf("mode %v body:\n%s", f.m.mode, f.m.finalText())
+	}
+	stubRunVersion(t, nil)
+	if f.pump(f.update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("r")})) || f.m.reexec != "" || f.m.finalErr == "" {
+		t.Fatalf("r with no path: reexec=%q err=%q", f.m.reexec, f.m.finalErr)
+	}
+	if cmd := f.update(binaryTickMsg{}); cmd != nil {
+		t.Fatal("tick did something with no path")
 	}
 }

@@ -151,12 +151,13 @@ type Model struct {
 	// The final phase: bin is the file this TUI started from (set by Run),
 	// finalSeen the drain ID already handled, reexec the path to restart on
 	// (set when the TUI quits to restart), goos runtime.GOOS (tests set it).
-	bin       binaryID
-	finalSeen int64
-	reexec    string
-	goos      string
-	finalErr  string      // why r did not restart, shown on the final screen
-	binCand   os.FileInfo // a changed file seen on the previous tick
+	bin         binaryID
+	finalSeen   int64
+	reexec      string
+	goos        string
+	versionBusy bool        // a `version` check is running
+	finalErr    string      // why r did not restart, shown on the final screen
+	binCand     os.FileInfo // a changed file seen on the previous tick
 }
 
 func New(c *client, th Theme) Model {
@@ -261,6 +262,8 @@ func (m Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		cmds = append(cmds, m.onUpgrade(msg))
 	case binaryTickMsg:
 		cmds = append(cmds, m.onBinaryTick())
+	case versionMsg:
+		cmds = append(cmds, m.onVersion(msg))
 	case statusHistoryMsg:
 		m.onStatusHistory(msg)
 	case subscribedMsg:

@@ -252,7 +252,7 @@ func TestAcquireWaitLockKeepsSameHarnessOtherIdentity(t *testing.T) {
 	}
 }
 
-func TestAcquireWaitLockSubagentDoesNotScanOrRecordHarness(t *testing.T) {
+func TestAcquireWaitLockSubagentRecordsNoHarness(t *testing.T) {
 	dir := t.TempDir()
 	old, done := startSleeper(t)
 	h := harnessRef(4242)

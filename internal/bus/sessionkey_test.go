@@ -1,6 +1,7 @@
 package bus
 
 import (
+	"context"
 	"errors"
 	"runtime"
 	"strings"
@@ -38,6 +39,8 @@ func goodHandoff() HookHandoff {
 
 func TestHookHandoffLifecycle(t *testing.T) {
 	b := newTestBus(t)
+	base := time.UnixMilli(time.Now().UnixMilli())
+	b.Now = func() time.Time { return base }
 	h := goodHandoff()
 	if err := b.PutHookHandoff(h); err != nil {
 		t.Fatal(err)
@@ -46,33 +49,118 @@ func TestHookHandoffLifecycle(t *testing.T) {
 	if err != nil || !ok {
 		t.Fatalf("ok=%v err=%v", ok, err)
 	}
-	if got.CreatedAt <= 0 {
-		t.Fatalf("CreatedAt=%d", got.CreatedAt)
+	if got.CreatedAt != base.UnixMilli() {
+		t.Fatalf("CreatedAt=%d want %d", got.CreatedAt, base.UnixMilli())
 	}
 	first := got.CreatedAt
 	got.CreatedAt = 0
 	if got != h {
 		t.Fatalf("got %+v want %+v", got, h)
 	}
+	// A replace in the same millisecond still gets a newer created_at.
 	h.SuggestedName = "Alex"
 	if err := b.PutHookHandoff(h); err != nil {
 		t.Fatal(err)
 	}
-	got, _, _ = b.HookHandoffFor("K1")
-	if got.SuggestedName != "Alex" || got.CreatedAt <= first {
+	got, ok, err = b.HookHandoffFor("K1")
+	if err != nil || !ok {
+		t.Fatalf("after replace: ok=%v err=%v", ok, err)
+	}
+	if got.SuggestedName != "Alex" || got.CreatedAt != first+1 {
 		t.Fatalf("not replaced: %+v first=%d", got, first)
 	}
 	if n := countRows(t, b, "SELECT count(*) FROM hook_handoffs"); n != 1 {
 		t.Fatalf("rows=%d", n)
 	}
-	base := time.Now()
 	b.Now = func() time.Time { return base.Add(23 * time.Hour) }
-	if _, ok, _ := b.HookHandoffFor("K1"); !ok {
-		t.Fatal("expired at 23h")
+	if _, ok, err := b.HookHandoffFor("K1"); err != nil || !ok {
+		t.Fatalf("expired at 23h: ok=%v err=%v", ok, err)
 	}
 	b.Now = func() time.Time { return base.Add(hookHandoffTTL + time.Second) }
-	if _, ok, _ := b.HookHandoffFor("K1"); ok {
-		t.Fatal("served after TTL")
+	if _, ok, err := b.HookHandoffFor("K1"); err != nil || ok {
+		t.Fatalf("served after TTL: ok=%v err=%v", ok, err)
+	}
+}
+
+// A handoff is visible while now <= expires_at and gone 1 ms later.
+func TestHookHandoffExpiryBoundary(t *testing.T) {
+	b := newTestBus(t)
+	base := time.UnixMilli(time.Now().UnixMilli())
+	b.Now = func() time.Time { return base }
+	if err := b.PutHookHandoff(goodHandoff()); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		at   time.Duration
+		want bool
+	}{
+		{hookHandoffTTL - time.Millisecond, true},
+		{hookHandoffTTL, true},
+		{hookHandoffTTL + time.Millisecond, false},
+	} {
+		b.Now = func() time.Time { return base.Add(tc.at) }
+		if _, ok, err := b.HookHandoffFor("K1"); err != nil || ok != tc.want {
+			t.Errorf("at TTL%+v: ok=%v err=%v want %v", tc.at-hookHandoffTTL, ok, err, tc.want)
+		}
+	}
+}
+
+// A put, a consume or an expiry for key A leaves key B's row alone.
+func TestHookHandoffCrossKey(t *testing.T) {
+	b := newTestBus(t)
+	base := time.UnixMilli(time.Now().UnixMilli())
+	b.Now = func() time.Time { return base }
+	put := func(key, name string) {
+		t.Helper()
+		h := goodHandoff()
+		h.SessionKey, h.SuggestedName = key, name
+		if err := b.PutHookHandoff(h); err != nil {
+			t.Fatal(err)
+		}
+	}
+	put("KA", "Sam")
+	put("KB", "Alex")
+	want, ok, err := b.HookHandoffFor("KB")
+	if err != nil || !ok {
+		t.Fatalf("ok=%v err=%v", ok, err)
+	}
+	checkB := func(step string) {
+		t.Helper()
+		got, ok, err := b.HookHandoffFor("KB")
+		if err != nil || !ok || got != want {
+			t.Fatalf("%s: KB = %+v ok=%v err=%v; want %+v", step, got, ok, err, want)
+		}
+	}
+	put("KA", "Sam2") // replace
+	checkB("put of KA")
+	a, ok, err := b.HookHandoffFor("KA")
+	if err != nil || !ok {
+		t.Fatalf("KA: ok=%v err=%v", ok, err)
+	}
+	if _, err := b.RegisterSession(RegisterOptions{Name: "Sam2", Context: "c", Resume: true, SessionKey: "KA", ConsumeHandoff: a.CreatedAt}); err != nil {
+		t.Fatal(err)
+	}
+	if n := countRows(t, b, "SELECT count(*) FROM hook_handoffs WHERE session_key='KA'"); n != 0 {
+		t.Fatalf("KA not consumed: %d", n)
+	}
+	checkB("consume of KA")
+	// Expiry: a second pair, KC old, KD newer; only KC goes.
+	put("KC", "Sam")
+	b.Now = func() time.Time { return base.Add(2 * time.Hour) }
+	put("KD", "Alex")
+	b.Now = func() time.Time { return base.Add(hookHandoffTTL + time.Hour) }
+	if _, ok, err := b.HookHandoffFor("KC"); err != nil || ok {
+		t.Fatalf("KC served after TTL: ok=%v err=%v", ok, err)
+	}
+	if _, ok, err := b.HookHandoffFor("KD"); err != nil || !ok {
+		t.Fatalf("KD hidden by KC's expiry: ok=%v err=%v", ok, err)
+	}
+	b.Tick(context.Background())
+	if n := countRows(t, b, "SELECT count(*) FROM hook_handoffs WHERE session_key='KC'"); n != 0 {
+		t.Fatalf("KC survived the sweep: %d", n)
+	}
+	if n := countRows(t, b, "SELECT count(*) FROM hook_handoffs WHERE session_key='KD'"); n != 1 {
+		t.Fatalf("KD swept with KC: %d", n)
 	}
 }
 
@@ -122,7 +210,10 @@ func TestHookHandoffConcurrentPut(t *testing.T) {
 	if n := countRows(t, b, "SELECT count(*) FROM hook_handoffs"); n != 1 {
 		t.Fatalf("rows=%d", n)
 	}
-	got, _, _ := b.HookHandoffFor("K1")
+	got, ok, err := b.HookHandoffFor("K1")
+	if err != nil || !ok {
+		t.Fatalf("ok=%v err=%v", ok, err)
+	}
 	if got.SuggestedName != "Sam" && got.SuggestedName != "Alex" {
 		t.Fatalf("name=%q", got.SuggestedName)
 	}
@@ -144,12 +235,12 @@ func TestSessionKeyLookups(t *testing.T) {
 	ins("NewKeyed", "KN", now, now, 9)
 	ins("Solo", "", now, now, 8)
 
-	if got, _ := b.IdentityForSessionKey("KL"); got != "Live" {
-		t.Errorf("live: %q", got)
+	if got, err := b.IdentityForSessionKey("KL"); err != nil || got != "Live" {
+		t.Errorf("live: %q, %v", got, err)
 	}
 	for _, k := range []string{"KD", "KC", "", "nokey"} {
-		if got, _ := b.IdentityForSessionKey(k); got != "" {
-			t.Errorf("IdentityForSessionKey(%q)=%q", k, got)
+		if got, err := b.IdentityForSessionKey(k); err != nil || got != "" {
+			t.Errorf("IdentityForSessionKey(%q)=%q, %v", k, got, err)
 		}
 	}
 

@@ -194,4 +194,9 @@ func TestWantsAnyDetectDir(t *testing.T) {
 	if in.wants(h) {
 		t.Error("--harness other must exclude multi")
 	}
+	// A harness named by the flag is wanted with none of its directories.
+	forced := &initer{InitOptions: InitOptions{Home: t.TempDir(), Harness: "multi"}}
+	if !forced.wants(h) {
+		t.Error("--harness multi must select multi with no directory present")
+	}
 }

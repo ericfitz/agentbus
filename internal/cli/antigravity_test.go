@@ -124,6 +124,28 @@ func TestAntigravityStopReasonHasNoChannels(t *testing.T) {
 	}
 }
 
+// With no unread message and a status nudge due, the reason is the nudge
+// alone: no count, no wake text.
+func TestAntigravityStopNudgeOnly(t *testing.T) {
+	cfg := config.Default()
+	cfg.DataDirectory = t.TempDir()
+	b, err := bus.Open(cfg, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = b.Close() })
+	keyedReg(t, b, "repo-a", "ROOT", false) // no status: the nudge is due
+	var out, warn bytes.Buffer
+	StopHookAntigravity(cfg, HookInput{HookEventName: "Stop", ConversationID: "ROOT", RootConversationID: "ROOT", TerminationReason: "NO_TOOL_CALL"}, true, &out, &warn)
+	var got map[string]string
+	if err := json.Unmarshal(out.Bytes(), &got); err != nil {
+		t.Fatalf("stdout %q: %v", out.String(), err)
+	}
+	if want := "Agentbus: you have no status; call set_status."; got["decision"] != "continue" || got["reason"] != want {
+		t.Errorf("got %v, want the continue envelope with reason %q", got, want)
+	}
+}
+
 // A Stop whose executionNum has the wrong type is rejected, not read as 0.
 func TestAntigravityStopRejectsPartialInput(t *testing.T) {
 	e := newAgyEnv(t)

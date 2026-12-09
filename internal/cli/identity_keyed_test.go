@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/ericfitz/agentbus/internal/bus"
 	"github.com/ericfitz/agentbus/internal/config"
@@ -297,6 +298,52 @@ func TestIdentityHookConfiguredIdentity(t *testing.T) {
 		t.Fatal(err)
 	}
 	check("C3", "bound")
+
+	// A live row under this key already holds the configured name: the hook
+	// prints that name, and a live row with another name wins over the
+	// configured one.
+	now := time.Now().UnixMilli()
+	live := "INSERT INTO sessions(sender,context,owner,heartbeat,registered_at,session_key) VALUES(?,'c','x',?,?,?)"
+	if _, err := openRaw(t, cfg).Exec(live, "configured", now, now, "C4"); err != nil {
+		t.Fatal(err)
+	}
+	check("C4", "configured")
+	if _, err := openRaw(t, cfg).Exec(live, "holder", now, now, "C5"); err != nil {
+		t.Fatal(err)
+	}
+	check("C5", "holder")
+}
+
+// The warning for a bus that cannot be opened names the failure and nothing
+// the hook was given: not the cwd, not any stdin field.
+func TestIdentityHookWarnOmitsInput(t *testing.T) {
+	setHarness(t, procs.Ref{}, procs.ErrGone)
+	cfg := config.Default()
+	// A data directory that is a regular file cannot be opened as one.
+	cfg.DataDirectory = filepath.Join(t.TempDir(), "notadir")
+	if err := os.WriteFile(cfg.DataDirectory, []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	dir := filepath.Join(t.TempDir(), "CWDMARKER")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	hi := HookInput{Cwd: dir, SessionID: "KEYMARKER", Source: "SRCMARKER", AgentType: "AGENTMARKER",
+		ConversationID: "CONVMARKER", RootConversationID: "ROOTMARKER", HookEventName: "EVENTMARKER",
+		TerminationReason: "TERMMARKER", WorkspacePaths: []string{filepath.Join(dir, "WSMARKER")}}
+	var out, warn bytes.Buffer
+	if err := IdentityHook(&cfg, hi, "", &out, &warn); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasPrefix(warn.String(), "agentbus:") {
+		t.Fatalf("expected a warning, got %q", warn.String())
+	}
+	if strings.Contains(out.String(), "KEYMARKER") {
+		t.Fatalf("keyless fallback printed the key: %q", out.String())
+	}
+	if strings.Contains(warn.String(), "MARKER") {
+		t.Fatalf("warning leaks hook input: %q", warn.String())
+	}
 }
 
 // A re-register after a failed receive must keep the conversation keyed.

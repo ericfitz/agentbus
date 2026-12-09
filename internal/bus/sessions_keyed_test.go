@@ -151,7 +151,7 @@ func TestKeyedRegistration(t *testing.T) {
 		if _, err := c.RegisterWithClient("x", "", "c", true, false, "", ""); err != nil {
 			t.Fatal(err)
 		}
-		if r := keyed(t, c, "repo", "K", func(o *RegisterOptions) { o.ClearOnNewKey = true; o.Rename = true }); r.Sender != "repo" {
+		if r := keyed(t, c, "repo", "K", func(o *RegisterOptions) { o.ClearOnNewKey = true }); r.Sender != "repo" {
 			t.Fatal(r)
 		}
 		if _, _, _, ok := sessionRowFor(t, c, "x"); !ok {
@@ -316,6 +316,10 @@ func TestKeyedConcurrentSameKey(t *testing.T) {
 	}
 	if n := countRows(t, a, "SELECT count(*) FROM session_bindings WHERE session_key='K9'"); n != 1 {
 		t.Fatal(n)
+	}
+	// Two registers of one key: the surviving row is on its second epoch.
+	if n := countRows(t, a, "SELECT count(*) FROM sessions WHERE session_key='K9' AND binding_epoch=2"); n != 1 {
+		t.Fatalf("surviving row not at binding_epoch 2: %d", n)
 	}
 }
 

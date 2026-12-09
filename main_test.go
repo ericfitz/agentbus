@@ -392,14 +392,64 @@ func TestWatchExits0WhenSessionMissing(t *testing.T) {
 	}
 }
 
+// agyDataDir is a data directory holding live session repo-a, bound to
+// Antigravity conversation ROOT, with one unread DM from Sam and an idle
+// status (so the Stop hook has the DM to say and no nudge). A hook that falls
+// through to the Claude format, or reads the wrong input, would print
+// something different from the Antigravity envelope.
+func agyDataDir(t *testing.T) string {
+	t.Helper()
+	dataDir := t.TempDir()
+	cfg := config.Default()
+	cfg.DataDirectory = dataDir
+	open := func() *bus.Bus {
+		b, err := bus.Open(cfg, slog.New(slog.NewTextHandler(io.Discard, nil)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = b.Close() })
+		return b
+	}
+	b, sam := open(), open()
+	if _, err := b.RegisterSession(bus.RegisterOptions{Name: "repo-a", Context: "c", Resume: true, SessionKey: "ROOT"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := b.SetStatus("repo-a", "idle", "waiting", ""); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := sam.Register("Sam", "", "", false); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := sam.Send("Sam", bus.SendInput{Channel: bus.DMChannel("repo-a"), Subject: "s", Content: "c"}); err != nil {
+		t.Fatal(err)
+	}
+	return dataDir
+}
+
+const agyStopInput = `{"hookEventName":"Stop","conversationId":"ROOT","rootConversationId":"ROOT","terminationReason":"NO_TOOL_CALL"}`
+
+// wantAgyStop fails unless stdout is the Antigravity Stop envelope for repo-a.
+func wantAgyStop(t *testing.T, r result) {
+	t.Helper()
+	var got map[string]string
+	if err := json.Unmarshal([]byte(r.stdout), &got); err != nil || r.code != 0 ||
+		got["decision"] != "continue" || !strings.Contains(got["reason"], "new message(s) for repo-a. ") {
+		t.Fatalf("stop-hook -format antigravity: %+v (%v), want exit 0 and the continue envelope for repo-a", r, err)
+	}
+}
+
 func TestHookFormatFlag(t *testing.T) {
 	r := execBin(t, "identity", "-format", "bogus")
 	if r.code != 2 || !strings.Contains(r.stderr, "antigravity") || r.stdout != "" {
 		t.Errorf("identity -format bogus: %+v, want exit 2, stderr naming antigravity, empty stdout", r)
 	}
-	// A hook never fails its harness: exit 0, nothing on stdout, one stderr line.
+	// A hook never fails its harness: exit 0, nothing on stdout, one stderr
+	// line, even with a live session and an unread message, which the Claude
+	// format would have reported.
+	dataDir := agyDataDir(t)
+	wantAgyStop(t, execBinData(t, dataDir, agyStopInput, 30*time.Second, "stop-hook", "-format", "antigravity"))
 	for _, cmd := range []string{"stop-hook", "unpark"} {
-		r := execBinIn(t, `{"hookEventName":"Stop","conversationId":"A","rootConversationId":"A"}`, cmd, "-format", "bogus")
+		r := execBinData(t, dataDir, agyStopInput, 30*time.Second, cmd, "-format", "bogus")
 		want := "agentbus " + cmd + ": unknown -format \"bogus\" (want antigravity); doing nothing\n"
 		if r.code != 0 || r.stdout != "" || r.stderr != want {
 			t.Errorf("%s -format bogus: %+v, want exit 0, empty stdout, stderr %q", cmd, r, want)
@@ -471,17 +521,51 @@ func TestWaitHarnessMismatchLine(t *testing.T) {
 }
 
 func TestAntigravityHooksRejectMalformedStdin(t *testing.T) {
+	dataDir := agyDataDir(t)
+	// The same data directory answers well-formed input with the envelope,
+	// so the empty output below is the input's doing.
+	wantAgyStop(t, execBinData(t, dataDir, agyStopInput, 30*time.Second, "stop-hook", "-format", "antigravity"))
 	for _, in := range []string{
 		`[]`,
-		`{"hookEventName":"SessionStart","conversationId":"A","rootConversationId":"A","executionNum":"1"}`,
+		`{"hookEventName":"SessionStart","conversationId":"ROOT","rootConversationId":"ROOT","executionNum":"1"}`,
+		`{"hookEventName":"Stop","conversationId":"ROOT","rootConversationId":"ROOT","terminationReason":"NO_TOOL_CALL","executionNum":"1"}`,
 		`not json`,
 	} {
 		for _, cmd := range []string{"identity", "stop-hook", "unpark"} {
-			r := execBinIn(t, in, cmd, "-format", "antigravity")
+			r := execBinData(t, dataDir, in, 30*time.Second, cmd, "-format", "antigravity")
 			if r.code != 0 || r.stdout != "" {
 				t.Errorf("%s with %q: %+v, want exit 0 and empty stdout", cmd, in, r)
 			}
 		}
+	}
+}
+
+// A subagent whose root conversation has no live session row gets nothing
+// from SessionStart and exits 0; with the root live it gets the opt-in note.
+func TestAntigravityLapsedRootSubagent(t *testing.T) {
+	dataDir := agyDataDir(t)
+	in := `{"hookEventName":"SessionStart","conversationId":"SUB","rootConversationId":"ROOT"}`
+	r := execBinData(t, dataDir, in, 30*time.Second, "identity", "-format", "antigravity")
+	if r.code != 0 || !strings.HasPrefix(r.stdout, `{"injectSteps":[{"systemMessage":{"systemMessage":"Agentbus: If your prompt says to use agentbus, call register with parent=\"repo-a\"`) {
+		t.Fatalf("live root: %+v, want the injectSteps note naming repo-a", r)
+	}
+	dsn, err := bus.SQLiteDSN(dataDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := sql.Open("sqlite", dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := raw.Exec("DELETE FROM sessions WHERE session_key='ROOT'"); err != nil {
+		t.Fatal(err)
+	}
+	if err := raw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	r = execBinData(t, dataDir, in, 30*time.Second, "identity", "-format", "antigravity")
+	if r.code != 0 || r.stdout != "" {
+		t.Fatalf("lapsed root: %+v, want exit 0 and nothing printed", r)
 	}
 }
 

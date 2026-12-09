@@ -331,7 +331,7 @@ func TestStatusReportCountIncludesPruned(t *testing.T) {
 func TestResetClearsBindingsAndHandoffs(t *testing.T) {
 	b := newTestBus(t)
 	mustExec(t, b.db, "INSERT INTO session_bindings(session_key,sender,owner,binding_epoch,updated_at) VALUES('K','Sam','o',1,1)")
-	mustExec(t, b.db, "INSERT INTO hook_handoffs(session_key,harness_pid,harness_start,authorized_root,suggested_name,created_at,expires_at) VALUES('K',1,1,'/r','Sam',1,2)")
+	mustExec(t, b.db, "INSERT INTO hook_handoffs(session_key,harness_pid,harness_start,authorized_root,suggested_name,created_at,expires_at) VALUES('K',1,1,?,'Sam',1,2)", testRoot())
 	if err := b.Reset(); err != nil {
 		t.Fatal(err)
 	}

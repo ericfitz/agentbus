@@ -281,6 +281,74 @@ func TestRegisterHandoffNamedTUIRefused(t *testing.T) {
 	e.handoff(t, bus.HookHandoff{SessionKey: "K1", AuthorizedRoot: start, SuggestedName: config.Default().TUIName, Harness: testHarness})
 	_, res := call(t, e.cs, "register", map[string]any{"session_key": "K1"})
 	assertValidationEnvelope(t, res)
+	if n := e.count(t, "SELECT count(*) FROM hook_handoffs WHERE session_key='K1'"); n != 1 {
+		t.Fatalf("a refused register consumed the handoff: %d rows", n)
+	}
+}
+
+// A register the rename rule refuses leaves the handoff for the retry that
+// passes rename=true.
+func TestRegisterRenameRefusedKeepsHandoff(t *testing.T) {
+	start := repoDir(t, "repo", "")
+	t.Chdir(start)
+	e := newProjEnv(t)
+	reg, res := call(t, e.cs, "register", map[string]any{"session_key": "K1", "name": "repo"})
+	mustOK(t, reg, res)
+	e.handoff(t, bus.HookHandoff{SessionKey: "K1", AuthorizedRoot: start, SuggestedName: "repo", Source: "resume", Harness: testHarness})
+	_, res = call(t, e.cs, "register", map[string]any{"session_key": "K1", "name": "other"})
+	assertValidationEnvelope(t, res)
+	if n := e.count(t, "SELECT count(*) FROM hook_handoffs WHERE session_key='K1'"); n != 1 {
+		t.Fatalf("refused rename consumed the handoff: %d rows", n)
+	}
+	if n := e.count(t, "SELECT count(*) FROM sessions WHERE sender='repo'"); n != 1 {
+		t.Fatalf("refused rename dropped the old row: %d", n)
+	}
+	reg, res = call(t, e.cs, "register", map[string]any{"session_key": "K1", "name": "other", "rename": true})
+	mustOK(t, reg, res)
+	if reg["as"] != "other" {
+		t.Fatalf("as = %v", reg["as"])
+	}
+	if n := e.count(t, "SELECT count(*) FROM hook_handoffs WHERE session_key='K1'"); n != 0 {
+		t.Fatalf("handoff not consumed by the rename: %d", n)
+	}
+}
+
+// A repository whose directory name breaks the identity rule (here 129 bytes;
+// a space is allowed) still registers under the name the caller passed:
+// register never derives a name from it.
+func TestRegisterGitRootFailingNameRule(t *testing.T) {
+	long := strings.Repeat("r", 129)
+	if bus.NameRule(long) == nil {
+		t.Fatal("setup: the name must break NameRule")
+	}
+	start := repoDir(t, long, "")
+	t.Chdir(start)
+	e := newProjEnv(t)
+	reg, res := call(t, e.cs, "register", map[string]any{"name": "Sam"})
+	mustOK(t, reg, res)
+	if reg["as"] != "Sam" {
+		t.Fatalf("as = %v, want Sam", reg["as"])
+	}
+}
+
+// A handoff from the server's own pid with another start time is another
+// process (pid reuse): it never sets Clear, so the old row is not replaced.
+func TestHandoffHarnessStartMismatch(t *testing.T) {
+	start := repoDir(t, "repo", "")
+	t.Chdir(start)
+	e := newProjEnv(t)
+	reg, res := call(t, e.cs, "register", map[string]any{"session_key": "K1", "name": "repo"})
+	mustOK(t, reg, res)
+	reused := procs.Ref{Pid: testHarness.Pid, Start: testHarness.Start + 1}
+	e.handoff(t, bus.HookHandoff{SessionKey: "K2", AuthorizedRoot: start, SuggestedName: "repo", Source: "clear", Harness: reused})
+	reg, res = call(t, e.cs, "register", map[string]any{"session_key": "K2"})
+	mustOK(t, reg, res)
+	if reg["as"] != "repo2" {
+		t.Fatalf("as = %v, want repo2 (a separate conversation)", reg["as"])
+	}
+	if n := e.count(t, "SELECT count(*) FROM sessions WHERE instr(sender,'/')=0"); n != 2 {
+		t.Fatalf("top-level rows = %d, want 2", n)
+	}
 }
 
 func TestRegisterCwdOverridesHandoffRoot(t *testing.T) {

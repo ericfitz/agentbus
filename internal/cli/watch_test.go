@@ -503,3 +503,28 @@ func swapTable(t *testing.T, tbl procs.Table) {
 	processTable = tbl
 	t.Cleanup(func() { processTable = old })
 }
+
+// With NoHarnessWatch an ended session row does not end the watch: the
+// no-live-session wake line belongs to the harness-watching form only. The
+// twin of TestWaitKeepsWaiting.
+func TestWatchKeepsWatching(t *testing.T) {
+	e := newOrphanEnv(t)
+	b := harnessBus(t, e.cfg, e.h)
+	keyedReg(t, b, "repo", "K1", false)
+	if err := b.EndSessions(); err != nil {
+		t.Fatal(err)
+	}
+	out := &syncBuf{}
+	done := make(chan error, 1)
+	exited := make(chan struct{})
+	ctx, cancel := context.WithCancel(context.Background())
+	go func() {
+		defer close(exited)
+		done <- Watch(ctx, WatchOptions{Config: e.cfg, As: "repo", IdentitySource: SourceAs, NoHarnessWatch: true}, out)
+	}()
+	t.Cleanup(func() { cancel(); <-exited })
+	stillRunning(t, done, 500*time.Millisecond)
+	if out.String() != "" {
+		t.Fatalf("output = %q, want none", out.String())
+	}
+}

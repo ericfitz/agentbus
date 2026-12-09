@@ -9,8 +9,8 @@ done: restart the harness, then run agentbus config inside each repository
 grok mcp remove --scope user agentbus
 grok mcp add --scope user agentbus -- agentbus mcp
 --- files
-.grok/commands/agentbus.md 23341c819fb6
+.grok/commands/agentbus.md c4a57735922d
 .grok/config.toml 657568740f66
 .grok/hooks/agentbus.json f92df386a73b
 .grok/rules/agentbus.md d53c46fbc18a
-.grok/skills/using-agentbus/SKILL.md e4a69550f5f7
+.grok/skills/using-agentbus/SKILL.md 547f5fb5f1f2

@@ -71,6 +71,7 @@ func TestAgentTextStatusProtocol(t *testing.T) {
 		"## Status", "set_status", "status_history",
 		"Set `idle` before `agentbus park`",
 		"Subagents do not set a status",
+		"agentbus wait -as <your as>", "no live session",
 	} {
 		if !strings.Contains(skill, want) {
 			t.Errorf("SKILL.md lacks %q", want)
@@ -84,13 +85,14 @@ func TestAgentTextStatusProtocol(t *testing.T) {
 	p := normWS(protocol)
 	for _, want := range []string{
 		"Call set_status (tag, one-line text, optional problem) at the start of each task and when the kind of work changes; set idle when you have nothing in hand.",
-		`set idle with set_status first, then run "agentbus park"`,
+		`set idle with set_status first, then run "agentbus park -as <your as>"`,
+		"agentbus wait -as <your as>", "no live session",
 	} {
 		if !strings.Contains(p, want) {
 			t.Errorf("protocol lacks %q", want)
 		}
 	}
-	if strings.Index(p, "set idle with set_status") > strings.Index(p, `then run "agentbus park"`) {
+	if strings.Index(p, "set idle with set_status") > strings.Index(p, `then run "agentbus park -as <your as>"`) {
 		t.Error("protocol: idle must come before agentbus park")
 	}
 }

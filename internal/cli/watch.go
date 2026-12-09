@@ -2,6 +2,7 @@ package cli
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -39,15 +40,18 @@ var watchMinGap = 5 * time.Second
 // messages arriving in the gap are announced together on the next line.
 // Wake rules, the single-watcher lock and the harness watch are Wait's; the
 // lock is shared, so a newer watch or wait for the identity replaces this one.
-// Watch returns only on error: ErrWaitReplaced when ctx is canceled,
-// ErrHarnessGone when the harness died, or the write or bus error. After a
-// cancellation it prints nothing more.
+// Watch returns on error: ErrWaitReplaced when ctx is canceled or the identity
+// is held by another harness process, ErrHarnessGone when the harness died, or
+// the write or bus error. Its one nil return is the no-live-session wake line
+// (sessionWakeLine), printed when the identity has no live session row on two
+// consecutive polls (not with NoHarnessWatch). After a cancellation it prints
+// nothing more.
 func Watch(ctx context.Context, o WatchOptions, out io.Writer) error {
 	match, err := waitMatch(o.Filter, o.As)
 	if err != nil {
 		return err
 	}
-	ctx, done, err := startWaiter(ctx, o.Config.DataDirectory, o.As, o.NoHarnessWatch, o.IdentitySource)
+	ctx, harness, done, err := startWaiter(ctx, o.Config.DataDirectory, o.As, o.NoHarnessWatch, o.IdentitySource)
 	if err != nil {
 		return err
 	}
@@ -57,11 +61,21 @@ func Watch(ctx context.Context, o WatchOptions, out io.Writer) error {
 		return err
 	}
 	defer func() { _ = b.Close() }()
+	if !o.NoHarnessWatch {
+		b.GuardWaits(harness)
+	}
 	var floor int64
 	for {
 		msgs, next, err := b.WaitAbove(ctx, o.As, o.Channels, o.IncludeOwn, parkedMatch(b, o.As, match), floor)
 		if ctx.Err() != nil {
 			return waitCanceled(ctx) // replaced or harness gone: print nothing
+		}
+		if errors.Is(err, bus.ErrSessionTaken) {
+			return ErrWaitReplaced
+		}
+		if errors.Is(err, bus.ErrSessionMissing) {
+			_, werr := fmt.Fprintln(out, sessionWakeLine(o.As))
+			return werr
 		}
 		if err != nil {
 			return err
@@ -76,6 +90,11 @@ func Watch(ctx context.Context, o WatchOptions, out io.Writer) error {
 		case <-time.After(watchMinGap):
 		}
 	}
+}
+
+// sessionWakeLine is the wake line for an identity with no live session.
+func sessionWakeLine(as string) string {
+	return "agentbus: no live session for " + as + "; call receive"
 }
 
 // watchLine formats the wake line for msgs (never empty).

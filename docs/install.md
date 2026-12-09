@@ -608,30 +608,41 @@ The skill goes to `~/.grok/skills/using-agentbus/SKILL.md`. Inside a session,
   session is found as for the hooks below. `unpark` prints nothing and
   always exits 0; `park` exits 2 when no session can be found. `register`,
   any MCP tool call except `receive`, and `agentbus reset` also end a park.
-- The hooks and `agentbus wait` or `watch` without `-as` find their session by harness
-  process (ADR 0017): the `agentbus mcp` server records the harness (its
-  first non-shell ancestor) on each session it registers, and they use the
-  live top-level session registered from their own harness. Without a match
-  (or on a platform other than macOS, Linux and Windows) they use the working
+- The hooks find their session by conversation ID first (the session key
+  the SessionStart hook injects) and by harness process only for sessions
+  registered without one (ADR 0035; ADR 0017 for the harness lookup): the
+  `agentbus mcp` server records the harness (its first non-shell ancestor)
+  on each session it registers, and a keyless lookup uses the live top-level
+  session registered from its own harness. `agentbus wait`, `watch` and
+  `park` without `-as` use that harness lookup. Without a match (or on a
+  platform other than macOS, Linux and Windows) they use the working
   directory's identity, what `agentbus identity` prints. So a second session
   in one repository, registered as `<name>2`, gets its own hooks and wait.
 - `agentbus subagent-hook` is the Claude Code SubagentStart hook. It reads
   `cwd` and `agent_type` from stdin and, when its session is registered,
   prints `hookSpecificOutput.additionalContext`
   telling the subagent to register only if its prompt asks it to. Always exits 0.
-- `agentbus wait` exits 0 when a message arrives, 1 on `-timeout`, 2 on an
-  error, 3 when a newer `agentbus wait` for the same identity replaced it, and
-  4 when the harness that started it exited (both silent, no output; ADR 0014).
-  The harness is the first ancestor that is not a shell, checked every 2
-  seconds with its start time to guard against pid reuse; `-no-harness-watch`
-  turns this off. Only one wait runs per identity, and a wait for a top-level
-  identity also replaces the other top-level waits from the same harness;
-  its pid, harness and how the identity was chosen are recorded in
+- `agentbus wait` exits 0 when a message arrives or when its identity has no
+  live session, 1 on `-timeout`, 2 on an error, 3 when a newer `agentbus wait`
+  for the same identity replaced it or the identity is held by another harness
+  process, and 4 when the harness that started it exited (3 and 4 are silent,
+  no output; ADR 0014). The harness is the first ancestor that is not a
+  shell, checked every 2 seconds with its start time to guard against pid
+  reuse. Two session checks run on each poll (the orphaned-wait rule): the
+  session row held by a different harness ends the wait with exit 3, even
+  with messages pending; no live session row on two consecutive polls ends it
+  with exit 0 and the wake line `{"wake":"agentbus: no live session for
+  <name>; call receive"}` (`watch` prints the line without the JSON
+  wrapper), so the agent calls `receive`, which restores a lapsed row, and
+  starts the wait again. Pending messages win over the second check. Only
+  one wait runs per identity: a wait is replaced only by a newer wait for the
+  same identity, so sessions that share a harness keep their own waits; a
+  wait whose identity moved on (for example a rename) ends by its session
+  check. `-no-harness-watch` turns off both session checks and the harness
+  check, and a wait run by hand from another terminal needs it. Its pid,
+  harness and how the identity was chosen are recorded in
   `<data dir>/wait/<identity>.pid`, and a stale pidfile never blocks a new
-  wait. Shared-harness caveat: any two top-level waits or watches from one
-  harness replace each other regardless of `-as` (panes of tmux or screen
-  share the tmux server as their harness), and a `-no-harness-watch` wait
-  still records its harness.
+  wait.
 - `agentbus watch` is deprecated but still available (ADR 0025 stops
   recommending it; agents run a background `wait` on every harness except
   Codex). It is `wait` for Claude Code's Monitor tool (ADR 0021). It
@@ -643,9 +654,11 @@ The skill goes to `~/.grok/skills/using-agentbus/SKILL.md`. Inside a session,
   no message content. A message is announced once, even if `receive` has not
   run yet, and lines are at least 5 seconds apart; messages arriving in the
   gap share the next line. Nothing but wake lines goes to stdout. It never
-  exits 0: 2 on an error (message on stderr), 3 when a newer `watch` or
-  `wait` for the same identity replaced it, and 4 when its harness exited
-  (both silent). `wait` and `watch` share one lock and pidfile, so either
+  exits 0 except after printing `agentbus: no live session for <name>; call
+  receive` (the session check described for `wait`); otherwise 2 on an error
+  (message on stderr), 3 when a newer `watch` or `wait` for the same identity
+  replaced it or another harness process holds the identity, and 4 when its
+  harness exited (both silent). `wait` and `watch` share one lock and pidfile, so either
   replaces the other. Codex has no idle wake.
 - `agentbus identity` prints the registration block (the register sentence
   plus the session protocol) for the current directory, naming the live

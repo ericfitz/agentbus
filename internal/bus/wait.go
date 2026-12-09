@@ -2,9 +2,80 @@ package bus
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"time"
+
+	"github.com/ericfitz/agentbus/internal/procs"
 )
+
+var (
+	// ErrSessionTaken is what a guarded wait returns when its identity's
+	// session row is held by a different harness: the caller exits 3, silently.
+	ErrSessionTaken = errors.New("session held by another harness")
+	// ErrSessionMissing is what a guarded wait returns when its identity has
+	// no live session row on two consecutive polls: the caller prints a wake
+	// line and exits 0, so the agent calls receive (which restores a lapsed
+	// row) and re-arms.
+	ErrSessionMissing = errors.New("no live session")
+)
+
+// GuardWaits makes every later Wait and WaitAbove on b check the waiting
+// identity's session row on each poll (spec section 3.6, orphaned waits).
+// ErrSessionTaken: the row's harness and h are both known (Pid > 0) and
+// differ. ErrSessionMissing: no live row on two consecutive polls with no
+// message to return. Call it before the wait starts.
+func (b *Bus) GuardWaits(h procs.Ref) {
+	b.guardMu.Lock()
+	defer b.guardMu.Unlock()
+	b.guarded, b.guardHarness, b.guardMisses = true, h, 0
+}
+
+// guardPoll looks up as's session row after peek. missing is "no live row";
+// err is ErrSessionTaken when another known harness holds the row. A failed
+// lookup never ends a wait and resets the miss count. Unguarded: false, nil.
+func (b *Bus) guardPoll(as string) (missing bool, err error) {
+	b.guardMu.Lock()
+	guarded, gh := b.guarded, b.guardHarness
+	b.guardMu.Unlock()
+	if !guarded {
+		return false, nil
+	}
+	h, live, err := b.SessionHarness(as)
+	if err != nil {
+		b.guardMu.Lock()
+		b.guardMisses = 0
+		b.guardMu.Unlock()
+		return false, nil
+	}
+	if !live {
+		return true, nil
+	}
+	if h.Pid > 0 && gh.Pid > 0 && h != gh {
+		return false, ErrSessionTaken
+	}
+	return false, nil
+}
+
+// guardMiss is called where the loop is about to sleep: a poll that found the
+// row resets the count, and the second consecutive miss is ErrSessionMissing.
+func (b *Bus) guardMiss(missing bool) error {
+	b.guardMu.Lock()
+	defer b.guardMu.Unlock()
+	if !b.guarded {
+		return nil
+	}
+	if !missing {
+		b.guardMisses = 0
+		return nil
+	}
+	b.guardMisses++
+	if b.guardMisses >= 2 {
+		b.guardMisses = 0
+		return ErrSessionMissing
+	}
+	return nil
+}
 
 // Wait blocks until at least one undelivered message is available for as on
 // its subscribed channels (all of them when channels is empty), then returns
@@ -31,6 +102,10 @@ func (b *Bus) Wait(ctx context.Context, as string, channels []string, includeOwn
 		if err != nil {
 			return nil, err
 		}
+		missing, err := b.guardPoll(as)
+		if err != nil {
+			return nil, err
+		}
 		var out []Message
 		for _, m := range msgs {
 			if match == nil || match(m) {
@@ -44,6 +119,9 @@ func (b *Bus) Wait(ctx context.Context, as string, channels []string, includeOwn
 		}
 		if !deadline.IsZero() && time.Now().After(deadline) {
 			return nil, nil
+		}
+		if err := b.guardMiss(missing); err != nil {
+			return nil, err
 		}
 		select {
 		case <-ctx.Done():
@@ -74,6 +152,10 @@ func (b *Bus) WaitAbove(ctx context.Context, as string, channels []string, inclu
 		if err != nil {
 			return nil, floor, err
 		}
+		missing, err := b.guardPoll(as)
+		if err != nil {
+			return nil, floor, err
+		}
 		var out []Message
 		for _, m := range msgs {
 			if match == nil || match(m) {
@@ -88,6 +170,9 @@ func (b *Bus) WaitAbove(ctx context.Context, as string, channels []string, inclu
 		}
 		if len(msgs) > 0 {
 			continue // everything rejected: look past it at once
+		}
+		if err := b.guardMiss(missing); err != nil {
+			return nil, floor, err
 		}
 		select {
 		case <-ctx.Done():

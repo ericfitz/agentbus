@@ -49,6 +49,12 @@ type Bus struct {
 	// harness is the harness process SetHarness recorded, stamped on every
 	// session this process registers (ADR 0017); zero when unknown.
 	harness procs.Ref
+	// guarded, guardHarness and guardMisses are GuardWaits' state: the harness
+	// a wait belongs to and the count of consecutive polls without a live row.
+	guardMu      sync.Mutex
+	guarded      bool
+	guardHarness procs.Ref
+	guardMisses  int
 	// remembered is the row this process last wrote for each name it
 	// registered, so it can put a swept row back (ADR 0022). Guarded by
 	// rememberedMu: Heartbeat runs on a background goroutine.

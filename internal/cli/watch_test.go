@@ -406,8 +406,8 @@ func TestWatchReplacesLiveWait(t *testing.T) {
 	}
 }
 
-// A watch from the same harness replaces a wait for another identity (#39).
-func TestWatchReplacesSameHarnessOtherIdentity(t *testing.T) {
+// A watch from the same harness leaves a wait for another identity alone.
+func TestWatchKeepsSameHarnessOtherIdentity(t *testing.T) {
 	e := newWatchEnv(t, nil)
 	h, hdone := startSleeper(t)
 	old, gone := startSleeper(t)
@@ -417,8 +417,11 @@ func TestWatchReplacesSameHarnessOtherIdentity(t *testing.T) {
 	e.startWith(WatchOptions{Config: e.cfg, As: "Pat", IdentitySource: SourceSession}, e.out)
 	select {
 	case <-gone:
-	case <-time.After(5 * time.Second):
-		t.Fatal("the wait from the same harness was not terminated")
+		t.Fatal("the wait for another identity was terminated")
+	case <-time.After(time.Second):
+	}
+	if rec, ok := readPidfile(waitPidfile(e.cfg.DataDirectory, "Old")); !ok || rec.Self != old {
+		t.Fatalf("the other identity's pidfile = %+v, %v; want it to still name the old wait", rec, ok)
 	}
 }
 

@@ -208,8 +208,8 @@ subagent are never nudged.
   this session's status (see Status above); `agentbus statuses [-sort
   time|name|tag] [-json] [NAME]` — the status board, or with a name that
   identity's kept history, oldest first.
-- `agentbus park` / `agentbus unpark` — park this session (`-as` to name
-  one): until it is unparked, `wait`, `watch` and the Stop hook wake it only
+- `agentbus park -as <name>` / `agentbus unpark` — park this session
+  (`-as` names it; without it the session is found as for the hooks): until it is unparked, `wait`, `watch` and the Stop hook wake it only
   for direct messages (every direct message wakes a parked wait, whatever
   `-filter` says; other messages never do). A prompt from the
   user (the `UserPromptSubmit` hook `agentbus install` installs runs
@@ -217,8 +217,13 @@ subagent are never nudged.
   `agentbus unpark` end the park. `park` and `unpark` repeat harmlessly;
   `unpark` prints nothing and always exits 0. `agentbus reset` clears every
   park. The state is the file `park/<encoded name>` in the data directory (the name is base32-encoded so every identity is a safe file name).
-- `agentbus wait` — block until a message is waiting for this repository's
-  identity, print it as JSON lines, exit 0 (1 on `-timeout`, 2 on error). It
+- `agentbus wait -as <name>` — block until a message is waiting for that
+  identity (without `-as`, this session's or this repository's), print it as
+  JSON lines, exit 0 (1 on `-timeout`, 2 on error; 3 when replaced or when
+  another harness process holds the identity). It also exits 0 with a
+  `{"wake":"agentbus: no live session for <name>; call receive"}` line when
+  the identity has no live session on two consecutive polls; `-no-harness-watch`
+  turns that check off. It
   never acks, so the next `receive` returns the same batch. A batch
   `receive` already handed out does not wake it. Agents run it with
   `Bash(run_in_background: true)` and no `-filter` (every subscribed message
@@ -234,7 +239,8 @@ subagent are never nudged.
   window. It announces a message once, even if
   `receive` has not run yet, and prints at most one line every 5 seconds.
   Same flags and wake rules as `wait`, without `-timeout`. It shares
-  `wait`'s single-watcher lock; exit 3, 4 and 2 as for `wait`, never 0.
+  `wait`'s single-watcher lock; exit 3, 4 and 2 as for `wait`. It exits 0 only
+  after printing `agentbus: no live session for <name>; call receive`.
 - `agentbus subscribe <channel>` / `unsubscribe <channel>` — edit the
   persistent channel list; `-tags a,b` edits the persistent tag
   subscriptions the same way.

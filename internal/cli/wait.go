@@ -54,19 +54,21 @@ var ErrWaitReplaced = fmt.Errorf("wait replaced")
 // a second one signals the first to exit silently (see acquireWaitLock). The
 // caller cancels ctx on SIGTERM/SIGINT/SIGHUP, installed before calling so the
 // replacement signal is never lost; a canceled ctx returns ErrWaitReplaced.
-// A wait for a top-level identity also replaces the other waits that
-// top-level identities started from the same harness, because a session's
-// identity can change while its harness lives on (see acquireWaitLock).
 // A wait also exits with ErrHarnessGone when the harness that started it
-// dies (unless NoHarnessWatch). Either way it prints nothing, even when
-// messages were already selected: the replacing wait reports them instead,
-// or nobody is left to wake.
+// dies (unless NoHarnessWatch), and with ErrWaitReplaced when the identity's
+// session row is held by a different harness process. Either way it prints
+// nothing, even when messages were already selected: the replacing wait
+// reports them instead, or nobody is left to wake. Without NoHarnessWatch it
+// also checks the identity's session row on each poll: when the row is missing
+// on two consecutive polls (it lapsed, or the identity was renamed) it prints
+// one JSON line {"wake":"agentbus: no live session for <as>; call receive"}
+// and returns nil, so the agent calls receive and starts the wait again.
 func Wait(ctx context.Context, o WaitOptions, out io.Writer) error {
 	match, err := waitMatch(o.Filter, o.As)
 	if err != nil {
 		return err
 	}
-	ctx, done, err := startWaiter(ctx, o.Config.DataDirectory, o.As, o.NoHarnessWatch, o.IdentitySource)
+	ctx, harness, done, err := startWaiter(ctx, o.Config.DataDirectory, o.As, o.NoHarnessWatch, o.IdentitySource)
 	if err != nil {
 		return err
 	}
@@ -76,9 +78,21 @@ func Wait(ctx context.Context, o WaitOptions, out io.Writer) error {
 		return err
 	}
 	defer func() { _ = b.Close() }()
+	if !o.NoHarnessWatch {
+		b.GuardWaits(harness)
+	}
 	msgs, err := b.Wait(ctx, o.As, o.Channels, o.IncludeOwn, parkedMatch(b, o.As, match), o.Timeout)
 	if errors.Is(err, context.Canceled) {
 		return waitCanceled(ctx)
+	}
+	if errors.Is(err, bus.ErrSessionTaken) {
+		return ErrWaitReplaced
+	}
+	if errors.Is(err, bus.ErrSessionMissing) {
+		if ctx.Err() != nil {
+			return waitCanceled(ctx)
+		}
+		return json.NewEncoder(out).Encode(map[string]string{"wake": sessionWakeLine(o.As)})
 	}
 	if err != nil {
 		return err
@@ -126,10 +140,11 @@ var processTable = procs.System
 // startWaiter is the setup `wait` and `watch` share: find the harness, watch
 // it, and become the one waiter for identity as (acquireWaitLock). It returns
 // a context that is canceled when the harness dies (cause ErrHarnessGone), and
-// a done func that stops the harness watch and releases the lock. When ctx is
-// already canceled or the harness is already gone it returns the error that
-// says why (ErrWaitReplaced, ErrHarnessGone).
-func startWaiter(ctx context.Context, dataDir, as string, noHarnessWatch bool, source string) (context.Context, func(), error) {
+// a done func that stops the harness watch and releases the lock, and the
+// harness it found (zero when unknown). When ctx is already canceled or the
+// harness is already gone it returns the error that says why
+// (ErrWaitReplaced, ErrHarnessGone).
+func startWaiter(ctx context.Context, dataDir, as string, noHarnessWatch bool, source string) (context.Context, procs.Ref, func(), error) {
 	ctx, cancel := context.WithCancelCause(ctx)
 	// The harness is the first non-shell ancestor, not the direct parent:
 	// a background shell can outlive it. If it is already gone, exit now.
@@ -143,7 +158,7 @@ func startWaiter(ctx context.Context, dataDir, as string, noHarnessWatch bool, s
 		switch {
 		case errors.Is(herr, procs.ErrGone):
 			cancel(nil)
-			return nil, nil, ErrHarnessGone
+			return nil, procs.Ref{}, nil, ErrHarnessGone
 		case herr == nil:
 			go watchHarness(ctx, processTable, h, cancel)
 		}
@@ -151,14 +166,14 @@ func startWaiter(ctx context.Context, dataDir, as string, noHarnessWatch bool, s
 	if ctx.Err() != nil {
 		err := waitCanceled(ctx)
 		cancel(nil)
-		return nil, nil, err
+		return nil, procs.Ref{}, nil, err
 	}
 	release, err := acquireWaitLock(dataDir, as, procs.Self(processTable, os.Getpid()), h, source)
 	if err != nil {
 		cancel(nil)
-		return nil, nil, err
+		return nil, procs.Ref{}, nil, err
 	}
-	return ctx, func() { release(); cancel(nil) }, nil
+	return ctx, h, func() { release(); cancel(nil) }, nil
 }
 
 // waitCanceled maps a canceled ctx to the error that says why.

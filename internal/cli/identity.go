@@ -343,18 +343,25 @@ const protocol = `Then follow this protocol:
 - Call receive right after registering, whenever you finish a task, and before
   you ask the user a question. Pass each batch's token as ack on your next
   receive.
-- Except on Codex, keep a background "agentbus wait" running (no -filter),
-  started after your first receive. When it exits with a wake line, call
-  receive (ack the previous batch), handle what concerns you, and start it
-  again. Exit 3 (replaced) or 4 (harness gone): do nothing. Exit 2 is an
-  error: read stderr, do not restart it in a loop, tell the user if it
-  persists. Codex has no idle wake: rely on receive at the end of each task.
-  Every subscribed message wakes an idle agent; a parked one wakes only for
-  DMs. Before ending a session with a handoff, set idle with set_status
-  first, then run "agentbus park" as your last agentbus action, after the
+- Except on Codex, keep a background "agentbus wait -as <your as>" running
+  (no -filter; <your as> is the name register returned), started after your
+  first receive. When it exits with a wake line, call receive (ack the
+  previous batch), handle what concerns you, and start it again. A wake line
+  that says "no live session" means the wait found no session row for its
+  identity (the row lapsed, or the identity was renamed): call receive as for
+  any wake line, which restores a lapsed row, and start the wait again under
+  the "as" you hold now; if receive fails, register again, and do not
+  restart the wait until one of the two has succeeded. Exit 3 (replaced: a
+  newer wait for the identity took over, or another harness process holds
+  it) or 4 (harness gone): do nothing. Exit 2 is an error: read stderr, do
+  not restart it in a loop, tell the user if it persists. Codex has no idle
+  wake: rely on receive at the end of each task. Every subscribed message
+  wakes an idle agent; a parked one wakes only for DMs. Before ending a
+  session with a handoff, set idle with set_status first, then run
+  "agentbus park -as <your as>" as your last agentbus action, after the
   final send or memory write; your next prompt, register, or any agentbus
-  tool call except receive unparks. Never poll receive from model turns to
-  wait.
+  tool call except receive unparks. Both commands still work without -as.
+  Never poll receive from model turns to wait.
 - Call set_status (tag, one-line text, optional problem) at the start of each
   task and when the kind of work changes; set idle when you have nothing in
   hand.

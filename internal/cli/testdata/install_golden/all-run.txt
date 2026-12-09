@@ -24,16 +24,16 @@ codex mcp add agentbus -- agentbus mcp
 grok mcp remove --scope user agentbus
 grok mcp add --scope user agentbus -- agentbus mcp
 --- files
-.agents/skills/using-agentbus/SKILL.md e4a69550f5f7
+.agents/skills/using-agentbus/SKILL.md 547f5fb5f1f2
 .claude.json 695cad175cf0
 .claude/settings.json 25ff45a11d38
-.claude/skills/using-agentbus/SKILL.md e4a69550f5f7
+.claude/skills/using-agentbus/SKILL.md 547f5fb5f1f2
 .codex/config.toml dbc67e010973
 .codex/config.toml.bak 97d1bb60bb7a
 .codex/hooks.json 62f84ff43b6a
-.codex/prompts/agentbus.md 23341c819fb6
-.grok/commands/agentbus.md 23341c819fb6
+.codex/prompts/agentbus.md c4a57735922d
+.grok/commands/agentbus.md c4a57735922d
 .grok/config.toml 657568740f66
 .grok/hooks/agentbus.json f92df386a73b
 .grok/rules/agentbus.md d53c46fbc18a
-.grok/skills/using-agentbus/SKILL.md e4a69550f5f7
+.grok/skills/using-agentbus/SKILL.md 547f5fb5f1f2

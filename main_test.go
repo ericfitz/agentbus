@@ -3,7 +3,10 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
+	"io"
+	"log/slog"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -13,6 +16,9 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/ericfitz/agentbus/internal/bus"
+	"github.com/ericfitz/agentbus/internal/config"
 )
 
 var (
@@ -335,5 +341,39 @@ func TestExportMemoriesRejectsPositional(t *testing.T) {
 		if !strings.Contains(r.stderr, want) {
 			t.Errorf("stderr %q lacks %q", r.stderr, want)
 		}
+	}
+}
+
+// TestWatchExits0WhenSessionMissing: the one case `watch` exits 0 (spec 3.6,
+// orphaned waits): its identity has no live session on two consecutive polls.
+// It prints the wake line and nothing else.
+func TestWatchExits0WhenSessionMissing(t *testing.T) {
+	dir := t.TempDir()
+	cfg := config.Default()
+	cfg.DataDirectory = filepath.Join(dir, "data")
+	b, err := bus.Open(cfg, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := b.Register("Pat", "", "", false); err != nil {
+		t.Fatal(err)
+	}
+	if err := b.EndSessions(); err != nil {
+		t.Fatal(err)
+	}
+	if err := b.Close(); err != nil {
+		t.Fatal(err)
+	}
+	cfgFile := filepath.Join(dir, "config.json")
+	raw, err := json.Marshal(map[string]string{"data_directory": cfg.DataDirectory})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(cfgFile, raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	r := execBin(t, "watch", "-config", cfgFile, "-as", "Pat")
+	if r.code != 0 || r.stdout != "agentbus: no live session for Pat; call receive\n" || r.stderr != "" {
+		t.Errorf("exit %d stdout %q stderr %q; want exit 0 and the wake line only", r.code, r.stdout, r.stderr)
 	}
 }

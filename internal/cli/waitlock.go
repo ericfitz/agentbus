@@ -115,18 +115,18 @@ func lockWaitDir(path string) (func(), error) {
 // TerminateProcess with exit code 3 on Windows), if that process is still
 // alive. The recorded start time guards against a reused pid, so a
 // stale pidfile (process gone, or the pid now someone else's) is simply
-// overwritten and never terminates anything. A top-level identity (no '/')
-// with a known harness also stops every other live wait recorded with the
-// same harness (pid and start), whatever identity it resolved: a session
-// whose identity changed under a live harness must not leave its old wait
-// behind (ADR 0014 amendment). Waits for subagent identities record no
-// harness and neither scan nor are found by the scan. source says how as was
+// overwritten and never terminates anything. Only the same identity's wait is
+// replaced: waits for other identities, even from the same harness, are left
+// alone, because several sessions can share one harness process (keyed
+// sessions, ADR 0035); a wait whose identity moved on ends by its own session
+// check (bus.GuardWaits). A wait for a top-level identity records its
+// harness; waits for subagent identities record none. source says how as was
 // chosen (SourceAs, SourceSession or SourceCwd) and is recorded for
 // diagnosis; any other value is an error. The whole sequence runs under the
-// wait directory's lock and then the identity's lock, so waits for different
-// identities from one harness cannot interleave. The returned release removes
-// the pidfile only if it still names self. Callers install their signal
-// handler before calling, so a replacement signal cannot arrive unhandled.
+// wait directory's lock and then the identity's lock. The returned release
+// removes the pidfile only if it still names self. Callers install their
+// signal handler before calling, so a replacement signal cannot arrive
+// unhandled.
 func acquireWaitLock(dataDir, as string, self, harness procs.Ref, source string) (release func(), err error) {
 	if !validSource(source) {
 		return nil, fmt.Errorf("wait: unknown identity source %q", source)
@@ -145,20 +145,6 @@ func acquireWaitLock(dataDir, as string, self, harness procs.Ref, source string)
 	}
 	if strings.Contains(as, "/") {
 		harness = procs.Ref{}
-	} else if harness.Pid > 0 {
-		others, _ := filepath.Glob(filepath.Join(filepath.Dir(path), "*.pid"))
-		for _, p := range others {
-			if p == path {
-				continue
-			}
-			if rec, ok := readPidfile(p); ok && rec.Harness == harness && rec.Self != self && procs.Alive(procs.System, rec.Self) {
-				// Remove the victim's pidfile: on Windows TerminateProcess skips
-				// its release; on Unix its compare-remove then finds nothing.
-				if terminateWait(rec.Self.Pid) == nil {
-					_ = os.Remove(p)
-				}
-			}
-		}
 	}
 	tmp := fmt.Sprintf("%s.%d.tmp", path, self.Pid)
 	line := fmt.Appendf(nil, "%d %d %d %d %s\n", self.Pid, self.Start, harness.Pid, harness.Start, source)

@@ -232,9 +232,9 @@ func exited(done <-chan error, wait time.Duration) bool {
 	}
 }
 
-// #39: the session's identity changed (agentbus2 -> agentbus) while its
-// harness lived on; the wait under the new name replaces the old one.
-func TestAcquireWaitLockReplacesSameHarnessOtherIdentity(t *testing.T) {
+// Several sessions can share one harness process (ADR 0035): a wait under
+// another identity from the same harness is left alone.
+func TestAcquireWaitLockKeepsSameHarnessOtherIdentity(t *testing.T) {
 	dir := t.TempDir()
 	old, done := startSleeper(t)
 	h := harnessRef(4242)
@@ -244,47 +244,11 @@ func TestAcquireWaitLockReplacesSameHarnessOtherIdentity(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer release()
-	if !exited(done, 5*time.Second) {
-		t.Fatal("same-harness wait under another identity was not terminated")
-	}
-}
-
-func TestAcquireWaitLockKeepsOtherHarnessWait(t *testing.T) {
-	dir := t.TempDir()
-	old, done := startSleeper(t)
-	writeRecord(t, dir, "agentbus2", old, harnessRef(1), SourceSession)
-	release, err := acquireWaitLock(dir, "agentbus", selfRef(), harnessRef(2), SourceSession)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer release()
 	if exited(done, time.Second) {
-		t.Fatal("a wait from another harness must not be terminated")
+		t.Fatal("a same-harness wait under another identity must not be terminated")
 	}
-	// Same harness pid but a different start time is a reused pid: another harness.
-	writeRecord(t, dir, "agentbus2", old, procs.Ref{Pid: 2, Start: 99}, SourceSession)
-	release2, err := acquireWaitLock(dir, "agentbus3", selfRef(), harnessRef(2), SourceSession)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer release2()
-	if exited(done, time.Second) {
-		t.Fatal("a harness with a mismatched start time must not match")
-	}
-}
-
-func TestAcquireWaitLockHarnessScanNeverSignalsReusedWaitPid(t *testing.T) {
-	dir := t.TempDir()
-	old, done := startSleeper(t)
-	h := harnessRef(7)
-	writeRecord(t, dir, "agentbus2", procs.Ref{Pid: old.Pid, Start: old.Start + 1}, h, SourceSession)
-	release, err := acquireWaitLock(dir, "agentbus", selfRef(), h, SourceSession)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer release()
-	if exited(done, time.Second) {
-		t.Fatal("a reused wait pid (start mismatch) must never be signaled")
+	if rec, ok := readPidfile(waitPidfile(dir, "agentbus2")); !ok || rec.Self != old {
+		t.Fatalf("the other identity's pidfile = %+v, %v; want it to still name the old wait", rec, ok)
 	}
 }
 
@@ -305,16 +269,15 @@ func TestAcquireWaitLockSubagentDoesNotScanOrRecordHarness(t *testing.T) {
 	if !ok || rec.Harness != (procs.Ref{}) || rec.Self != selfRef() || rec.Source != SourceAs {
 		t.Fatalf("subagent record = %+v, want harness 0 0", rec)
 	}
-	// A top-level wait from the same harness kills the top-level sleeper but
-	// must not find the subagent's wait, which recorded no harness.
+	// A top-level wait from the same harness leaves both alone.
 	other := procs.Ref{Pid: 1, Start: 1}
 	release2, err := acquireWaitLock(dir, "other", other, h, SourceSession)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer release2()
-	if !exited(done, 5*time.Second) {
-		t.Fatal("the top-level sleeper should be terminated by the top-level acquire")
+	if exited(done, time.Second) {
+		t.Fatal("a top-level wait for another identity must not terminate the sleeper")
 	}
 	if rec, ok := readPidfile(waitPidfile(dir, "agentbus/sub")); !ok || rec.Self != selfRef() || rec.Harness != (procs.Ref{}) {
 		t.Fatalf("subagent record changed: %+v", rec)
@@ -324,39 +287,11 @@ func TestAcquireWaitLockSubagentDoesNotScanOrRecordHarness(t *testing.T) {
 	}
 }
 
-// A wait terminated by the harness scan leaves no pidfile behind (Windows'
-// TerminateProcess skips its release).
-func TestAcquireWaitLockScanRemovesTerminatedPidfile(t *testing.T) {
-	dir := t.TempDir()
-	old, done := startSleeper(t)
-	h := harnessRef(4242)
-	writeRecord(t, dir, "agentbus2", old, h, SourceSession)
-	release, err := acquireWaitLock(dir, "agentbus", selfRef(), h, SourceSession)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer release()
-	if !exited(done, 5*time.Second) {
-		t.Fatal("the other wait was not terminated")
-	}
-	if _, err := os.Stat(waitPidfile(dir, "agentbus2")); !os.IsNotExist(err) {
-		t.Fatalf("terminated wait's pidfile should be removed, stat err = %v", err)
-	}
-}
-
 func TestAcquireWaitLockOldFormOtherIdentityIgnoredButReplacedByName(t *testing.T) {
 	dir := t.TempDir()
 	old, done := startSleeper(t)
 	writeRef(t, dir, "agentbus2", old) // old two-field form
-	release, err := acquireWaitLock(dir, "agentbus", selfRef(), harnessRef(4242), SourceSession)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if exited(done, time.Second) {
-		t.Fatal("an old-form record has no harness and must be ignored by the scan")
-	}
-	release()
-	release, err = acquireWaitLock(dir, "agentbus2", selfRef(), harnessRef(4242), SourceSession)
+	release, err := acquireWaitLock(dir, "agentbus2", selfRef(), harnessRef(4242), SourceSession)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -433,13 +368,13 @@ func TestWaitRejectsUnknownIdentitySource(t *testing.T) {
 	}
 }
 
-// Two acquires from one harness in sequence: only the newest survives, and the
+// Two acquires for one identity in sequence: only the newest survives, and the
 // terminated one's release leaves the newer pidfile alone.
 func TestAcquireWaitLockNewestWinsAndReleaseKeepsNewer(t *testing.T) {
 	dir := t.TempDir()
 	first, done := startSleeper(t)
 	h := harnessRef(4242)
-	rel1, err := acquireWaitLock(dir, "agentbus2", first, h, SourceSession)
+	rel1, err := acquireWaitLock(dir, "agentbus", first, h, SourceSession)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -454,9 +389,5 @@ func TestAcquireWaitLockNewestWinsAndReleaseKeepsNewer(t *testing.T) {
 	rel1() // what the terminated wait's deferred release does
 	if rec, ok := readPidfile(waitPidfile(dir, "agentbus")); !ok || rec.Self != selfRef() {
 		t.Fatalf("newer pidfile lost: %+v", rec)
-	}
-	// The older wait's own file is left for it to remove only if it names it.
-	if rec, ok := readPidfile(waitPidfile(dir, "agentbus2")); ok {
-		t.Fatalf("older release should remove its own pidfile, got %+v", rec)
 	}
 }

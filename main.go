@@ -206,7 +206,7 @@ func run(cmd string, args []string) int {
 		fs.BoolVar(&o.IncludeOwn, "include-own", false, "also wake for the identity's own messages")
 		fs.StringVar(&o.Filter, "filter", "", "regexp on content; only matching messages wake (e.g. 'deploy'), except direct messages, whose content is withheld from the printed JSON (call receive to read it)")
 		fs.BoolVar(&o.NoHarnessWatch, "no-harness-watch", false, "keep waiting after the harness that started this wait exits (default: exit 4, silently)")
-		fs.DurationVar(&o.Timeout, "timeout", 0, "give up after this long, exit 1 (default: wait forever); exit 3 means a newer wait for this identity (or from the same harness) replaced this one, exit 4 that the harness that started it is gone")
+		fs.DurationVar(&o.Timeout, "timeout", 0, "give up after this long, exit 1 (default: wait forever); exit 3 means a newer wait for this identity replaced this one or another harness process holds the identity, exit 4 that the harness that started it is gone")
 		if err := parseFlags(fs, args); err != nil {
 			return parseExit(err)
 		}
@@ -291,7 +291,7 @@ func run(cmd string, args []string) int {
 			fmt.Fprintln(os.Stderr, "agentbus:", err)
 			return 2
 		}
-		return 2 // unreachable: Watch runs until it fails
+		return 0 // Watch returns nil only after printing its no-live-session wake line
 	case "park", "unpark":
 		// park: only direct messages wake this session until it is unparked
 		// (ADR 0025 decision 3). unpark is the UserPromptSubmit hook: it never

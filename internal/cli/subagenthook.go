@@ -15,14 +15,6 @@ import (
 	"github.com/ericfitz/agentbus/internal/config"
 )
 
-// subagentHookInput is the part of a Claude Code SubagentStart hook's stdin
-// that SubagentHook reads. The real stdin carries no prompt or description
-// (captured 2026-10-02; ADR 0016).
-type subagentHookInput struct {
-	Cwd       string `json:"cwd"`
-	AgentType string `json:"agent_type"`
-}
-
 var slugRun = regexp.MustCompile(`[^a-z0-9]+`)
 
 // subagentName is the name the hook suggests for the subagent: a slug of its
@@ -50,8 +42,8 @@ func subagentName(agentType string) string {
 // asks it to use agentbus. It fails open: any error or an unregistered
 // parent prints nothing.
 func SubagentHook(cfg config.Config, in io.Reader, out, warn io.Writer) {
-	var hi subagentHookInput
-	if err := json.NewDecoder(in).Decode(&hi); err != nil {
+	hi, ok := ReadHookInput(in, hookInputWait)
+	if !ok {
 		return
 	}
 	if hi.Cwd == "" {
@@ -63,7 +55,7 @@ func SubagentHook(cfg config.Config, in io.Reader, out, warn io.Writer) {
 		return
 	}
 	defer func() { _ = b.Close() }()
-	parent := SessionIdentity(b, hi.Cwd, io.Discard)
+	parent := hookSessionIdentity(b, hi, hi.Cwd, io.Discard)
 	if live, err := b.SessionLive(parent); err != nil || !live {
 		return
 	}

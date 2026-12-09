@@ -60,12 +60,22 @@ func Park(cfg config.Config, as, cwd string, out, warn io.Writer) error {
 // cannot be parked) leaves the prompt untouched. Unparking an unparked
 // session is a no-op.
 func Unpark(cfg config.Config, as, cwd string, warn io.Writer) {
+	UnparkHook(cfg, as, HookInput{}, cwd, warn)
+}
+
+// UnparkHook is Unpark for a hook that has read its stdin: without -as it
+// resolves the session by hi's session key first (hookSessionIdentity).
+func UnparkHook(cfg config.Config, as string, hi HookInput, cwd string, warn io.Writer) {
 	b, err := bus.Open(cfg, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	if err != nil {
 		return
 	}
 	defer func() { _ = b.Close() }()
-	if name := parkIdentity(b, as, cwd, warn); name != "" {
+	name := as
+	if name == "" {
+		name = hookSessionIdentity(b, hi, cwd, warn)
+	}
+	if name != "" {
 		_ = b.Unpark(name)
 	}
 }

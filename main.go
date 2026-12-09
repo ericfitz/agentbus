@@ -340,10 +340,11 @@ func run(cmd string, args []string) int {
 		if hook {
 			// As the UserPromptSubmit hook, resolve from the hook's cwd like
 			// the stop hook does (ADR 0025 "Unpark hook").
-			if c := cli.StdinHookCwd(os.Stdin); c != "" {
-				cwd = c
+			hi, _ := cli.StdinHookInput(os.Stdin)
+			if hi.Cwd != "" {
+				cwd = hi.Cwd
 			}
-			cli.Unpark(cfg, *as, cwd, io.Discard)
+			cli.UnparkHook(cfg, *as, hi, cwd, io.Discard)
 			return 0
 		}
 		if err := cli.Park(cfg, *as, cwd, os.Stdout, os.Stderr); err != nil {

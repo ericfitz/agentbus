@@ -211,6 +211,39 @@ func sessionIdentity(b *bus.Bus, cwd string, warn io.Writer) (name, source strin
 			return name, SourceSession
 		}
 	}
+	return cwdIdentity(b, h, herr, cwd, warn)
+}
+
+// hookSessionIdentity is the session a Claude Code, Codex or Grok hook runs
+// for (spec 3.5). Without a valid hi.SessionID it is SessionIdentity (Grok
+// Build, manual use). With one it is the live row holding that key; when
+// there is none, the harness's live row, but only a keyless (pre-upgrade)
+// one: a keyed row belongs to its own conversation and is never borrowed,
+// so the result is "". When the harness holds no row or cannot be found,
+// the working-directory fallback with its other-harness guard applies.
+func hookSessionIdentity(b *bus.Bus, hi HookInput, cwd string, warn io.Writer) string {
+	if !bus.ValidSessionKey(hi.SessionID) {
+		return SessionIdentity(b, cwd, warn)
+	}
+	if name, err := b.IdentityForSessionKey(hi.SessionID); err == nil && name != "" {
+		return name
+	}
+	h, herr := findHarness()
+	if herr == nil {
+		if held, err := b.IdentityForHarness(h); err == nil && held != "" {
+			if name, err := b.IdentityForHarnessKeyless(h); err == nil {
+				return name // "" when the held row is keyed
+			}
+			return ""
+		}
+	}
+	name, _ := cwdIdentity(b, h, herr, cwd, warn)
+	return name
+}
+
+// cwdIdentity is the working-directory fallback of sessionIdentity: the cwd
+// name, or "" when it is live under another known harness than h.
+func cwdIdentity(b *bus.Bus, h procs.Ref, herr error, cwd string, warn io.Writer) (name, source string) {
 	name = IdentityName(cwd, warn)
 	if herr == nil {
 		if other, live, err := b.SessionHarness(name); err == nil && live && other.Pid > 0 && other != h {

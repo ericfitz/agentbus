@@ -15,14 +15,6 @@ import (
 	"github.com/ericfitz/agentbus/internal/config"
 )
 
-// stopHookInput is the part of a Stop hook's stdin that StopHook reads.
-// Claude Code and Codex send snake_case; Grok sends camelCase.
-type stopHookInput struct {
-	Cwd                string `json:"cwd"`
-	StopHookActive     bool   `json:"stop_hook_active"`
-	StopHookActiveGrok bool   `json:"stopHookActive"`
-}
-
 // StopHook is the Stop hook `agentbus install` installs in every
 // harness (ADR 0012). When messages the session has not been handed yet are
 // waiting for the session this hook runs for (SessionIdentity, ADR 0017), it prints
@@ -32,8 +24,7 @@ type stopHookInput struct {
 // blocks a stop the harness is already continuing because of a Stop hook,
 // so two agents cannot keep each other awake at turn end.
 func StopHook(cfg config.Config, in io.Reader, out, warn io.Writer) {
-	var hi stopHookInput
-	_ = json.NewDecoder(in).Decode(&hi) // missing or odd input: use defaults
+	hi, _ := ReadHookInput(in, hookInputWait) // missing or odd input: the zero value
 	if hi.StopHookActive || hi.StopHookActiveGrok {
 		return
 	}
@@ -46,7 +37,7 @@ func StopHook(cfg config.Config, in io.Reader, out, warn io.Writer) {
 		return
 	}
 	defer func() { _ = b.Close() }()
-	as := SessionIdentity(b, hi.Cwd, io.Discard)
+	as := hookSessionIdentity(b, hi, hi.Cwd, io.Discard)
 	if as == "" {
 		return // this session has not registered, and the cwd name is another's
 	}

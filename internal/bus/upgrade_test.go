@@ -998,3 +998,40 @@ func TestRegisterAdvancesAStaleDrain(t *testing.T) {
 		t.Fatalf("%+v %v", got, err)
 	}
 }
+
+// A binding that names a participant whose name a keyed row now holds must
+// not let registerKeyed walk to a free name (kp2) during a drain.
+func TestRegisterGateBindingOnlyNameTaken(t *testing.T) {
+	for _, phase := range []DrainPhase{DrainDraining, DrainFinal} {
+		t.Run(string(phase), func(t *testing.T) {
+			w := newGateWorld(t, phase)
+			if _, err := w.kp.RegisterSession(RegisterOptions{Name: "kp", Context: "repo", Resume: true, SessionKey: "K9", Clear: true}); err != nil {
+				t.Fatal(err)
+			}
+			reg, err := w.kp.RegisterSession(RegisterOptions{Name: "kp", Context: "repo", Resume: true, SessionKey: "K1"})
+			if err == nil {
+				t.Fatalf("registered as %q, minting a non-participant", reg.Sender)
+			}
+			wantUpgradeRefusal(t, err, phase)
+			if n := countRows(t, w.b, "SELECT count(*) FROM sessions WHERE sender='kp2'"); n != 0 {
+				t.Fatal("kp2 exists")
+			}
+		})
+	}
+}
+
+func TestRegisterGateClearOverNonParticipantKey(t *testing.T) {
+	b := newTestBus(t)
+	repo := agentOn(t, b.cfg, "repo", "")
+	agentOn(t, b.cfg, "api", "K2")
+	agentOn(t, b.cfg, "ghost", "KG")
+	if _, _, err := b.StartDrain("1"); err != nil {
+		t.Fatal(err)
+	}
+	// ghost is live but outside the participant set.
+	if _, err := b.db.Exec("DELETE FROM upgrade_participants WHERE sender='ghost'"); err != nil {
+		t.Fatal(err)
+	}
+	_, err := repo.RegisterSession(RegisterOptions{Name: "repo", Context: "repo", Resume: true, SessionKey: "KG", Clear: true})
+	wantUpgradeRefusal(t, err, DrainDraining)
+}

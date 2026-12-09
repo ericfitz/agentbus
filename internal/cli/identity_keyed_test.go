@@ -395,3 +395,24 @@ func TestSessionStartDuringDrain(t *testing.T) {
 		t.Fatalf("after cancel: %q", got)
 	}
 }
+
+// A key whose binding names a participant whose name a live row now holds:
+// the gate would refuse the name the hook falls back to, so the hook refuses.
+func TestSessionStartDuringDrainBindingNameTaken(t *testing.T) {
+	cfg, cwd, first, _, b := twoSessions(t)
+	for _, key := range []string{"K1", "K9"} { // K1's binding survives the clear to K9
+		if _, err := b.RegisterSession(bus.RegisterOptions{Name: first, Resume: true, SessionKey: key, Clear: key == "K9"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, _, err := b.StartDrain("1"); err != nil {
+		t.Fatal(err)
+	}
+	setHarness(t, procs.Ref{Pid: 300, Start: 3}, nil)
+	if got := runIdentityHook(t, cfg, HookInput{Cwd: cwd, SessionID: "K1", Source: "startup"}); got != upgradeHookLine {
+		t.Fatalf("got %q", got)
+	}
+	if n := handoffCount(t, cfg); n != 0 {
+		t.Fatalf("%d handoffs", n)
+	}
+}

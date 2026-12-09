@@ -629,6 +629,19 @@ func (b *Bus) drainGate(tx *sql.Tx, o RegisterOptions, keyed bool) error {
 			if o.Name != sender && (o.Rename || !live) {
 				return refuse
 			}
+			if !live {
+				// registerKeyed walks to a free name when sender is taken, which
+				// would mint a non-participant; it adopts only this process's
+				// own keyless row.
+				var owner, k, ctx string
+				err := tx.QueryRow("SELECT owner, session_key, context FROM sessions WHERE sender=?", sender).Scan(&owner, &k, &ctx)
+				if err == nil && (owner != b.owner || k != "" || ctx == TUIContext) {
+					return refuse
+				}
+				if err != nil && !errors.Is(err, sql.ErrNoRows) {
+					return internal(err)
+				}
+			}
 			return nil
 		}
 		if !o.Clear && !o.ClearOnNewKey {
@@ -691,10 +704,26 @@ func (b *Bus) DrainAdmitsHook(sessionKey string, h procs.Ref) (phase DrainPhase,
 	if r.phase == DrainNone {
 		return r.phase, true, nil
 	}
-	if _, _, found, err := b.participantForKey(b.db, sessionKey); err != nil {
+	if sender, live, found, err := b.participantForKey(b.db, sessionKey); err != nil {
 		return r.phase, true, err
 	} else if found {
-		return r.phase, true, nil
+		if live {
+			return r.phase, true, nil
+		}
+		// A binding whose name a live row holds is not suggested (see
+		// SuggestedNameForSessionKey), and the gate would refuse the name the
+		// hook falls back to: do not admit it.
+		var n int
+		cutoff, err := b.liveCutoff(b.db)
+		if err != nil {
+			return r.phase, true, err
+		}
+		if err := b.db.QueryRow("SELECT count(*) FROM sessions WHERE sender=? AND heartbeat >= ?", sender, cutoff).Scan(&n); err != nil {
+			return r.phase, true, internal(err)
+		}
+		if n == 0 {
+			return r.phase, true, nil
+		}
 	}
 	name, err := b.IdentityForHarness(h)
 	if err != nil {

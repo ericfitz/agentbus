@@ -138,7 +138,9 @@ func TestGuardWaits(t *testing.T) {
 
 	wait := func(b *Bus, as string, abovePath bool, match func(Message) bool) ([]Message, error) {
 		if abovePath {
-			msgs, _, err := b.WaitAbove(context.Background(), as, nil, false, match, 0)
+			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+			defer cancel()
+			msgs, _, err := b.WaitAbove(ctx, as, nil, false, match, 0)
 			return msgs, err
 		}
 		return b.Wait(context.Background(), as, nil, false, match, 2*time.Second)
@@ -189,7 +191,9 @@ func TestGuardWaits(t *testing.T) {
 		dm(t, sam, "Pat")
 		dropRow(t, b, "Pat")
 		start := time.Now()
-		_, _, err := b.WaitAbove(context.Background(), "Pat", nil, false, func(Message) bool { return false }, 0)
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		_, _, err := b.WaitAbove(ctx, "Pat", nil, false, func(Message) bool { return false }, 0)
 		if !errors.Is(err, ErrSessionMissing) {
 			t.Fatalf("err = %v", err)
 		}

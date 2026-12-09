@@ -209,6 +209,7 @@ func TestWaitReturnsRestart(t *testing.T) {
 		}
 	})
 	t.Run("Watch", func(t *testing.T) {
+		raiseFloor(t, cfg)
 		raw := make(chan error, 1)
 		ctx, cancel := context.WithCancel(context.Background())
 		defer cancel()
@@ -217,7 +218,6 @@ func TestWaitReturnsRestart(t *testing.T) {
 		}()
 		select {
 		case err := <-raw:
-			// The floor is already raised by the Wait subtest.
 			if !errors.Is(err, ErrWaitRestart) {
 				t.Fatalf("Watch = %v, want ErrWaitRestart", err)
 			}
@@ -225,4 +225,43 @@ func TestWaitReturnsRestart(t *testing.T) {
 			t.Fatal("Watch did not end")
 		}
 	})
+}
+
+// An outdated binary's watch is refused by Open (user_version above this
+// build, floor above it too) and reports the restart, as wait does.
+func TestWatchOpenRefusalReturnsRestart(t *testing.T) {
+	cfg := config.Default()
+	cfg.DataDirectory = t.TempDir()
+	b, err := bus.Open(cfg, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := b.Close(); err != nil {
+		t.Fatal(err)
+	}
+	raiseFloor(t, cfg)
+	dsn, err := bus.SQLiteDSN(cfg.DataDirectory)
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := sql.Open("sqlite", dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := raw.Exec("PRAGMA user_version = 9999"); err != nil {
+		t.Fatal(err)
+	}
+	_ = raw.Close()
+	for name, run := range map[string]func() error{
+		"Watch": func() error {
+			return Watch(context.Background(), WatchOptions{Config: cfg, As: "Pat", IdentitySource: SourceAs, NoHarnessWatch: true}, io.Discard)
+		},
+		"Wait": func() error {
+			return Wait(context.Background(), WaitOptions{Config: cfg, As: "Pat", IdentitySource: SourceAs, NoHarnessWatch: true, Timeout: time.Second}, io.Discard)
+		},
+	} {
+		if err := run(); !errors.Is(err, ErrWaitRestart) {
+			t.Errorf("%s = %v, want ErrWaitRestart", name, err)
+		}
+	}
 }

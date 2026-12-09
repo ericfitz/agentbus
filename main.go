@@ -29,11 +29,11 @@ func splitTags(v string) []string {
 	return parts
 }
 
-// usage is the top-level usage line, printed to stdout for help and when no
-// command is given.
 // waitRestartLine is what a wait prints on stderr before exiting 5.
 const waitRestartLine = "agentbus: upgrade in progress or this build is too old; restart or reconnect your agentbus session, register again, then start a new wait"
 
+// usage is the top-level usage line, printed to stdout for help and when no
+// command is given.
 const usage = "usage: agentbus <install|config|uninstall|mcp|tui|status|reset|delete-channel|identity|subscribe|unsubscribe|wait|watch (deprecated)|park|unpark|set-status|statuses|export-memories|stop-hook|subagent-hook|version> [flags]"
 
 func main() {

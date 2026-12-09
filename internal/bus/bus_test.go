@@ -274,13 +274,51 @@ func TestOpenNewerSchemaByMinCompatible(t *testing.T) {
 	}
 }
 
+// newLoggedBus is newTestBus with a log the test can read; the logger is set
+// at Open, so no goroutine sees it change.
+func newLoggedBus(t *testing.T) (*Bus, *bytes.Buffer) {
+	t.Helper()
+	cfg := config.Default()
+	cfg.DataDirectory = t.TempDir()
+	cfg.Path = filepath.Join(cfg.DataDirectory, "config.json")
+	logs := &bytes.Buffer{}
+	b, err := openSynced(cfg, slog.New(slog.NewTextHandler(logs, nil)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = b.Close() })
+	return b, logs
+}
+
+// An unparsable floor in a running process is warned about (rate limited)
+// and does not flag the process.
+func TestUnparsableFloorWarnsOnceAndStaysCompatible(t *testing.T) {
+	b, logs := newLoggedBus(t)
+	sam := reg(t, b, "Sam")
+	if _, err := b.db.Exec("UPDATE meta SET value='x' WHERE key='min_compatible_schema'"); err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 3; i++ {
+		if err := b.Heartbeat(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if n := strings.Count(logs.String(), "read min_compatible_schema"); n != 1 {
+		t.Fatalf("warnings = %d, want 1:\n%s", n, logs.String())
+	}
+	if b.incompatible.Load() != 0 {
+		t.Fatal("process flagged incompatible by an unreadable floor")
+	}
+	if _, err := b.CreateChannel(sam, "dev", "ordinary"); err != nil {
+		t.Fatalf("writes must keep working: %v", err)
+	}
+}
+
 // TestRunningProcessStopsWhenFloorRises: once the floor passes this binary's
 // schema, the next heartbeat flags the process; it refuses to authorize or
 // register and never takes the maintenance lease. The log holds one line.
 func TestRunningProcessStopsWhenFloorRises(t *testing.T) {
-	b := newTestBus(t)
-	var logs bytes.Buffer
-	b.log = slog.New(slog.NewTextHandler(&logs, nil))
+	b, logs := newLoggedBus(t)
 	if _, err := b.Register("repo", "", "", false); err != nil {
 		t.Fatal(err)
 	}

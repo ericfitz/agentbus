@@ -62,7 +62,9 @@ func (p DrainParticipant) State(phase DrainPhase) string {
 	}
 }
 
-// DrainStatus is the drain as a reader sees it.
+// DrainStatus is the drain as a reader sees it. A completed drain is phase
+// none with EndedAt set; a canceled one is phase none with FinalAt and
+// EndedAt both 0 (CancelDrain never sets EndedAt).
 type DrainStatus struct {
 	ID           int64              `json:"id"` // 0: no drain has run
 	Phase        DrainPhase         `json:"phase"`
@@ -90,8 +92,19 @@ func readDrainRow(q queryRower) (drainRow, error) {
 	if err != nil {
 		return drainRow{}, internal(err)
 	}
-	r.phase = DrainPhase(phase)
+	if r.phase, err = parseDrainPhase(phase); err != nil {
+		return drainRow{}, err
+	}
 	return r, nil
+}
+
+// parseDrainPhase rejects a phase this build does not know.
+func parseDrainPhase(s string) (DrainPhase, error) {
+	switch p := DrainPhase(s); p {
+	case DrainNone, DrainDraining, DrainFinal:
+		return p, nil
+	}
+	return "", internal(fmt.Errorf("unknown upgrade drain phase %q", s))
 }
 
 // Message texts. The two final DMs share their tail.
@@ -364,6 +377,11 @@ func (b *Bus) StartDrain(build string) (DrainStatus, bool, error) {
 }
 
 func (b *Bus) startDrain(build string) (bool, error) {
+	// A leftover final drain whose old processes are gone completes first, so
+	// this call can start the next one.
+	if err := b.advanceDrain(); err != nil {
+		return false, err
+	}
 	tx, err := b.db.Begin()
 	if err != nil {
 		return false, internal(err)
@@ -445,6 +463,9 @@ func (b *Bus) ForceDrain() (DrainStatus, error) {
 		if err := b.flipFinal(r.id); err != nil {
 			return DrainStatus{}, err
 		}
+	case DrainFinal:
+	default:
+		return DrainStatus{}, errf("internal", false, "unknown upgrade drain phase %q", r.phase)
 	}
 	return b.DrainStatus()
 }

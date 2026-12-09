@@ -431,6 +431,7 @@ func TestForceAndCancel(t *testing.T) {
 	if n := len(upgradeMsgs(t, b, "general")); n != 0 {
 		t.Fatalf("cancel from none sent %d", n)
 	}
+	var cancelIDs []int64
 	for _, phase := range []DrainPhase{DrainDraining, DrainFinal} {
 		if _, _, err := b.StartDrain("1"); err != nil {
 			t.Fatal(err)
@@ -448,6 +449,9 @@ func TestForceAndCancel(t *testing.T) {
 				t.Fatalf("force from final changed: %+v %v", again, err)
 			}
 		}
+		if cur, _ := b.readDrainStatus(); cur.Phase != phase || cur.ID != int64(len(cancelIDs)+1) {
+			t.Fatalf("before cancel: phase %s id %d, want %s", cur.Phase, cur.ID, phase)
+		}
 		general := len(upgradeMsgs(t, b, "general"))
 		repoDMs := len(upgradeMsgs(t, b, "dm/repo"))
 		goneDMs := len(upgradeMsgs(t, b, "dm/gone"))
@@ -458,9 +462,14 @@ func TestForceAndCancel(t *testing.T) {
 		if n := len(upgradeMsgs(t, b, "general")); n != general+1 {
 			t.Fatalf("cancel from %s: general %d to %d", phase, general, n)
 		}
-		if n := len(upgradeMsgs(t, b, "dm/repo")); n != repoDMs+1 {
-			t.Fatalf("cancel from %s: dm/repo %d to %d", phase, repoDMs, n)
+		dms := upgradeMsgs(t, b, "dm/repo")
+		if len(dms) != repoDMs+1 {
+			t.Fatalf("cancel from %s: dm/repo %d to %d", phase, repoDMs, len(dms))
 		}
+		if c := dms[len(dms)-1]; c.Subject != cancelSubject || c.Content != cancelContent || !reflect.DeepEqual(c.Tags, []string{"maintenance", "upgrade"}) {
+			t.Fatalf("cancel DM %+v", c)
+		}
+		cancelIDs = append(cancelIDs, st.ID)
 		if n := len(upgradeMsgs(t, b, "dm/gone")); n != goneDMs {
 			t.Fatalf("cancel from %s: a gone participant got a DM", phase)
 		}
@@ -667,5 +676,122 @@ func TestParticipantState(t *testing.T) {
 		if got := c.p.State(c.phase); got != c.want {
 			t.Errorf("%+v in %s: %s, want %s", c.p, c.phase, got, c.want)
 		}
+	}
+}
+
+func TestStartDrainCompletesLeftoverFinal(t *testing.T) {
+	b := newTestBus(t)
+	repo := agentOn(t, b.cfg, "repo", "")
+	if _, _, err := b.StartDrain("1"); err != nil {
+		t.Fatal(err)
+	}
+	if st, err := b.ForceDrain(); err != nil || st.Phase != DrainFinal {
+		t.Fatalf("%+v %v", st, err)
+	}
+	if err := repo.EndSessions(); err != nil {
+		t.Fatal(err)
+	}
+	st, started, err := otherBus(t, b.cfg).StartDrain("2")
+	if err != nil || !started || st.ID != 2 || st.StartedBuild != "2" {
+		t.Fatalf("started=%v err=%v %+v", started, err, st)
+	}
+}
+
+// Fails without the final_at/ended_at resets in the start upsert.
+func TestStartResetsFinalAndEnded(t *testing.T) {
+	b := newTestBus(t)
+	tui := agentCtxOn(t, b.cfg, "eric", "", TUIContext)
+	first, _, err := tui.StartDrain("1")
+	if err != nil || first.FinalAt == 0 || first.EndedAt == 0 || !tui.Drained() {
+		t.Fatalf("%+v %v", first, err)
+	}
+	agentOn(t, b.cfg, "repo", "")
+	st, started, err := b.StartDrain("2")
+	if err != nil || !started {
+		t.Fatal(started, err)
+	}
+	if st.ID != 2 || st.FinalAt != 0 || st.EndedAt != 0 || st.Phase != DrainDraining {
+		t.Fatalf("second drain %+v", st)
+	}
+	if tui.Drained() {
+		t.Fatal("the old Bus is still drained during the next drain")
+	}
+}
+
+// Fails without the drain_id guards on flipFinal and endFinal.
+func TestStaleDrainIDTransitionsAreNoOps(t *testing.T) {
+	b := newTestBus(t)
+	agentOn(t, b.cfg, "repo", "")
+	first, _, err := b.StartDrain("1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := b.CancelDrain(); err != nil {
+		t.Fatal(err)
+	}
+	second, _, err := b.StartDrain("2")
+	if err != nil || second.ID == first.ID {
+		t.Fatalf("%+v %v", second, err)
+	}
+	if err := b.flipFinal(first.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := b.endFinal(first.ID); err != nil {
+		t.Fatal(err)
+	}
+	st, err := b.readDrainStatus()
+	if err != nil || st.Phase != DrainDraining || st.ID != second.ID || st.FinalAt != 0 {
+		t.Fatalf("stale ID changed the new drain: %+v %v", st, err)
+	}
+	// And the same from final: a stale endFinal leaves the new final alone.
+	if _, err := b.ForceDrain(); err != nil {
+		t.Fatal(err)
+	}
+	if err := b.endFinal(first.ID); err != nil {
+		t.Fatal(err)
+	}
+	if st, _ = b.readDrainStatus(); st.Phase != DrainFinal || st.EndedAt != 0 {
+		t.Fatalf("stale endFinal: %+v", st)
+	}
+}
+
+func TestUnknownPhaseRejected(t *testing.T) {
+	for _, s := range []string{"", "Final", "paused", "drain"} {
+		if _, err := parseDrainPhase(s); err == nil {
+			t.Errorf("parseDrainPhase(%q) accepted", s)
+		}
+	}
+	for _, s := range []string{"none", "draining", "final"} {
+		if p, err := parseDrainPhase(s); err != nil || string(p) != s {
+			t.Errorf("parseDrainPhase(%q) = %q, %v", s, p, err)
+		}
+	}
+}
+
+func TestOpenSetsOpenedAtNearNow(t *testing.T) {
+	before := time.Now().UnixMilli()
+	b := newTestBus(t)
+	after := time.Now().UnixMilli()
+	if got := b.OpenedAt(); got < before || got > after {
+		t.Fatalf("OpenedAt %d not in [%d, %d]", got, before, after)
+	}
+}
+
+func TestDrainedBoundary(t *testing.T) {
+	b := newTestBus(t)
+	if _, _, err := b.StartDrain("1"); err != nil { // no agents: final at once
+		t.Fatal(err)
+	}
+	st, err := b.readDrainStatus()
+	if err != nil || st.FinalAt == 0 {
+		t.Fatalf("%+v %v", st, err)
+	}
+	b.openedAt = st.FinalAt
+	if !b.Drained() {
+		t.Fatal("OpenedAt == FinalAt must count as drained")
+	}
+	b.openedAt = st.FinalAt + 1
+	if b.Drained() {
+		t.Fatal("OpenedAt == FinalAt+1 must not count as drained")
 	}
 }

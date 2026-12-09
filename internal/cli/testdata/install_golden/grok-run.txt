@@ -13,4 +13,4 @@ grok mcp add --scope user agentbus -- agentbus mcp
 .grok/config.toml 657568740f66
 .grok/hooks/agentbus.json f92df386a73b
 .grok/rules/agentbus.md d53c46fbc18a
-.grok/skills/using-agentbus/SKILL.md 3b125e94f7bf
+.grok/skills/using-agentbus/SKILL.md 8a80d42a665d

@@ -397,7 +397,9 @@ the upgrade is over. Once your server is stopped, or the database needs a
 newer build than the one you run, every tool except `receive` fails with `restart_required`:
 restart or reconnect your agentbus session, then register again with the same
 name and `session_key`. `agentbus wait` exits 5 in those cases: do not start
-it again until you have registered again. The Stop hook stays quiet once you
+it again until you have registered again. If the final message reaches you
+after you have already restarted, or a message says the upgrade is over,
+ignore the drain message and carry on. The Stop hook stays quiet once you
 have replied and after the final message.
 
 ## What to post, and where

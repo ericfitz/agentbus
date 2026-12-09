@@ -25,6 +25,11 @@ process, restarts, resumes and `/clear` keep their names.
   (`upgrade_in_progress`). Agents that were part of it can. After the final
   message every tool of an old server except `receive` returns
   `restart_required`, and `agentbus wait` and `agentbus watch` exit 5.
+- Every participant gets the final message and, if the drain is canceled, the
+  cancellation, whether or not its session is live, so an agent that left
+  during the drain is released when it returns. A closing line on `general`
+  announces a finished drain. A drained server exits about a minute after the
+  final phase starts at the latest, even inside a waiting `receive`.
 - A drain cannot wedge: the deadline is stored in the database and forces the
   final phase by itself, and a crashed command leaves state that the next
   `agentbus upgrade` attaches to.
@@ -82,4 +87,7 @@ the new schema or of drains, and must be stopped by hand. A 1.23.x binary
 started afterward refuses to open the database ("database schema version 17
 is newer than this binary supports"). No data is lost. Upgrade with `brew
 upgrade agentbus`, `winget upgrade ericfitz.agentbus`, `scoop update
-agentbus` or the install script. Later upgrades use `agentbus upgrade`.
+agentbus` or the install script. Then run `agentbus install` again: the skill
+ships inside the binary, and the new text is what tells agents about
+`agentbus-upgrade` messages, exit 5 and `session_key`. Later upgrades use
+`agentbus upgrade` (run `agentbus install` after each one).

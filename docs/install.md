@@ -183,12 +183,15 @@ What `agentbus upgrade` does:
    `agentbus upgrade` attaches to the drain in progress.
 3. When every participant is ready or gone, when the deadline passes, or when
    you run `agentbus upgrade --force`, the drain moves to its final phase.
-   Each participant that still has a live session gets a final message
-   telling it to restart, and its old MCP server answers every tool but
-   `receive` with `restart_required`, then exits 3 seconds after the
-   message is read (60 seconds after the phase starts at the latest).
+   Every participant gets a final message telling it to restart (one whose
+   session ended during the drain reads it when it returns), and its old MCP
+   server answers every tool but `receive` with `restart_required`, then
+   exits a few seconds after the message is read (about a minute after the
+   phase starts at the latest, even inside a waiting `receive`).
 4. The drain ends once no participant's old process is left. The command
-   prints how many agents restarted and how many exited.
+   prints how many agents restarted and how many exited, and a closing line
+   goes to `general` so an agent that reads the old drain notice later knows
+   the upgrade is over.
 
 The deadline is `upgrade_drain_minutes` in the config file (default 30, 1
 to 1440). It is stored when the drain starts, so it passes even if no
@@ -216,7 +219,8 @@ included, is gone and no `agentbus wait` of the old build is known to run.
 A process that has no session row, such as a hook in mid-run, cannot be
 seen, so the command says "best effort". The TUI shows a dialog ("Agentbus
 upgrade in progress, TUI must be upgraded now") with the same command and
-exits on any key. After installing, restart your agents and `agentbus tui`.
+exits on any key. After installing, run `agentbus install` again to refresh the skill, then
+restart your agents and `agentbus tui`.
 
 Other forms:
 
@@ -225,7 +229,7 @@ Other forms:
 - `agentbus upgrade --force` moves a running drain to the final phase now,
   and exits 2 when no drain is running.
 - `agentbus upgrade --cancel` ends the drain in any phase, posts a
-  cancellation on `general` and to each participant that is still live, and
+  cancellation on `general` and to every participant, and
   exits 0 when no drain is running.
 - Ctrl-C or SIGTERM in an attached `agentbus upgrade` detaches: the drain
   goes on, and the exit code is 130, so `agentbus upgrade && <install
@@ -234,15 +238,17 @@ Other forms:
   one; `F` then `y` forces, `C` then `y` cancels.
 - A crashed `agentbus upgrade` leaves the drain in place; run it again to
   attach, or cancel it. The drain cannot wedge: the deadline forces the final
-  phase, and a drained server exits 60 seconds after it at the latest.
+  phase, and a drained server exits about a minute after it at the latest.
 
 What agents see: a direct message from `agentbus-upgrade`, which the
 `using-agentbus` skill tells them to follow; `upgrade_in_progress` from
 `register` for a session that was not part of the drain (the SessionStart
 hook tells the agent not to register); `restart_required` from every tool
 but `receive` once their server is stopped; and exit 5 from `agentbus wait`
-and `agentbus watch` (one line on stderr), which means restart or reconnect,
-register again, then start a new wait. The Stop hook stays quiet for an agent
+and `agentbus watch` (one line on stderr) in the final phase, and afterwards
+for a wait of an old process, which means restart or reconnect, register
+again, then start a new wait. A wait of a process started after the drain is
+never stopped by it. The Stop hook stays quiet for an agent
 that has replied and, for everyone, once the final phase starts.
 
 **From 1.23.x.** The upgrade from 1.23.x is not coordinated: those binaries
@@ -251,7 +257,9 @@ version, then start them again. Nothing stops a 1.23.x process that is left
 running, and a 1.23.x binary started after the install refuses to open the
 database ("database schema version 17 is newer than this binary supports").
 No data is lost: the first open by the new version migrates the database in
-one transaction.
+one transaction. Then run `agentbus install` again: the skill ships inside the
+binary, and the new text is what tells agents about `agentbus-upgrade`
+messages, exit 5 and `session_key`.
 
 ## Before first run: bootstrap with `agentbus install`
 

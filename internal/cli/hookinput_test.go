@@ -55,6 +55,26 @@ func TestReadHookInputPartial(t *testing.T) {
 	}
 }
 
+// The cwd field the unpark hook relies on: read when present, empty (never
+// invented) when missing or wrong-typed, with a wrong type flagged Partial.
+func TestReadHookInputCwd(t *testing.T) {
+	cwd := t.TempDir()
+	in, _ := json.Marshal(map[string]any{"cwd": cwd, "prompt": "hi", "hook_event_name": "UserPromptSubmit"})
+	if got, ok := ReadHookInput(bytes.NewReader(in), time.Second); !ok || got.Cwd != cwd || got.Partial {
+		t.Fatalf("got %+v %v, want cwd %q", got, ok, cwd)
+	}
+	for _, bad := range []string{`{"cwd":5}`, `{}`} {
+		if got, _ := ReadHookInput(strings.NewReader(bad), time.Second); got.Cwd != "" {
+			t.Errorf("input %q: got cwd %q, want empty", bad, got.Cwd)
+		}
+	}
+	for _, bad := range []string{"", "not json"} {
+		if got, ok := ReadHookInput(strings.NewReader(bad), time.Second); ok || got.Cwd != "" {
+			t.Errorf("input %q: got %+v %v, want zero and false", bad, got, ok)
+		}
+	}
+}
+
 func TestReadHookInputDoesNotHangWithoutInput(t *testing.T) {
 	r, w, err := os.Pipe()
 	if err != nil {

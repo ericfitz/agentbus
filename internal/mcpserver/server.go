@@ -284,6 +284,30 @@ func applyPersistent(b *bus.Bus, cwd string, reg *bus.Registration) {
 	}
 }
 
+// persist records (add) or removes the channel, or the tag set when tags is
+// non-empty, in the repository file t located, wrapping a failure with
+// persistErr.
+func (t persistTarget) persist(channel string, tags []string, add bool) error {
+	f, err := t.file()
+	if err != nil {
+		return err
+	}
+	switch {
+	case len(tags) > 0 && add:
+		_, err = f.AddTagSet(tags)
+	case len(tags) > 0:
+		_, err = f.RemoveTagSet(tags)
+	case add:
+		_, err = f.AddChannel(channel)
+	default:
+		_, err = f.RemoveChannel(channel)
+	}
+	if err != nil {
+		return persistErr(err)
+	}
+	return nil
+}
+
 // persistErr wraps a repo-file problem in the bus's error envelope so the
 // agent sees the same {code,message,retryable} shape as every other failure.
 // A filesystem failure (unreadable or unwritable file) is internal and
@@ -545,12 +569,8 @@ func newServer(b *bus.Bus, cfg config.Config, log *slog.Logger) *mcp.Server {
 				norm, _ := bus.NormalizeTagPatterns(in.Tags)
 				out := map[string]any{"subscribed_tags": norm}
 				if in.Persistent {
-					f, err := tgt.file()
-					if err != nil {
+					if err := tgt.persist(in.Channel, in.Tags, true); err != nil {
 						return nil, nil, err
-					}
-					if _, err := f.AddTagSet(in.Tags); err != nil {
-						return nil, nil, persistErr(err)
 					}
 					out["persistent"] = true
 				}
@@ -561,12 +581,8 @@ func newServer(b *bus.Bus, cfg config.Config, log *slog.Logger) *mcp.Server {
 			}
 			out := map[string]any{"subscribed": in.Channel}
 			if in.Persistent {
-				f, err := tgt.file()
-				if err != nil {
+				if err := tgt.persist(in.Channel, in.Tags, true); err != nil {
 					return nil, nil, err
-				}
-				if _, err := f.AddChannel(in.Channel); err != nil {
-					return nil, nil, persistErr(err)
 				}
 				out["persistent"] = true
 			}
@@ -591,12 +607,8 @@ func newServer(b *bus.Bus, cfg config.Config, log *slog.Logger) *mcp.Server {
 				norm, _ := bus.NormalizeTagPatterns(in.Tags)
 				out := map[string]any{"unsubscribed_tags": norm}
 				if in.Persistent {
-					f, err := tgt.file()
-					if err != nil {
+					if err := tgt.persist(in.Channel, in.Tags, false); err != nil {
 						return nil, nil, err
-					}
-					if _, err := f.RemoveTagSet(in.Tags); err != nil {
-						return nil, nil, persistErr(err)
 					}
 					out["persistent"] = true
 				}
@@ -607,12 +619,8 @@ func newServer(b *bus.Bus, cfg config.Config, log *slog.Logger) *mcp.Server {
 			}
 			out := map[string]any{"unsubscribed": in.Channel}
 			if in.Persistent {
-				f, err := tgt.file()
-				if err != nil {
+				if err := tgt.persist(in.Channel, in.Tags, false); err != nil {
 					return nil, nil, err
-				}
-				if _, err := f.RemoveChannel(in.Channel); err != nil {
-					return nil, nil, persistErr(err)
 				}
 				out["persistent"] = true
 			}

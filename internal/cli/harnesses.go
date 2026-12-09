@@ -151,10 +151,6 @@ var harnesses = []harness{
 	},
 }
 
-// detectDirs returns the directories, relative to home, whose existence
-// detects the harness.
-func (h harness) detectDirs() []string { return h.dirs }
-
 // harnessNames returns the harness names in table order.
 func harnessNames() []string {
 	names := make([]string, len(harnesses))
@@ -210,9 +206,11 @@ func (in *initer) home(rel string) string {
 // install configures one harness: MCP entry, extra step, hooks, files, notes.
 func (in *initer) install(h harness) error {
 	in.say("%s:", h.title)
+	var agRoot, agGroup map[string]any
 	if h.hookFormat == hookFormatAntigravity {
 		// Validate before any CLI runs, so a bad hooks.json changes nothing.
-		if _, _, _, err := readAntigravityHooks(in.home(h.hookFile), h.hooks); err != nil {
+		var err error
+		if agRoot, agGroup, err = readAntigravityHooks(in.home(h.hookFile), h.hooks); err != nil {
 			return err
 		}
 	}
@@ -224,7 +222,7 @@ func (in *initer) install(h harness) error {
 			return err
 		}
 	}
-	if err := in.installHooks(h); err != nil {
+	if err := in.installHooks(h, agRoot, agGroup); err != nil {
 		return err
 	}
 	for _, f := range h.files {
@@ -238,10 +236,11 @@ func (in *initer) install(h harness) error {
 	return nil
 }
 
-// installHooks writes h's hooks in the shape its hooks file uses.
-func (in *initer) installHooks(h harness) error {
+// installHooks writes h's hooks in the shape its hooks file uses. agRoot and
+// agGroup are Antigravity's hooks.json as install already parsed it.
+func (in *initer) installHooks(h harness, agRoot, agGroup map[string]any) error {
 	if h.hookFormat == hookFormatAntigravity {
-		return in.antigravityHooks(in.home(h.hookFile), h.hooks)
+		return in.antigravityHooks(in.home(h.hookFile), h.hooks, agRoot, agGroup)
 	}
 	return in.hooks(in.home(h.hookFile), h.hooks)
 }
@@ -250,7 +249,7 @@ func (in *initer) installHooks(h harness) error {
 func (in *initer) noHarnessMessage() string {
 	var dirs []string
 	for _, h := range harnesses {
-		for _, d := range h.detectDirs() {
+		for _, d := range h.dirs {
 			dirs = append(dirs, in.home(d))
 		}
 	}

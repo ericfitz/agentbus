@@ -92,3 +92,26 @@ func TestSubagentHook(t *testing.T) {
 		}
 	}
 }
+
+// A payload that resolves to no parent must not query SessionLive.
+func TestSubagentHookEmptyParent(t *testing.T) {
+	cfg := config.Default()
+	cfg.DataDirectory = t.TempDir()
+	calls := 0
+	origLive, origID := subagentSessionLive, subagentIdentity
+	subagentSessionLive = func(b *bus.Bus, name string) (bool, error) {
+		calls++
+		return origLive(b, name)
+	}
+	subagentIdentity = func(*bus.Bus, HookInput, string, io.Writer) string { return "" }
+	t.Cleanup(func() { subagentSessionLive, subagentIdentity = origLive, origID })
+	body, _ := json.Marshal(map[string]any{"cwd": t.TempDir(), "agent_type": "x"})
+	var out bytes.Buffer
+	SubagentHook(cfg, bytes.NewReader(body), &out, io.Discard)
+	if out.Len() != 0 {
+		t.Fatalf("want no output: %q", out.String())
+	}
+	if calls != 0 {
+		t.Fatalf("SessionLive called %d times for an empty parent", calls)
+	}
+}

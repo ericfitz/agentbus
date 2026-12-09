@@ -56,7 +56,7 @@ func TestParkAndUnparkCommands(t *testing.T) {
 		}
 	}
 	for i := 0; i < 2; i++ {
-		Unpark(cfg, "Pat", cwd, io.Discard)
+		UnparkHook(cfg, "Pat", HookInput{}, cwd, io.Discard)
 		if b.Parked("Pat") {
 			t.Fatalf("unpark #%d: Pat must not be parked", i+1)
 		}
@@ -68,7 +68,7 @@ func TestParkRejectsUnparkableName(t *testing.T) {
 	if err := Park(cfg, "a/b", t.TempDir(), io.Discard, io.Discard); err == nil {
 		t.Fatal("a name with '/' must be rejected")
 	}
-	Unpark(cfg, "a/b", t.TempDir(), io.Discard) // must not panic or print
+	UnparkHook(cfg, "a/b", HookInput{}, t.TempDir(), io.Discard) // must not panic or print
 }
 
 func TestParkRefusesNameWithNoLiveSession(t *testing.T) {
@@ -81,7 +81,7 @@ func TestParkRefusesNameWithNoLiveSession(t *testing.T) {
 	if out.Len() != 0 || b.Parked("Typo") {
 		t.Fatalf("nothing may be parked or printed: out=%q", out.String())
 	}
-	Unpark(cfg, "Typo", t.TempDir(), io.Discard) // stays permissive and silent
+	UnparkHook(cfg, "Typo", HookInput{}, t.TempDir(), io.Discard) // stays permissive and silent
 }
 
 func TestParkWithoutIdentityFails(t *testing.T) {
@@ -91,7 +91,7 @@ func TestParkWithoutIdentityFails(t *testing.T) {
 	if !errors.Is(err, ErrNoIdentity) {
 		t.Fatalf("want ErrNoIdentity, got %v", err)
 	}
-	Unpark(cfg, "", cwd, io.Discard) // silent no-op
+	UnparkHook(cfg, "", HookInput{}, cwd, io.Discard) // silent no-op
 	if b.Parked(first) {
 		t.Fatal("nothing may be parked")
 	}
@@ -110,7 +110,7 @@ func TestParkAndUnparkResolveSessionFromHarness(t *testing.T) {
 	if err := b.Park(first); err != nil {
 		t.Fatal(err)
 	}
-	Unpark(cfg, "", cwd, io.Discard)
+	UnparkHook(cfg, "", HookInput{}, cwd, io.Discard)
 	if b.Parked(second) || !b.Parked(first) {
 		t.Fatal("unpark must clear only this harness's session")
 	}
@@ -122,7 +122,7 @@ func TestUnparkCommandSilentOnBrokenBus(t *testing.T) {
 	if err := os.WriteFile(cfg.DataDirectory, []byte("x"), 0o600); err != nil { // a file where the directory should be
 		t.Fatal(err)
 	}
-	Unpark(cfg, "Pat", t.TempDir(), io.Discard) // must return, never panic
+	UnparkHook(cfg, "Pat", HookInput{}, t.TempDir(), io.Discard) // must return, never panic
 }
 
 func TestParkedWaitIgnoresChannelWakesOnDM(t *testing.T) {
@@ -265,42 +265,6 @@ func TestStopHookParkedKeepsOnlyDMs(t *testing.T) {
 	got := hook()
 	if !strings.Contains(got, "dm/"+me) || strings.Contains(got, "dev") {
 		t.Fatalf("parked: want a block naming only the DM: %q", got)
-	}
-}
-
-func TestHookCwdReadsJSONCwd(t *testing.T) {
-	cwd := t.TempDir()
-	in, _ := json.Marshal(map[string]any{"cwd": cwd, "prompt": "hi", "hook_event_name": "UserPromptSubmit"})
-	if got := ReadHookCwd(bytes.NewReader(in), time.Second); got != cwd {
-		t.Fatalf("got %q, want %q", got, cwd)
-	}
-	for _, bad := range []string{"", "not json", `{"cwd":5}`, `{}`} {
-		if got := ReadHookCwd(strings.NewReader(bad), time.Second); got != "" {
-			t.Errorf("input %q: got %q, want empty", bad, got)
-		}
-	}
-}
-
-func TestHookCwdDoesNotHangWithoutInput(t *testing.T) {
-	r, w, err := os.Pipe() // open, never written: like a terminal nobody types into
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = r.Close(); _ = w.Close() })
-	start := time.Now()
-	if got := ReadHookCwd(r, 100*time.Millisecond); got != "" || time.Since(start) > 2*time.Second {
-		t.Fatalf("got %q after %v; want empty within the timeout", got, time.Since(start))
-	}
-}
-
-func TestStdinHookCwdSkipsTerminal(t *testing.T) {
-	f, err := os.Open(os.DevNull) // a character device, like a terminal
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = f.Close() }()
-	if got := StdinHookCwd(f); got != "" {
-		t.Fatalf("a character device must be skipped, got %q", got)
 	}
 }
 

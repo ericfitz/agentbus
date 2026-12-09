@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
-	"os"
 	"time"
 
 	"github.com/ericfitz/agentbus/internal/bus"
@@ -55,16 +54,11 @@ func Park(cfg config.Config, as, cwd string, out, warn io.Writer) error {
 	return err
 }
 
-// Unpark is `agentbus unpark`, run by the UserPromptSubmit hook. It prints
-// nothing and reports nothing: any failure (no bus, no identity, a name that
-// cannot be parked) leaves the prompt untouched. Unparking an unparked
-// session is a no-op.
-func Unpark(cfg config.Config, as, cwd string, warn io.Writer) {
-	UnparkHook(cfg, as, HookInput{}, cwd, warn)
-}
-
-// UnparkHook is Unpark for a hook that has read its stdin: without -as it
-// resolves the session by hi's session key first (hookSessionIdentity).
+// UnparkHook is `agentbus unpark`, run by the UserPromptSubmit hook, for a
+// hook that has read its stdin: without -as it resolves the session by hi's
+// session key first (hookSessionIdentity). It prints nothing and reports
+// nothing: any failure (no bus, no identity, a name that cannot be parked)
+// leaves the prompt untouched. Unparking an unparked session is a no-op.
 func UnparkHook(cfg config.Config, as string, hi HookInput, cwd string, warn io.Writer) {
 	b, err := bus.Open(cfg, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	if err != nil {
@@ -96,20 +90,3 @@ func parkedMatch(b *bus.Bus, as string, match func(bus.Message) bool) func(bus.M
 
 // hookInputWait bounds how long a hook waits for its stdin JSON.
 const hookInputWait = 500 * time.Millisecond
-
-// ReadHookCwd returns the "cwd" of a hook's stdin JSON (the same field
-// StopHook reads), or "" when the input is missing, odd, or does not arrive
-// within wait. The read runs in a goroutine, so a reader that never delivers
-// cannot hang the caller.
-func ReadHookCwd(r io.Reader, wait time.Duration) string {
-	hi, _ := ReadHookInput(r, wait)
-	return hi.Cwd
-}
-
-// StdinHookCwd is ReadHookCwd for a process's stdin, except that a terminal
-// (character device) is never read: run by hand, the command must not wait
-// for typing.
-func StdinHookCwd(in *os.File) string {
-	hi, _ := StdinHookInput(in)
-	return hi.Cwd
-}

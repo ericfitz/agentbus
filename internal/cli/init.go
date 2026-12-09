@@ -297,7 +297,7 @@ func (in *initer) wants(h harness) bool {
 	if in.Harness != "" {
 		return in.Harness == h.name
 	}
-	for _, d := range h.detectDirs() {
+	for _, d := range h.dirs {
 		if _, err := os.Stat(in.home(d)); err == nil {
 			return true
 		}

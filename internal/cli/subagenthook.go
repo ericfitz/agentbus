@@ -33,6 +33,12 @@ func subagentName(agentType string) string {
 	return base + "-" + hex.EncodeToString(b[:])
 }
 
+// Seams for tests: the identity lookup and the liveness query.
+var (
+	subagentIdentity    = hookSessionIdentity
+	subagentSessionLive = func(b *bus.Bus, name string) (bool, error) { return b.SessionLive(name) }
+)
+
 // SubagentHook is the SubagentStart hook `agentbus install` installs
 // in Claude Code (ADR 0016). Claude subagents share the parent's MCP
 // process, so without a register of their own they act as the parent. The
@@ -56,8 +62,11 @@ func SubagentHook(cfg config.Config, in io.Reader, out, warn io.Writer) {
 		return
 	}
 	defer func() { _ = b.Close() }()
-	parent := hookSessionIdentity(b, hi, hi.Cwd, io.Discard)
-	if live, err := b.SessionLive(parent); err != nil || !live {
+	parent := subagentIdentity(b, hi, hi.Cwd, io.Discard)
+	if parent == "" {
+		return
+	}
+	if live, err := subagentSessionLive(b, parent); err != nil || !live {
 		return
 	}
 	ctx := subagentNote(parent, subagentName(hi.AgentType))

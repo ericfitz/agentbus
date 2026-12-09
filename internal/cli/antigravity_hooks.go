@@ -17,36 +17,37 @@ const antigravityGroup = "agentbus"
 // group (when present) an object, and each managed event under it (when
 // present) an array of objects; anything else is an error naming path, so
 // nothing is changed before the file is fixed. group is the live "agentbus"
-// map when present, else a new empty map not yet attached to root.
-func readAntigravityHooks(path string, specs []hookSpec) (root, group map[string]any, present bool, err error) {
+// map when present, else a new empty map not yet attached to root. A missing
+// file and a "null" body both yield an empty root and group.
+func readAntigravityHooks(path string, specs []hookSpec) (root, group map[string]any, err error) {
 	body, err := os.ReadFile(path)
 	if os.IsNotExist(err) {
-		return map[string]any{}, map[string]any{}, false, nil
+		return map[string]any{}, map[string]any{}, nil
 	}
 	if err != nil {
-		return nil, nil, false, err
+		return nil, nil, err
 	}
 	bad := func(format string, a ...any) error {
 		return fmt.Errorf("%s: %s (fix or remove it, then rerun)", path, fmt.Sprintf(format, a...))
 	}
 	var v any
 	if len(bytes.TrimSpace(body)) == 0 {
-		return nil, nil, false, bad("file is empty")
+		return nil, nil, bad("file is empty")
 	}
 	if err := json.Unmarshal(body, &v); err != nil {
-		return nil, nil, false, bad("%v", err)
+		return nil, nil, bad("%v", err)
 	}
 	if v == nil { // "null"
-		return map[string]any{}, map[string]any{}, true, nil
+		return map[string]any{}, map[string]any{}, nil
 	}
 	root, ok := v.(map[string]any)
 	if !ok {
-		return nil, nil, false, bad("top level must be a JSON object")
+		return nil, nil, bad("top level must be a JSON object")
 	}
 	group = map[string]any{}
 	if g := root[antigravityGroup]; g != nil { // null means absent
 		if group, ok = g.(map[string]any); !ok {
-			return nil, nil, false, bad("%q must be a JSON object", antigravityGroup)
+			return nil, nil, bad("%q must be a JSON object", antigravityGroup)
 		}
 	}
 	for _, hk := range specs {
@@ -56,15 +57,15 @@ func readAntigravityHooks(path string, specs []hookSpec) (root, group map[string
 		}
 		arr, ok := e.([]any)
 		if !ok {
-			return nil, nil, false, bad("%s.%s must be an array", antigravityGroup, hk.event)
+			return nil, nil, bad("%s.%s must be an array", antigravityGroup, hk.event)
 		}
 		for _, h := range arr {
 			if _, ok := h.(map[string]any); !ok {
-				return nil, nil, false, bad("%s.%s must hold only objects", antigravityGroup, hk.event)
+				return nil, nil, bad("%s.%s must hold only objects", antigravityGroup, hk.event)
 			}
 		}
 	}
-	return root, group, true, nil
+	return root, group, nil
 }
 
 // antigravityHandlerIs reports whether h is agentbus's handler for command:
@@ -84,11 +85,7 @@ func antigravityHandlerIs(h any, command string) bool {
 // antigravityHooks merges specs into the "agentbus" group of hooks.json in one
 // write. Handlers already present are left alone; a file with all of them is
 // not rewritten. Unrecognized keys and other groups are kept.
-func (in *initer) antigravityHooks(path string, specs []hookSpec) error {
-	root, group, _, err := readAntigravityHooks(path, specs)
-	if err != nil {
-		return err
-	}
+func (in *initer) antigravityHooks(path string, specs []hookSpec, root, group map[string]any) error {
 	added := false
 	for _, hk := range specs {
 		entries, _ := group[hk.event].([]any)
@@ -113,11 +110,7 @@ func (in *initer) antigravityHooks(path string, specs []hookSpec) error {
 // removeAntigravityHooks removes only the exactly matching handlers, deletes
 // an event key it emptied and the group when no key remains, and writes once,
 // only when something was removed.
-func (in *initer) removeAntigravityHooks(path string, specs []hookSpec) error {
-	root, group, present, err := readAntigravityHooks(path, specs)
-	if err != nil {
-		return err
-	}
+func (in *initer) removeAntigravityHooks(path string, specs []hookSpec, root, group map[string]any) error {
 	changed := false
 	for _, hk := range specs {
 		entries, _ := group[hk.event].([]any)
@@ -138,7 +131,7 @@ func (in *initer) removeAntigravityHooks(path string, specs []hookSpec) error {
 			group[hk.event] = kept
 		}
 	}
-	if !present || !changed {
+	if !changed {
 		in.say("  agentbus hooks not present in %s", path)
 		return nil
 	}

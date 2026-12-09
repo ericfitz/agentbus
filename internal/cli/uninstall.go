@@ -127,11 +127,12 @@ func (in *initer) uninstall(h harness) error {
 	in.say("%s:", h.title)
 	hookPath := in.home(h.hookFile)
 	if h.hookFormat == hookFormatAntigravity {
-		if _, _, _, err := readAntigravityHooks(hookPath, h.hooks); err != nil {
+		root, group, err := readAntigravityHooks(hookPath, h.hooks)
+		if err != nil {
 			return err
 		}
 		in.removeMCP(h.mcp)
-		if err := in.removeAntigravityHooks(hookPath, h.hooks); err != nil {
+		if err := in.removeAntigravityHooks(hookPath, h.hooks, root, group); err != nil {
 			return err
 		}
 	} else {

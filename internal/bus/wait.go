@@ -184,6 +184,9 @@ func (b *Bus) Wait(ctx context.Context, as string, channels []string, includeOwn
 		if err != nil {
 			return nil, err
 		}
+		if b.afterPeek != nil {
+			b.afterPeek()
+		}
 		missing, err := b.guardPoll(as)
 		if err != nil {
 			return nil, err
@@ -240,6 +243,9 @@ func (b *Bus) WaitAbove(ctx context.Context, as string, channels []string, inclu
 		msgs, err := b.peek(as, channels, includeOwn, nil, floor)
 		if err != nil {
 			return nil, floor, err
+		}
+		if b.afterPeek != nil {
+			b.afterPeek()
 		}
 		missing, err := b.guardPoll(as)
 		if err != nil {

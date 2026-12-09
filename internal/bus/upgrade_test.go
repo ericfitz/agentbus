@@ -1392,3 +1392,45 @@ func TestWaitSubagentFollowsTopSegment(t *testing.T) {
 		t.Fatalf("subagent of a restarted parent: %v %v", msgs, err)
 	}
 }
+
+// The drain flips to final exactly between a wait's empty peek and the rest of
+// its pass: the wait must deliver the final DM, not report the upgrade first.
+func TestWaitFlipBetweenPeekAndStopDeliversFinalDM(t *testing.T) {
+	for _, name := range []string{"Wait", "WaitAbove"} {
+		t.Run(name, func(t *testing.T) {
+			fastPoll(t)
+			b := newTestBus(t)
+			repo := agentOn(t, b.cfg, "repo", "K1")
+			if _, _, err := b.StartDrain("1"); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := repo.Receive("repo", ReceiveInput{}); err != nil { // the drain DM
+				t.Fatal(err)
+			}
+			sendTo(t, repo, "repo", DMChannel(CoordinatorName), "ready", nil)
+			repo.GuardUpgrade()
+			flipped := false
+			repo.afterPeek = func() {
+				if flipped {
+					return
+				}
+				flipped = true
+				if st, err := b.ForceDrain(); err != nil || st.Phase != DrainFinal {
+					t.Errorf("%+v %v", st, err)
+				}
+			}
+			ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+			defer cancel()
+			var msgs []Message
+			var err error
+			if name == "Wait" {
+				msgs, err = repo.Wait(ctx, "repo", nil, false, nil, 0)
+			} else {
+				msgs, _, err = repo.WaitAbove(ctx, "repo", nil, false, nil, 0)
+			}
+			if err != nil || len(msgs) != 1 || msgs[0].Subject != finalDMSubject {
+				t.Fatalf("want the final DM, got %v %v", msgs, err)
+			}
+		})
+	}
+}

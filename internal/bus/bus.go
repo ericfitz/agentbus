@@ -57,6 +57,9 @@ type Bus struct {
 	guardHarness procs.Ref
 	guardMisses  int
 	upgradeGuard bool // GuardUpgrade was called
+	// afterPeek is a test seam: Wait and WaitAbove call it right after each
+	// peek, so a test can change the world between the peek and what follows.
+	afterPeek func()
 	// remembered is the row this process last wrote for each name it
 	// registered, so it can put a swept row back (ADR 0022). Guarded by
 	// rememberedMu: Heartbeat runs on a background goroutine.

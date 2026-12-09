@@ -14,6 +14,7 @@ import (
 	"github.com/charmbracelet/bubbles/viewport"
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/ericfitz/agentbus/internal/bus"
+	"github.com/ericfitz/agentbus/internal/cli"
 	"github.com/ericfitz/agentbus/internal/config"
 )
 
@@ -28,6 +29,7 @@ const (
 	modeConfirmChannel // d on the channel list; y deletes, anything else cancels
 	modeAssign         // a in a task list: pick who the cursor task goes to
 	modeConfirmMemory  // x, R or f on a memory row; y deletes, restores or clears the flag, anything else cancels
+	modeUpgrade        // U: the coordinated-upgrade drain; y starts one, F then y forces, C then y cancels
 )
 
 // pane is the focused main-screen region; tab and shift+tab cycle them
@@ -141,6 +143,8 @@ type Model struct {
 	}
 	health     healthState
 	helpScroll int
+	upgrade    upgradeState
+	install    cli.InstallMechanism // how this agentbus was installed, for the upgrade overlay's hint
 }
 
 func New(c *client, th Theme) Model {
@@ -182,6 +186,7 @@ func New(c *client, th Theme) Model {
 		compose:      ta,
 		now:          wallNow,
 		startedAt:    wallNow(),
+		install:      cli.CurrentInstall(),
 	}
 }
 
@@ -239,6 +244,8 @@ func (m Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		cmds = append(cmds, m.statusCmd(), statusTick(), m.loadMemStats(m.selName()))
 	case statusMsg:
 		cmds = append(cmds, m.onStatus(msg))
+	case upgradeMsg:
+		cmds = append(cmds, m.onUpgrade(msg))
 	case statusHistoryMsg:
 		m.onStatusHistory(msg)
 	case subscribedMsg:
@@ -402,6 +409,8 @@ func (m Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		cmds = append(cmds, m.updateAssign(msg))
 	case modeConfirmMemory:
 		cmds = append(cmds, m.updateConfirmMemory(msg))
+	case modeUpgrade:
+		cmds = append(cmds, m.updateUpgrade(msg))
 	}
 	// A draft lives only on the cursor row of the focused task pane (ADR
 	// 0011 decision 2): whatever the message above did, if that is no longer
@@ -684,6 +693,8 @@ func (m *Model) updateNormal(msg tea.Msg) tea.Cmd {
 		return m.resizeRail(-railStep)
 	case ">":
 		return m.resizeRail(railStep)
+	case "U":
+		return m.openUpgrade()
 	case "h":
 		return m.openHealth()
 	case "?":

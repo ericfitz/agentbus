@@ -311,6 +311,8 @@ func (m Model) View() string {
 		return m.viewHelp()
 	case modeAssign:
 		return m.viewAssign()
+	case modeUpgrade:
+		return m.viewUpgrade()
 	}
 	dim := m.theme.Style(m.theme.Dim)
 	header := m.renderHeader()
@@ -1043,6 +1045,10 @@ func (m Model) renderStatusBar() string {
 	sumStyle := th.Style(th.Warn)
 	if len(ps) == 0 {
 		sumStyle = th.Style(th.Health)
+	}
+	if badge := m.upgradeBadge(); badge != "" {
+		summary = badge + "  " + summary
+		sumStyle = th.Style(th.Warn)
 	}
 	help := m.hints("h", "health", "?", "help", "/", "search", "q", "quit")
 	if m.mode == modeInsert {

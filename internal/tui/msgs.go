@@ -71,8 +71,13 @@ type (
 		err     error
 	}
 	configEditedMsg struct{ err error }
-	toastClearMsg   struct{ seq int }
-	subscribedMsg   struct {
+	// upgradeMsg is the result of a drain start, force or cancel.
+	upgradeMsg struct {
+		st  bus.DrainStatus
+		err error
+	}
+	toastClearMsg struct{ seq int }
+	subscribedMsg struct {
 		channel string
 		err     error
 	}

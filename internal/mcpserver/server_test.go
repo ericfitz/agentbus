@@ -1783,3 +1783,38 @@ func TestBackgroundLoopsTickTakesLease(t *testing.T) {
 	wg.Wait()
 	_ = b.Close()
 }
+
+func TestRegisterRefusedDuringDrainEnvelope(t *testing.T) {
+	cfg := config.Default()
+	cfg.DataDirectory = t.TempDir()
+	cs, stranger := sessionOn(t, cfg), sessionOn(t, cfg)
+	if reg, _ := call(t, cs, "register", map[string]any{"name": "Sam"}); reg["as"] != "Sam" {
+		t.Fatal(reg)
+	}
+	ctl, err := bus.Open(cfg, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = ctl.Close() })
+	if _, _, err := ctl.StartDrain("1"); err != nil { // Sam never replies: the drain stays open
+		t.Fatal(err)
+	}
+	_, res := call(t, stranger, "register", map[string]any{"name": "Kim"})
+	if !res.IsError {
+		t.Fatalf("expected a tool error, got %+v", res)
+	}
+	var env struct {
+		Code      string `json:"code"`
+		Message   string `json:"message"`
+		Retryable bool   `json:"retryable"`
+	}
+	if err := json.Unmarshal([]byte(res.Content[0].(*mcp.TextContent).Text), &env); err != nil {
+		t.Fatal(err)
+	}
+	if env.Code != "upgrade_in_progress" || !env.Retryable || !strings.Contains(env.Message, "phase draining") {
+		t.Fatalf("envelope %+v", env)
+	}
+	if reg, _ := call(t, cs, "register", map[string]any{"name": "Sam"}); reg["as"] != "Sam" {
+		t.Fatalf("a participant's own register was refused: %v", reg)
+	}
+}

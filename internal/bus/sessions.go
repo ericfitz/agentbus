@@ -261,6 +261,11 @@ func (b *Bus) RegisterSession(o RegisterOptions) (Registration, error) {
 	if keyed && !ValidSessionKey(o.SessionKey) {
 		return Registration{}, errf("validation", false, "invalid session key")
 	}
+	// A drain that is due moves on before the gate reads it, so a stale
+	// drain nobody polled does not refuse a register.
+	if err := b.advanceDrain(); err != nil {
+		return Registration{}, err
+	}
 	now := b.nowMs()
 	tx, err := b.db.Begin()
 	if err != nil {
@@ -273,6 +278,9 @@ func (b *Bus) RegisterSession(o RegisterOptions) (Registration, error) {
 	}
 	if _, err := tx.Exec("DELETE FROM sessions WHERE heartbeat < ?", cutoff); err != nil {
 		return Registration{}, internal(err)
+	}
+	if err := b.drainGate(tx, o, keyed); err != nil {
+		return Registration{}, err
 	}
 	gen, err := resetGeneration(tx)
 	if err != nil {

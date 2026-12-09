@@ -333,4 +333,65 @@ func TestIdentityHookOpensBusOnce(t *testing.T) {
 			t.Errorf("%s: %d opens, %d harness lookups; want 1 and 1", name, opens, finds)
 		}
 	}
+	// agentbus identity with no stdin is the same hook with an empty input.
+	opens, finds = 0, 0
+	if err := identity(&cfg, dir, io.Discard, io.Discard); err != nil {
+		t.Fatal(err)
+	}
+	if opens != 1 || finds != 1 {
+		t.Errorf("identity: %d opens, %d harness lookups; want 1 and 1", opens, finds)
+	}
+}
+
+func TestSessionStartDuringDrain(t *testing.T) {
+	cfg, cwd, first, _, b := twoSessions(t) // first: harness 100, second: harness 200
+	if _, _, err := b.StartDrain("1"); err != nil {
+		t.Fatal(err)
+	}
+	keyRow(t, cfg, first, "K1")
+	own := procs.Ref{Pid: 100, Start: 1}
+	stranger := procs.Ref{Pid: 300, Start: 3}
+	hook := func(h procs.Ref, hi HookInput) string {
+		setHarness(t, h, nil)
+		hi.Cwd = cwd
+		return runIdentityHook(t, cfg, hi)
+	}
+
+	if got := hook(stranger, HookInput{SessionID: "KNEW", Source: "startup"}); got != upgradeHookLine {
+		t.Fatalf("unknown key: %q", got)
+	}
+	if n := handoffCount(t, cfg); n != 0 {
+		t.Fatalf("%d handoffs written for a refused start", n)
+	}
+	if got := hook(stranger, HookInput{SessionID: "K1", Source: "startup"}); got != identityLineKeyed(first, "K1") {
+		t.Fatalf("bound key: %q", got)
+	}
+	if _, ok := handoffFor(t, cfg, "K1"); !ok {
+		t.Fatal("no handoff for a participant's key")
+	}
+	if got := hook(own, HookInput{SessionID: "KCLEAR", Source: "clear"}); got != identityLineKeyed(first, "KCLEAR") {
+		t.Fatalf("clear from a participant's harness: %q", got)
+	}
+	if _, ok := handoffFor(t, cfg, "KCLEAR"); !ok {
+		t.Fatal("no handoff for a clear from a participant")
+	}
+	if got := hook(own, HookInput{}); got != identityLine(first) {
+		t.Fatalf("no stdin from a participant's harness: %q", got)
+	}
+	if got := hook(stranger, HookInput{}); got != upgradeHookLine {
+		t.Fatalf("no stdin from another harness: %q", got)
+	}
+	// agentbus identity (no stdin) goes through the same gate.
+	setHarness(t, stranger, nil)
+	var out bytes.Buffer
+	if err := identity(&cfg, cwd, &out, io.Discard); err != nil || out.String() != upgradeHookLine {
+		t.Fatalf("identity: %q %v", out.String(), err)
+	}
+	// No drain: the stranger gets the ordinary instruction.
+	if _, _, err := b.CancelDrain(); err != nil {
+		t.Fatal(err)
+	}
+	if got := hook(stranger, HookInput{SessionID: "KNEW", Source: "startup"}); got == upgradeHookLine || got == "" {
+		t.Fatalf("after cancel: %q", got)
+	}
 }

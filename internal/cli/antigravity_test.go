@@ -13,6 +13,7 @@ import (
 
 	"github.com/ericfitz/agentbus/internal/bus"
 	"github.com/ericfitz/agentbus/internal/config"
+	"github.com/ericfitz/agentbus/internal/procs"
 )
 
 const (
@@ -235,5 +236,32 @@ func TestUnparkAntigravity(t *testing.T) {
 		if got := !e.b.Parked("repo-a"); got != c.unparked {
 			t.Errorf("%s: unparked = %v, want %v", name, got, c.unparked)
 		}
+	}
+}
+
+func TestAntigravitySessionStartDuringDrain(t *testing.T) {
+	e := newAgyEnv(t)
+	setHarness(t, procs.Ref{Pid: 999, Start: 9}, nil)
+	if _, _, err := e.b.StartDrain("1"); err != nil { // repo-a is a participant that never replies
+		t.Fatal(err)
+	}
+	root := t.TempDir()
+	run := func(id string) string {
+		var out, warn bytes.Buffer
+		IdentityAntigravity(&e.cfg, HookInput{HookEventName: "SessionStart", ConversationID: id, RootConversationID: id, Cwd: root, WorkspacePaths: []string{root}}, true, &out, &warn)
+		return out.String()
+	}
+	want := `{"injectSteps":[{"systemMessage":{"systemMessage":` + jsonString(t, upgradeHookLine) + `}}]}`
+	if got := run("ROOTNEW"); got != want {
+		t.Fatalf("unknown key: %q, want %q", got, want)
+	}
+	if _, found, err := e.b.HookHandoffFor("ROOTNEW"); err != nil || found {
+		t.Fatalf("handoff written during a drain: %v %v", found, err)
+	}
+	if got := run("ROOT"); got == want || got == "" {
+		t.Fatalf("a participant's own key got %q", got)
+	}
+	if _, found, _ := e.b.HookHandoffFor("ROOT"); !found {
+		t.Fatal("no handoff for the participant's key")
 	}
 }

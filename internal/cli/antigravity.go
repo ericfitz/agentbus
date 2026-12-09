@@ -90,6 +90,10 @@ func IdentityAntigravity(cfg *config.Config, hi HookInput, ok bool, out, warn io
 	if herr != nil {
 		h = procs.Ref{}
 	}
+	if drainRefuses(b, hi.RootConversationID, h) {
+		agyInject(out, upgradeHookLine)
+		return
+	}
 	if name, bound := bindSessionStart(b, h, hi.RootConversationID, cwd, hi.WorkspacePaths, hi.Source, warn); bound {
 		agyInject(out, identityLineKeyed(name, hi.RootConversationID))
 	}

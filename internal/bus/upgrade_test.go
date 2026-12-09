@@ -1,6 +1,7 @@
 package bus
 
 import (
+	"errors"
 	"io"
 	"log/slog"
 	"reflect"
@@ -793,5 +794,207 @@ func TestDrainedBoundary(t *testing.T) {
 	b.openedAt = st.FinalAt + 1
 	if b.Drained() {
 		t.Fatal("OpenedAt == FinalAt+1 must not count as drained")
+	}
+}
+
+// gateWorld is a bus in a drain: repo (keyless) and kp (key K1) are
+// participants that stay put, api (key K2) never replies so the drain stays
+// open, and eric is the TUI.
+type gateWorld struct {
+	b, repo, kp, api, tui *Bus
+}
+
+func newGateWorld(t *testing.T, phase DrainPhase) gateWorld {
+	t.Helper()
+	b := newTestBus(t)
+	w := gateWorld{b: b,
+		repo: agentOn(t, b.cfg, "repo", ""),
+		kp:   agentOn(t, b.cfg, "kp", "K1"),
+		api:  agentOn(t, b.cfg, "api", "K2"),
+		tui:  agentCtxOn(t, b.cfg, "eric", "", TUIContext),
+	}
+	if _, _, err := b.StartDrain("1"); err != nil {
+		t.Fatal(err)
+	}
+	if phase == DrainFinal {
+		if _, err := b.ForceDrain(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return w
+}
+
+func wantUpgradeRefusal(t *testing.T, err error, phase DrainPhase) {
+	t.Helper()
+	var e *Error
+	if !errors.As(err, &e) || e.Code != "upgrade_in_progress" || !e.Retryable || !strings.Contains(e.Message, "(phase "+string(phase)+")") {
+		t.Fatalf("want upgrade_in_progress naming %s, got %v", phase, err)
+	}
+}
+
+func TestRegisterGateDuringDrain(t *testing.T) {
+	for _, phase := range []DrainPhase{DrainDraining, DrainFinal} {
+		t.Run(string(phase), func(t *testing.T) {
+			allowed := map[string]func(t *testing.T, w gateWorld) error{
+				"tui": func(t *testing.T, w gateWorld) error {
+					_, err := otherBus(t, w.b.cfg).RegisterSession(RegisterOptions{Name: "eric2", Context: TUIContext, Resume: true})
+					return err
+				},
+				"subagent of a participant": func(t *testing.T, w gateWorld) error {
+					_, err := w.repo.RegisterSession(RegisterOptions{Name: "impl", Parent: "repo", Context: "repo", Resume: true})
+					return err
+				},
+				"keyed, live row holds the key": func(t *testing.T, w gateWorld) error {
+					_, err := otherBus(t, w.b.cfg).RegisterSession(RegisterOptions{Name: "kp", Context: "repo", Resume: true, SessionKey: "K1"})
+					return err
+				},
+				"keyed, binding names the participant": func(t *testing.T, w gateWorld) error {
+					if err := w.kp.EndSessions(); err != nil {
+						t.Fatal(err)
+					}
+					_, err := otherBus(t, w.b.cfg).RegisterSession(RegisterOptions{Name: "kp", Context: "repo", Resume: true, SessionKey: "K1"})
+					return err
+				},
+				"keyed, clear on this process's participant row": func(t *testing.T, w gateWorld) error {
+					_, err := w.kp.RegisterSession(RegisterOptions{Name: "kp", Context: "repo", Resume: true, SessionKey: "K9", Clear: true})
+					return err
+				},
+				"keyed, clear on new key": func(t *testing.T, w gateWorld) error {
+					_, err := w.kp.RegisterSession(RegisterOptions{Name: "kp", Context: "repo", Resume: true, SessionKey: "K9", ClearOnNewKey: true})
+					return err
+				},
+				"keyless, this process owns the participant row": func(t *testing.T, w gateWorld) error {
+					_, err := w.repo.RegisterSession(RegisterOptions{Name: "repo", Context: "repo", Resume: true})
+					return err
+				},
+			}
+			for name, f := range allowed {
+				t.Run("allow "+name, func(t *testing.T) {
+					if err := f(t, newGateWorld(t, phase)); err != nil {
+						t.Fatal(err)
+					}
+				})
+			}
+			refused := map[string]func(t *testing.T, w gateWorld) error{
+				"a new keyless name": func(t *testing.T, w gateWorld) error {
+					_, err := otherBus(t, w.b.cfg).RegisterSession(RegisterOptions{Name: "stranger", Context: "repo", Resume: true})
+					return err
+				},
+				"a keyless name another process holds": func(t *testing.T, w gateWorld) error {
+					_, err := otherBus(t, w.b.cfg).RegisterSession(RegisterOptions{Name: "repo", Context: "repo", Resume: true})
+					return err
+				},
+				"a subagent of a non-participant": func(t *testing.T, w gateWorld) error {
+					_, err := otherBus(t, w.b.cfg).RegisterSession(RegisterOptions{Name: "impl", Parent: "ghost", Context: "repo", Resume: true})
+					return err
+				},
+				"a participant renaming itself (keyless)": func(t *testing.T, w gateWorld) error {
+					_, err := w.repo.RegisterSession(RegisterOptions{Name: "repo2", Context: "repo", Resume: true, Rename: true})
+					return err
+				},
+				"a participant renaming itself (keyed)": func(t *testing.T, w gateWorld) error {
+					_, err := w.kp.RegisterSession(RegisterOptions{Name: "kp2", Context: "repo", Resume: true, SessionKey: "K1", Rename: true})
+					return err
+				},
+				"a participant renaming itself (clear)": func(t *testing.T, w gateWorld) error {
+					_, err := w.kp.RegisterSession(RegisterOptions{Name: "kp2", Context: "repo", Resume: true, SessionKey: "K9", Clear: true, Rename: true})
+					return err
+				},
+				"a bound key under another name": func(t *testing.T, w gateWorld) error {
+					if err := w.kp.EndSessions(); err != nil {
+						t.Fatal(err)
+					}
+					_, err := otherBus(t, w.b.cfg).RegisterSession(RegisterOptions{Name: "kp2", Context: "repo", Resume: true, SessionKey: "K1"})
+					return err
+				},
+				"clear from a process that owns no participant row": func(t *testing.T, w gateWorld) error {
+					o := otherBus(t, w.b.cfg)
+					if _, err := o.RegisterSession(RegisterOptions{Name: "t", Context: TUIContext, Resume: true}); err != nil {
+						t.Fatal(err)
+					}
+					_, err := o.RegisterSession(RegisterOptions{Name: "kp", Context: "repo", Resume: true, SessionKey: "K9", Clear: true})
+					return err
+				},
+			}
+			for name, f := range refused {
+				t.Run("refuse "+name, func(t *testing.T) {
+					wantUpgradeRefusal(t, f(t, newGateWorld(t, phase)), phase)
+				})
+			}
+			t.Run("refuse a new keyed name with an unknown key", func(t *testing.T) {
+				w := newGateWorld(t, phase)
+				o := otherBus(t, w.b.cfg)
+				h := putHandoff(t, o, "K7")
+				_, err := o.RegisterSession(RegisterOptions{Name: "repo3", Context: "repo", Resume: true, SessionKey: "K7", ConsumeHandoff: h.CreatedAt})
+				wantUpgradeRefusal(t, err, phase)
+				if n := handoffCount(t, o, "K7"); n != 1 {
+					t.Fatalf("%d handoffs left, want 1", n)
+				}
+				if n := countRows(t, o, "SELECT count(*) FROM sessions WHERE sender='repo3' OR session_key='K7'"); n != 0 {
+					t.Fatalf("%d session rows written", n)
+				}
+				if n := countRows(t, o, "SELECT count(*) FROM session_bindings WHERE session_key='K7'"); n != 0 {
+					t.Fatalf("%d bindings written", n)
+				}
+			})
+		})
+	}
+}
+
+func TestRegisterInFinalIsANewSession(t *testing.T) {
+	b := newTestBus(t)
+	old := agentOn(t, b.cfg, "kp", "K1")
+	agentOn(t, b.cfg, "api", "K2") // an old row keeps final open
+	if _, _, err := b.StartDrain("1"); err != nil {
+		t.Fatal(err)
+	}
+	st, err := b.ForceDrain()
+	if err != nil || st.Phase != DrainFinal {
+		t.Fatalf("%+v %v", st, err)
+	}
+	if err := old.EndSessions(); err != nil {
+		t.Fatal(err)
+	}
+	later := time.UnixMilli(st.FinalAt + 5000)
+	re := otherBus(t, b.cfg)
+	re.Now = func() time.Time { return later }
+	re.openedAt = st.FinalAt + 1
+	if reg, err := re.RegisterSession(RegisterOptions{Name: "kp", Context: "repo", Resume: true, SessionKey: "K1"}); err != nil || reg.Sender != "kp" {
+		t.Fatalf("%+v %v", reg, err)
+	}
+	if re.Drained() {
+		t.Fatal("the new process counts as drained")
+	}
+	old.openedAt = st.FinalAt - 10
+	if !old.Drained() {
+		t.Fatal("the old process is not drained")
+	}
+	if _, err := b.db.Exec("DELETE FROM sessions WHERE sender='api'"); err != nil {
+		t.Fatal(err)
+	}
+	got, err := re.DrainStatus()
+	if err != nil || got.Phase != DrainNone {
+		t.Fatalf("%+v %v", got, err)
+	}
+}
+
+func TestRegisterAdvancesAStaleDrain(t *testing.T) {
+	b := newTestBus(t)
+	repo := agentOn(t, b.cfg, "repo", "")
+	st, _, err := b.StartDrain("1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := repo.EndSessions(); err != nil {
+		t.Fatal(err)
+	}
+	// Nothing polls; the deadline passes.
+	re := otherBus(t, b.cfg)
+	re.Now = func() time.Time { return time.UnixMilli(st.DeadlineAt + 1000) }
+	if _, err := re.RegisterSession(RegisterOptions{Name: "unrelated", Context: "repo", Resume: true}); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := re.DrainStatus(); err != nil || got.Phase != DrainNone {
+		t.Fatalf("%+v %v", got, err)
 	}
 }

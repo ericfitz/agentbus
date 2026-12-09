@@ -38,6 +38,20 @@ func identity(cfg *config.Config, cwd string, out, warn io.Writer) error {
 // openHookBus opens the bus for IdentityHook. Tests replace it to count opens.
 var openHookBus = bus.Open
 
+// upgradeHookLine is what a SessionStart hook prints, in place of the
+// registration instruction, while a drain refuses new sessions.
+const upgradeHookLine = "Agentbus: an upgrade is in progress, so do not register now; new sessions cannot join until it finishes. Tell the user, and register when \"agentbus upgrade --status\" reports no drain.\n"
+
+// drainRefuses reports whether a drain turns this SessionStart away. The
+// hooks fail open: a read error behaves as no drain.
+func drainRefuses(b *bus.Bus, key string, h procs.Ref) bool {
+	if !bus.ValidSessionKey(key) {
+		key = ""
+	}
+	_, admit, err := b.DrainAdmitsHook(key, h)
+	return err == nil && !admit
+}
+
 // IdentityHook is the SessionStart hook with its stdin read (spec 3.2). With
 // a valid session id and a bus that opens, it hands the workspace to
 // register through hook_handoffs and prints the instruction naming the
@@ -65,6 +79,10 @@ func IdentityHook(cfg *config.Config, hi HookInput, cwd string, out, warn io.Wri
 	h, herr := findHarness()
 	if herr != nil {
 		h = procs.Ref{}
+	}
+	if drainRefuses(b, hi.SessionID, h) {
+		_, err := fmt.Fprint(out, upgradeHookLine)
+		return err
 	}
 	if bus.ValidSessionKey(hi.SessionID) {
 		if name, ok := bindSessionStart(b, h, hi.SessionID, cwd, hi.WorkspacePaths, hi.Source, warn); ok {

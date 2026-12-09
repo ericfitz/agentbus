@@ -2,10 +2,13 @@ package bus
 
 import (
 	"database/sql"
+	"errors"
 	"fmt"
 	"runtime"
 	"strings"
 	"time"
+
+	"github.com/ericfitz/agentbus/internal/procs"
 )
 
 // CoordinatorName is the identity a coordinated upgrade speaks as. It is
@@ -547,4 +550,162 @@ func replyLine(s string) string {
 		line = string(rs[:maxReplyRunes])
 	}
 	return strings.TrimSpace(line)
+}
+
+// upgradeRefusal is the register refusal during a drain.
+func upgradeRefusal(phase DrainPhase) error {
+	return errf("upgrade_in_progress", true, "agentbus is upgrading (phase %s): new sessions cannot register until it finishes. Tell the user. \"agentbus upgrade --status\" shows progress; register again when it reports no drain.", phase)
+}
+
+// participantForKey is the one key-to-participant predicate: the participant
+// a conversation's session key names, through its live top-level row (live
+// true) or else through session_bindings. found is false when neither names
+// a participant.
+func (b *Bus) participantForKey(q dbOrTx, key string) (sender string, live, found bool, err error) {
+	if key == "" {
+		return "", false, false, nil
+	}
+	cutoff, err := b.liveCutoff(q)
+	if err != nil {
+		return "", false, false, err
+	}
+	var l int
+	err = q.QueryRow(`SELECT sender, live FROM (
+  SELECT s.sender AS sender, 1 AS live FROM sessions s JOIN upgrade_participants p ON p.sender=s.sender
+    WHERE s.session_key=? AND instr(s.sender,'/')=0 AND s.heartbeat >= ?
+  UNION ALL
+  SELECT sb.sender, 0 FROM session_bindings sb JOIN upgrade_participants p ON p.sender=sb.sender
+    WHERE sb.session_key=?) ORDER BY live DESC LIMIT 1`, key, cutoff, key).Scan(&sender, &l)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", false, false, nil
+	}
+	if err != nil {
+		return "", false, false, internal(err)
+	}
+	return sender, l == 1, true, nil
+}
+
+// isParticipant reports whether sender is in the drain's participant set.
+func isParticipant(q queryRower, sender string) (bool, error) {
+	var n int
+	if err := q.QueryRow("SELECT count(*) FROM upgrade_participants WHERE sender=?", sender).Scan(&n); err != nil {
+		return false, internal(err)
+	}
+	return n > 0, nil
+}
+
+// drainGate refuses a register that a drain does not admit (phases draining
+// and final). Called inside RegisterSession's transaction, after the stale
+// rows are deleted and before anything is written, so a refusal leaves the
+// handoff, bindings and rows untouched.
+func (b *Bus) drainGate(tx *sql.Tx, o RegisterOptions, keyed bool) error {
+	r, err := readDrainRow(tx)
+	if err != nil {
+		return err
+	}
+	if r.phase == DrainNone || o.Context == TUIContext {
+		return nil
+	}
+	refuse := upgradeRefusal(r.phase)
+	if o.Parent != "" {
+		top, _, _ := strings.Cut(o.Parent, "/")
+		ok, err := isParticipant(tx, top)
+		if err != nil {
+			return err
+		}
+		if !ok {
+			return refuse
+		}
+		return nil
+	}
+	if keyed {
+		sender, live, found, err := b.participantForKey(tx, o.SessionKey)
+		if err != nil {
+			return err
+		}
+		if found {
+			// A register under another name would mint a name outside the
+			// participant set; a live row's own rename is refused likewise.
+			if o.Name != sender && (o.Rename || !live) {
+				return refuse
+			}
+			return nil
+		}
+		if !o.Clear && !o.ClearOnNewKey {
+			return refuse
+		}
+		// registerKeyed takes case 4 only when no row holds the key.
+		var held int
+		if err := tx.QueryRow("SELECT count(*) FROM sessions WHERE instr(sender,'/')=0 AND context<>? AND session_key=?", TUIContext, o.SessionKey).Scan(&held); err != nil {
+			return internal(err)
+		}
+		if held > 0 {
+			return refuse
+		}
+		// The same predecessor registerKeyed picks (case 4).
+		q := "SELECT sender FROM sessions WHERE instr(sender,'/')=0 AND context<>? AND owner=?"
+		if !o.Clear {
+			q += " AND session_key<>''"
+		}
+		var pred string
+		err = tx.QueryRow(q+" ORDER BY registered_at DESC, sender LIMIT 1", TUIContext, b.owner).Scan(&pred)
+		if errors.Is(err, sql.ErrNoRows) {
+			return refuse
+		}
+		if err != nil {
+			return internal(err)
+		}
+		ok, err := isParticipant(tx, pred)
+		if err != nil {
+			return err
+		}
+		if !ok || (o.Rename && o.Name != pred) {
+			return refuse
+		}
+		return nil
+	}
+	// Keyless: this process already owns the row named Name, and it is in P.
+	var n int
+	if err := tx.QueryRow("SELECT count(*) FROM sessions s JOIN upgrade_participants p ON p.sender=s.sender WHERE s.sender=? AND s.owner=? AND instr(s.sender,'/')=0", o.Name, b.owner).Scan(&n); err != nil {
+		return internal(err)
+	}
+	if n == 0 {
+		return refuse
+	}
+	return nil
+}
+
+// DrainAdmitsHook reports whether a SessionStart hook for sessionKey and
+// harness h may hand a workspace to register: always when no drain runs, else
+// only for a participant (its key's live row or binding, or the live
+// top-level row of harness h, is in the participant set). The caller treats
+// an error as no drain.
+func (b *Bus) DrainAdmitsHook(sessionKey string, h procs.Ref) (phase DrainPhase, admit bool, err error) {
+	if err := b.advanceDrain(); err != nil {
+		return DrainNone, true, err
+	}
+	r, err := readDrainRow(b.db)
+	if err != nil {
+		return DrainNone, true, err
+	}
+	if r.phase == DrainNone {
+		return r.phase, true, nil
+	}
+	if _, _, found, err := b.participantForKey(b.db, sessionKey); err != nil {
+		return r.phase, true, err
+	} else if found {
+		return r.phase, true, nil
+	}
+	name, err := b.IdentityForHarness(h)
+	if err != nil {
+		return r.phase, true, err
+	}
+	if name != "" {
+		ok, err := isParticipant(b.db, name)
+		if err != nil {
+			return r.phase, true, err
+		}
+		return r.phase, ok, nil
+	}
+	return r.phase, false, nil
 }

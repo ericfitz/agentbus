@@ -402,3 +402,115 @@ func TestHeartbeatKeepsBindingOfLiveOwner(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+// Issue #68: a process that holds two keyed conversations cannot tell which
+// one a keyless register means; it is refused and nothing is written.
+func TestKeylessRegisterWithTwoConversations(t *testing.T) {
+	b := newTestBus(t)
+	keyed(t, b, "repo", "A")
+	keyed(t, b, "repo2", "B")
+	const want = "this process holds 2 conversations (repo, repo2), each registered with a session_key, so a register without session_key cannot tell which one you are. Register with the session_key from your session-start instructions."
+	for _, c := range []struct {
+		name   string
+		rename bool
+	}{{"repo", false}, {"other", false}, {"other", true}} {
+		for range 2 { // the same arguments give the same refusal
+			_, err := b.RegisterWithClient(c.name, "", "c", true, c.rename, "", "")
+			if errCode(err) != "validation" || err == nil || !strings.Contains(err.Error(), want) {
+				t.Fatalf("%+v: %v", c, err)
+			}
+		}
+		if n := countRows(t, b, "SELECT count(*) FROM sessions WHERE instr(sender,'/')=0 AND session_key IN ('A','B')"); n != 2 {
+			t.Fatalf("%+v: rows = %d", c, n)
+		}
+		if s, _, _ := binding(t, b, "A"); s != "repo" {
+			t.Fatal(s)
+		}
+		if s, _, _ := binding(t, b, "B"); s != "repo2" {
+			t.Fatal(s)
+		}
+	}
+	// A subagent of a conversation is not a keyless top-level register.
+	if _, err := b.RegisterWithClient("sub", "repo", "c", true, false, "", ""); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestKeylessRenameRetiresDroppedBinding(t *testing.T) {
+	b := newTestBus(t)
+	keyed(t, b, "repo", "A")
+	if _, err := b.RegisterWithClient("other", "", "c", true, true, "", ""); err != nil {
+		t.Fatal(err)
+	}
+	if n := countRows(t, b, "SELECT count(*) FROM sessions WHERE sender='repo'"); n != 0 {
+		t.Fatal("repo survives")
+	}
+	if n := countRows(t, b, "SELECT count(*) FROM session_bindings WHERE session_key='A'"); n != 0 {
+		t.Fatalf("binding survives: %d", n)
+	}
+	if err := b.Heartbeat(); err != nil {
+		t.Fatal(err)
+	}
+	if n := countRows(t, b, "SELECT count(*) FROM session_bindings WHERE session_key='A'"); n != 0 {
+		t.Fatalf("binding back after heartbeat: %d", n)
+	}
+}
+
+func TestKeylessOverAnotherOwnersKeyedRow(t *testing.T) {
+	a := newTestBus(t)
+	keyed(t, a, "repo", "A")
+	p2 := openOther(t, a)
+	r, err := p2.RegisterWithClient("repo", "", "c", true, false, "", "")
+	if err != nil || r.Sender != "repo2" {
+		t.Fatal(r, err)
+	}
+	var k string
+	if err := a.db.QueryRow("SELECT session_key FROM sessions WHERE sender='repo'").Scan(&k); err != nil || k != "A" {
+		t.Fatal(k, err)
+	}
+	if s, o, _ := binding(t, a, "A"); s != "repo" || o != a.owner {
+		t.Fatal(s, o)
+	}
+}
+
+func TestClearOnNewKeyWithTwoConversations(t *testing.T) {
+	cl := func(o *RegisterOptions) { o.ClearOnNewKey = true }
+	b := newTestBus(t)
+	keyed(t, b, "repo", "A")
+	keyed(t, b, "repo2", "B")
+	if r := keyed(t, b, "repo", "C", cl); r.Sender != "repo3" {
+		t.Fatal(r)
+	}
+	if n := countRows(t, b, "SELECT count(*) FROM sessions WHERE session_key IN ('A','B','C')"); n != 3 {
+		t.Fatal(n)
+	}
+	if s, o, _ := binding(t, b, "A"); s != "repo" || o != b.owner {
+		t.Fatal("A retired", s, o)
+	}
+	// One conversation held: the agy CLI case still takes over the row.
+	c := newTestBus(t)
+	keyed(t, c, "repo", "A")
+	if r := keyed(t, c, "repo", "B", cl); r.Sender != "repo" {
+		t.Fatal(r)
+	}
+	if n := countRows(t, c, "SELECT count(*) FROM sessions WHERE instr(sender,'/')=0"); n != 1 {
+		t.Fatal(n)
+	}
+}
+
+func TestHeartbeatSkipsOrphanBindings(t *testing.T) {
+	b := newTestBus(t)
+	old := b.nowMs() - int64(b.cfg.CursorIdleHours+1)*3_600_000
+	mustExec(t, b.db, "INSERT INTO session_bindings(session_key,sender,owner,binding_epoch,updated_at) VALUES('orphan','Gone',?,1,?)", b.owner, old)
+	if err := b.Heartbeat(); err != nil {
+		t.Fatal(err)
+	}
+	var at int64
+	if err := b.db.QueryRow("SELECT updated_at FROM session_bindings WHERE session_key='orphan'").Scan(&at); err != nil || at != old {
+		t.Fatal(at, old, err)
+	}
+	b.Tick(context.Background())
+	if n := countRows(t, b, "SELECT count(*) FROM session_bindings WHERE session_key='orphan'"); n != 0 {
+		t.Fatal("orphan binding not pruned")
+	}
+}

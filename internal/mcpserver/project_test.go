@@ -474,3 +474,30 @@ func TestRegisterUnseenKeyUsesStartupDirectory(t *testing.T) {
 		t.Fatalf("subscribed = %v", got)
 	}
 }
+
+// Issue #68: two keyed conversations in one process; a keyless register
+// through the tool is a validation error, not a rename of a sibling.
+func TestRegisterToolKeylessInSharedProcess(t *testing.T) {
+	start := repoDir(t, "repo", "")
+	t.Chdir(start)
+	e := newProjEnv(t)
+	reg, res := call(t, e.cs, "register", map[string]any{"session_key": "K1", "name": "repo"})
+	mustOK(t, reg, res)
+	reg, res = call(t, e.cs, "register", map[string]any{"session_key": "K2", "name": "repo2"})
+	mustOK(t, reg, res)
+	for _, args := range []map[string]any{{"name": "repo"}, {"name": "other", "rename": true}} {
+		_, res = call(t, e.cs, "register", args)
+		text := ""
+		if res != nil && len(res.Content) > 0 {
+			if tc, ok := res.Content[0].(*mcp.TextContent); ok {
+				text = tc.Text
+			}
+		}
+		if res == nil || !res.IsError || !strings.Contains(text, "validation") || !strings.Contains(text, "this process holds 2 conversations (repo, repo2)") {
+			t.Fatalf("%v: %v %s", args, res, text)
+		}
+	}
+	if n := e.count(t, "SELECT count(*) FROM sessions WHERE instr(sender,'/')=0 AND session_key<>''"); n != 2 {
+		t.Fatalf("rows = %d", n)
+	}
+}

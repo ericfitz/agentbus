@@ -445,12 +445,45 @@ func (b *Bus) RegisterSession(o RegisterOptions) (Registration, error) {
 	return reg, nil
 }
 
+// registerRefusal is the ADR 0025 decision 8 refusal: a process that already
+// holds the top-level name held is asked to register name without rename.
+func registerRefusal(held, name string) *Error {
+	return errf("validation", false, "this session is already registered as %q; keep using %q. A subagent registers with parent=%q. Pass rename=true only to rename %q to %q on purpose (it ends %q)", held, held, held, held, name, held)
+}
+
 // registerKeyless is cases 6 and 7: ADR 0025 behavior, unchanged.
 func (b *Bus) registerKeyless(tx *sql.Tx, o RegisterOptions, now int64) (display string, reused bool, dropped []string, err error) {
 	name, parent, context, rename, harness, harnessVersion := o.Name, o.Parent, o.Context, o.Rename, o.Harness, o.HarnessVersion
 	base, sep := name, ""
 	if parent != "" {
 		base, sep = parent+"/"+name, "-"
+	}
+	// A process that holds several keyed conversations (Antigravity Desktop
+	// or IDE tabs sharing one MCP server) cannot tell which one a keyless
+	// register is for, and the one-name-per-process rule below would end the
+	// others (issue #68). Refuse it, with or without rename; nothing is written.
+	if parent == "" {
+		rows, err := tx.Query("SELECT sender FROM sessions WHERE owner=? AND instr(sender,'/')=0 AND session_key<>'' AND context<>? ORDER BY sender", b.owner, TUIContext)
+		if err != nil {
+			return "", false, nil, internal(err)
+		}
+		var names []string
+		for rows.Next() {
+			var s string
+			if err := rows.Scan(&s); err != nil {
+				_ = rows.Close()
+				return "", false, nil, internal(err)
+			}
+			names = append(names, s)
+		}
+		if err := rows.Err(); err != nil {
+			_ = rows.Close()
+			return "", false, nil, internal(err)
+		}
+		_ = rows.Close()
+		if len(names) >= 2 {
+			return "", false, nil, errf("validation", false, "this process holds %d conversations (%s), each registered with a session_key, so a register without session_key cannot tell which one you are. Register with the session_key from your session-start instructions.", len(names), strings.Join(names, ", "))
+		}
 	}
 	// Walk base, base2, base3, ... to the first name that is free or that
 	// this process already holds. Reusing our own row makes register
@@ -483,7 +516,7 @@ func (b *Bus) registerKeyless(tx *sql.Tx, o RegisterOptions, now int64) (display
 		var held string
 		err := tx.QueryRow("SELECT sender FROM sessions WHERE owner=? AND instr(sender,'/')=0 AND sender<>? ORDER BY registered_at DESC LIMIT 1", b.owner, display).Scan(&held)
 		if err == nil {
-			return "", false, nil, errf("validation", false, "this session is already registered as %q; keep using %q. A subagent registers with parent=%q. Pass rename=true only to rename %q to %q on purpose (it ends %q)", held, held, held, held, name, held)
+			return "", false, nil, registerRefusal(held, name)
 		}
 		if !errors.Is(err, sql.ErrNoRows) {
 			return "", false, nil, internal(err)
@@ -539,6 +572,13 @@ func (b *Bus) registerKeyless(tx *sql.Tx, o RegisterOptions, now int64) (display
 		if _, err := tx.Exec("DELETE FROM sessions WHERE owner=? AND instr(sender,'/')=0 AND sender<>?", b.owner, display); err != nil {
 			return "", false, nil, internal(err)
 		}
+		// A dropped keyed row's binding goes with it (ADR 0035 decision 10),
+		// or Heartbeat would keep it alive and restore could revive the name.
+		for _, d := range dropped {
+			if _, err := tx.Exec("DELETE FROM session_bindings WHERE sender=? AND owner=?", d, b.owner); err != nil {
+				return "", false, nil, internal(err)
+			}
+		}
 	}
 	return display, reused, dropped, nil
 }
@@ -572,12 +612,22 @@ func (b *Bus) registerKeyed(tx *sql.Tx, o RegisterOptions, now int64) (display s
 	if err != nil {
 		return "", false, 0, nil, err
 	}
+	// ClearOnNewKey says a new key means a /clear in a single-conversation
+	// process; with two or more keyed conversations held it cannot (issue #68).
+	var multi bool
+	if o.ClearOnNewKey {
+		var n int
+		if err := tx.QueryRow("SELECT count(*) FROM sessions WHERE owner=? AND instr(sender,'/')=0 AND session_key<>'' AND context<>?", b.owner, TUIContext).Scan(&n); err != nil {
+			return "", false, 0, nil, internal(err)
+		}
+		multi = n >= 2
+	}
 	rowEpoch := int64(0)
 	if hasRow { // case 2
 		rowEpoch = row.epoch
 		if o.Name != row.sender {
 			if !o.Rename {
-				return "", false, 0, nil, errf("validation", false, "this session is already registered as %q; keep using %q. A subagent registers with parent=%q. Pass rename=true only to rename %q to %q on purpose (it ends %q)", row.sender, row.sender, row.sender, row.sender, o.Name, row.sender)
+				return "", false, 0, nil, registerRefusal(row.sender, o.Name)
 			}
 			if _, err := tx.Exec("DELETE FROM sessions WHERE sender=?", row.sender); err != nil {
 				return "", false, 0, nil, internal(err)
@@ -586,7 +636,7 @@ func (b *Bus) registerKeyed(tx *sql.Tx, o RegisterOptions, now int64) (display s
 		} else {
 			display, reused = row.sender, true
 		}
-	} else if o.Clear || o.ClearOnNewKey { // case 4
+	} else if o.Clear || (o.ClearOnNewKey && !multi) { // case 4
 		q := cols + " AND owner=?"
 		if !o.Clear {
 			q += " AND session_key<>''"
@@ -866,7 +916,7 @@ func (b *Bus) Heartbeat() error {
 	// A binding this live process holds must outlive the tick that sweeps its
 	// row after a long sleep, or restore could not bring the name back. Only
 	// rows older than an hour are rewritten, to keep this off the hot path.
-	if _, err := b.db.Exec("UPDATE session_bindings SET updated_at=? WHERE owner=? AND updated_at < ?", now, b.owner, now-3_600_000); err != nil {
+	if _, err := b.db.Exec("UPDATE session_bindings SET updated_at=? WHERE owner=? AND updated_at < ? AND EXISTS (SELECT 1 FROM sessions s WHERE s.sender=session_bindings.sender AND s.owner=?)", now, b.owner, now-3_600_000, b.owner); err != nil {
 		return internal(err)
 	}
 	b.rememberedMu.Lock()

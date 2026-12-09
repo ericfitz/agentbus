@@ -2,6 +2,7 @@ package cli
 
 import (
 	"bytes"
+	"encoding/json"
 	"io"
 	"os"
 	"strings"
@@ -14,7 +15,7 @@ func TestReadHookInputShapes(t *testing.T) {
 	if !ok || hi.Cwd != "" || hi.SessionID != "" || hi.WorkspacePaths != nil {
 		t.Fatalf("null: %+v %v", hi, ok)
 	}
-	for _, bad := range []string{`[1]`, `{"executionNum":"1"}`, `{"session_id":"K1"`, ``, `not json`} {
+	for _, bad := range []string{`[1]`, `{"session_id":"K1"`, ``, `not json`} {
 		if got, ok := ReadHookInput(strings.NewReader(bad), time.Second); ok || got.SessionID != "" {
 			t.Errorf("input %q: got %+v %v, want zero and false", bad, got, ok)
 		}
@@ -31,6 +32,20 @@ func TestReadHookInputShapes(t *testing.T) {
 		got.RootConversationID != "R" || got.TerminationReason != "T" || len(got.WorkspacePaths) != 1 || got.WorkspacePaths[0] != "/w" ||
 		!got.ContinuationActive || got.ExecutionNum != 2 || got.InvocationNum != 3 {
 		t.Fatalf("full: got %+v want %+v", got, want)
+	}
+}
+
+// A wrong-typed field keeps the fields that did decode; any other decode
+// error still yields the zero value and false.
+func TestReadHookInputPartial(t *testing.T) {
+	dir := t.TempDir()
+	body, _ := json.Marshal(map[string]any{"cwd": dir, "session_id": 5})
+	got, ok := ReadHookInput(bytes.NewReader(body), time.Second)
+	if !ok || got.Cwd != dir || got.SessionID != "" {
+		t.Errorf("wrong-typed session_id: got %+v %v, want cwd %q and true", got, ok, dir)
+	}
+	if got, ok := ReadHookInput(strings.NewReader(`{"cwd":`), time.Second); ok || got.Cwd != "" {
+		t.Errorf("truncated: got %+v %v, want zero and false", got, ok)
 	}
 }
 
@@ -67,7 +82,7 @@ func TestIdentityHookWithUnusableInputIsKeyless(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = r.Close(); _ = w.Close() })
 	for name, in := range map[string]io.Reader{
-		"array": strings.NewReader(`[1]`), "badtype": strings.NewReader(`{"executionNum":"1","session_id":"K1"}`),
+		"array": strings.NewReader(`[1]`), "badtype": strings.NewReader(`{"session_id":5}`),
 		"truncated": strings.NewReader(`{"session_id":"K1"`), "never": r,
 	} {
 		hi, _ := ReadHookInput(in, 100*time.Millisecond)

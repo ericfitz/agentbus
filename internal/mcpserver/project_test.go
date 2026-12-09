@@ -501,3 +501,47 @@ func TestRegisterToolKeylessInSharedProcess(t *testing.T) {
 		t.Fatalf("rows = %d", n)
 	}
 }
+
+// A handoff whose directory was removed supplies none: register falls back to
+// the server's start directory and the removed path is stored nowhere.
+func TestRegisterIgnoresDeletedHandoffDir(t *testing.T) {
+	start := repoDir(t, "start", `{"identity":"start","channels":["general/start"]}`)
+	gone := repoDir(t, "gone", `{"identity":"gone","channels":["general/gone"]}`)
+	if err := os.RemoveAll(gone); err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(start)
+	e := newProjEnv(t)
+	e.handoff(t, bus.HookHandoff{SessionKey: "K1", AuthorizedRoot: gone, SuggestedName: "start", Source: "startup", Harness: testHarness})
+	reg, res := call(t, e.cs, "register", map[string]any{"session_key": "K1"})
+	mustOK(t, reg, res)
+	if got := stringsOf(reg["subscribed"]); !slices.Contains(got, "general/start") {
+		t.Fatalf("subscribed = %v, want the start directory's channels", got)
+	}
+	call(t, e.cs, "create_channel", map[string]any{"as": "start", "name": "dev", "kind": "ordinary"})
+	out, res := call(t, e.cs, "subscribe", map[string]any{"as": "start", "channel": "dev", "persistent": true})
+	mustOK(t, out, res)
+	if got := fileBytes(t, start); !strings.Contains(got, `"dev"`) {
+		t.Fatalf("start directory's file lacks dev: %s", got)
+	}
+	if _, err := os.Stat(gone); err == nil {
+		t.Fatal("the removed handoff directory exists again")
+	}
+}
+
+// A handoff with an unknown (zero) harness never counts as the server's
+// harness, even when the server's is zero too: it cannot retire a session.
+func TestRegisterZeroHarnessNeverClears(t *testing.T) {
+	start := repoDir(t, "repo", "")
+	t.Chdir(start)
+	e := newProjEnv(t)
+	e.b.SetHarness(procs.Ref{})
+	reg, res := call(t, e.cs, "register", map[string]any{"session_key": "K1", "name": "repo"})
+	mustOK(t, reg, res)
+	e.handoff(t, bus.HookHandoff{SessionKey: "K2", AuthorizedRoot: start, SuggestedName: "repo", Source: "clear"})
+	reg, res = call(t, e.cs, "register", map[string]any{"session_key": "K2"})
+	mustOK(t, reg, res)
+	if reg["as"] != "repo2" {
+		t.Fatalf("as = %v, want repo2 (the predecessor stays)", reg["as"])
+	}
+}

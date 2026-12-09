@@ -31,6 +31,18 @@ func splitTags(v string) []string {
 	return parts
 }
 
+// unknownFormat is the stderr line of a hook command given a -format it does
+// not know; the command then does nothing and exits 0.
+func unknownFormat(cmd, format string) {
+	fmt.Fprintf(os.Stderr, "agentbus %s: unknown -format %q (want claude, codex, grok or antigravity); doing nothing\n", cmd, format)
+}
+
+// waitMismatchLine is what a wait or watch prints on stderr before exiting 3
+// because the identity's session belongs to another harness process.
+func waitMismatchLine(as string) string {
+	return "agentbus: " + as + " is registered from a different harness process than this wait's (a wrapper such as bwrap or op run sits between them?); not waiting"
+}
+
 // waitRestartLine is what a wait prints on stderr before exiting 5.
 const waitRestartLine = "agentbus: upgrade in progress or this build is too old; restart or reconnect your agentbus session, register again, then start a new wait"
 
@@ -240,6 +252,9 @@ func run(cmd string, args []string) int {
 		switch err := cli.Wait(ctx, o, os.Stdout); {
 		case errors.Is(err, cli.ErrWaitTimeout):
 			return 1
+		case errors.Is(err, cli.ErrWaitMismatch):
+			fmt.Fprintln(os.Stderr, waitMismatchLine(o.As))
+			return 3
 		case errors.Is(err, cli.ErrWaitReplaced):
 			return 3 // replaced by a newer wait for this identity: silent, no wake-up
 		case errors.Is(err, cli.ErrHarnessGone):
@@ -292,6 +307,9 @@ func run(cmd string, args []string) int {
 		ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT, syscall.SIGHUP)
 		defer stop()
 		switch err := cli.Watch(ctx, o, os.Stdout); {
+		case errors.Is(err, cli.ErrWaitMismatch):
+			fmt.Fprintln(os.Stderr, waitMismatchLine(o.As))
+			return 3
 		case errors.Is(err, cli.ErrWaitReplaced):
 			return 3 // replaced by a newer wait or watch for this identity: silent, no wake-up
 		case errors.Is(err, cli.ErrHarnessGone):
@@ -365,6 +383,8 @@ func run(cmd string, args []string) int {
 				cli.UnparkHook(cfg, *as, hi, cwd, io.Discard)
 			case "antigravity":
 				cli.UnparkAntigravity(cfg, hi, ok)
+			default:
+				unknownFormat(cmd, *format)
 			}
 			return 0 // an unknown format changes nothing: the hook never blocks
 		}
@@ -462,6 +482,8 @@ func run(cmd string, args []string) int {
 		case "antigravity":
 			hi, ok := cli.StdinHookInput(os.Stdin)
 			cli.StopHookAntigravity(cfg, hi, ok, os.Stdout, os.Stderr)
+		default:
+			unknownFormat(cmd, *format)
 		}
 		return 0
 	case "subagent-hook":

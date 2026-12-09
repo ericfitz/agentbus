@@ -22,6 +22,7 @@ import (
 
 	"github.com/ericfitz/agentbus/internal/bus"
 	"github.com/ericfitz/agentbus/internal/config"
+	"github.com/ericfitz/agentbus/internal/procs"
 )
 
 var (
@@ -396,11 +397,76 @@ func TestHookFormatFlag(t *testing.T) {
 	if r.code != 2 || !strings.Contains(r.stderr, "antigravity") || r.stdout != "" {
 		t.Errorf("identity -format bogus: %+v, want exit 2, stderr naming antigravity, empty stdout", r)
 	}
+	// A hook never fails its harness: exit 0, nothing on stdout, one stderr line.
 	for _, cmd := range []string{"stop-hook", "unpark"} {
 		r := execBinIn(t, `{"hookEventName":"Stop","conversationId":"A","rootConversationId":"A"}`, cmd, "-format", "bogus")
-		if r.code != 0 || r.stdout != "" {
-			t.Errorf("%s -format bogus: %+v, want exit 0 and empty stdout", cmd, r)
+		want := "agentbus " + cmd + ": unknown -format \"bogus\" (want claude, codex, grok or antigravity); doing nothing\n"
+		if r.code != 0 || r.stdout != "" || r.stderr != want {
+			t.Errorf("%s -format bogus: %+v, want exit 0, empty stdout, stderr %q", cmd, r, want)
 		}
+	}
+}
+
+// registerPatFrom registers Pat in a fresh data directory as a session of the
+// harness h and returns the directory.
+func registerPatFrom(t *testing.T, h procs.Ref) string {
+	t.Helper()
+	dataDir := t.TempDir()
+	cfg := config.Default()
+	cfg.DataDirectory = dataDir
+	b, err := bus.Open(cfg, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = b.Close() })
+	b.SetHarness(h)
+	if _, err := b.Register("Pat", "", "", false); err != nil {
+		t.Fatal(err)
+	}
+	return dataDir
+}
+
+// A wait whose identity's row belongs to another known harness process exits 3
+// and says why; a wait replaced by a newer wait exits 3 silently.
+func TestWaitHarnessMismatchLine(t *testing.T) {
+	dataDir := registerPatFrom(t, procs.Ref{Pid: 1 << 22, Start: 5})
+	r := execBinData(t, dataDir, "", 30*time.Second, "wait", "-as", "Pat", "-timeout", "20s")
+	want := "agentbus: Pat is registered from a different harness process than this wait's (a wrapper such as bwrap or op run sits between them?); not waiting\n"
+	if r.code != 3 || r.stderr != want || r.stdout != "" {
+		t.Fatalf("mismatch: %+v, want exit 3 and stderr %q", r, want)
+	}
+
+	// Replaced: the row is this test process's (the waits' harness).
+	dataDir = registerPatFrom(t, procs.Self(procs.System, os.Getpid()))
+	home := t.TempDir()
+	start := func(args ...string) (*exec.Cmd, *bytes.Buffer, *bytes.Buffer) {
+		cmd := exec.Command(testBinary(t), append([]string{"wait", "-as", "Pat"}, args...)...)
+		cmd.Dir = home
+		cmd.Env = append(os.Environ(), "HOME="+home, "USERPROFILE="+home, "AGENTBUS_DATA_DIR="+dataDir)
+		var so, se bytes.Buffer
+		cmd.Stdout, cmd.Stderr = &so, &se
+		if err := cmd.Start(); err != nil {
+			t.Fatal(err)
+		}
+		return cmd, &so, &se
+	}
+	a, aOut, aErr := start("-timeout", "25s")
+	t.Cleanup(func() { _ = a.Process.Kill(); _ = a.Wait() })
+	pid := filepath.Join(dataDir, "wait", "Pat.pid")
+	for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(20 * time.Millisecond) {
+		if _, err := os.Stat(pid); err == nil {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the first wait never took its lock")
+		}
+	}
+	b, _, _ := start("-timeout", "1s")
+	_ = b.Wait() // exits 1 on its timeout
+	err := a.Wait()
+	var ee *exec.ExitError
+	if !errors.As(err, &ee) || ee.ExitCode() != 3 || aOut.String() != "" || aErr.String() != "" {
+		t.Fatalf("replaced: err %v stdout %q stderr %q, want exit 3 and nothing printed", err, aOut.String(), aErr.String())
 	}
 }
 

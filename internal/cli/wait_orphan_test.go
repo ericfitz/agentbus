@@ -155,8 +155,8 @@ func TestWaitExitsWhenRowTakenOver(t *testing.T) {
 		}
 		keyedReg(t, harnessBus(t, e.cfg, other), "repo", "K1", false)
 		err := result(t, startWait(t, e.cfg, "repo", out))
-		if !errors.Is(err, ErrWaitReplaced) || errors.Is(err, ErrHarnessGone) {
-			t.Fatalf("withDM=%v: err = %v, want ErrWaitReplaced", withDM, err)
+		if !errors.Is(err, ErrWaitMismatch) || errors.Is(err, ErrWaitReplaced) || errors.Is(err, ErrHarnessGone) {
+			t.Fatalf("withDM=%v: err = %v, want ErrWaitMismatch", withDM, err)
 		}
 		if out.String() != "" {
 			t.Fatalf("withDM=%v: output = %q", withDM, out.String())
@@ -257,8 +257,8 @@ func TestWatchExitsWhenRowTakenOver(t *testing.T) {
 	}()
 	t.Cleanup(func() { cancel(); <-exited })
 	err := result(t, done)
-	if !errors.Is(err, ErrWaitReplaced) || errors.Is(err, ErrHarnessGone) {
-		t.Fatalf("err = %v, want ErrWaitReplaced", err)
+	if !errors.Is(err, ErrWaitMismatch) || errors.Is(err, ErrWaitReplaced) || errors.Is(err, ErrHarnessGone) {
+		t.Fatalf("err = %v, want ErrWaitMismatch", err)
 	}
 	if out.String() != "" {
 		t.Fatalf("output = %q", out.String())

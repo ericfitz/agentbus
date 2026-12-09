@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"os"
+	"path/filepath"
 
 	"github.com/ericfitz/agentbus/internal/bus"
 	"github.com/ericfitz/agentbus/internal/config"
@@ -21,7 +23,7 @@ import (
 // agyInput reports whether hi is a well-formed event of the given name with
 // valid conversation ids, and whether it came from a subagent.
 func agyInput(hi HookInput, ok bool, event string) (sub, valid bool) {
-	if !ok || hi.HookEventName != event ||
+	if !ok || hi.Partial || hi.HookEventName != event ||
 		!bus.ValidSessionKey(hi.ConversationID) || !bus.ValidSessionKey(hi.RootConversationID) {
 		return false, false
 	}
@@ -56,6 +58,15 @@ func agyInject(out io.Writer, text string) {
 	_, _ = out.Write(data)
 }
 
+// isExistingAbsDir reports whether dir is an absolute path to a directory.
+func isExistingAbsDir(dir string) bool {
+	if !filepath.IsAbs(dir) {
+		return false
+	}
+	fi, err := os.Stat(dir)
+	return err == nil && fi.IsDir()
+}
+
 // IdentityAntigravity is `agentbus identity -format antigravity`
 // (SessionStart). A top-level conversation is bound like any keyed
 // SessionStart (hook handoff, spec 3.2) and told its name and key. A
@@ -67,8 +78,8 @@ func IdentityAntigravity(cfg *config.Config, hi HookInput, ok bool, out, warn io
 		return
 	}
 	cwd := hi.Cwd
-	if cwd == "" && len(hi.WorkspacePaths) > 0 {
-		cwd = hi.WorkspacePaths[0]
+	if !isExistingAbsDir(cwd) && len(hi.WorkspacePaths) > 0 {
+		cwd = hi.WorkspacePaths[0] // cwd empty, relative or gone
 	}
 	if !sub && cwd == "" {
 		return
@@ -106,7 +117,7 @@ func IdentityAntigravity(cfg *config.Config, hi HookInput, ok bool, out, warn io
 // second stop, so executionNum is checked too).
 func StopHookAntigravity(cfg config.Config, hi HookInput, ok bool, out, warn io.Writer) {
 	sub, valid := agyInput(hi, ok, "Stop")
-	if !valid || sub || hi.ContinuationActive || hi.ExecutionNum > 0 ||
+	if !valid || sub || hi.ContinuationActive || hi.ExecutionNum != 0 ||
 		(hi.TerminationReason != "" && hi.TerminationReason != "NO_TOOL_CALL") {
 		return
 	}
@@ -119,7 +130,7 @@ func StopHookAntigravity(cfg config.Config, hi HookInput, ok bool, out, warn io.
 	if err != nil || as == "" {
 		return
 	}
-	reason := stopReason(b, cfg, as)
+	reason := stopReason(b, cfg, as, false)
 	if reason == "" {
 		return
 	}

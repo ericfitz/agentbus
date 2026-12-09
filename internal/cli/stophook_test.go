@@ -80,6 +80,29 @@ func TestStopHookBlocksOnlyForUnseenMessages(t *testing.T) {
 	}
 }
 
+// The other harnesses' reason keeps the channel list.
+func TestStopHookReasonKeepsChannels(t *testing.T) {
+	cfg := config.Default()
+	cfg.DataDirectory = t.TempDir()
+	cwd := t.TempDir()
+	me := filepath.Base(cwd)
+	b, err := bus.Open(cfg, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = b.Close() }()
+	if _, err := b.RegisterWithClient(me, "", "", false, false, "claude-code", "1.0"); err != nil {
+		t.Fatal(err)
+	}
+	sam := peerBus(t, cfg, "Sam")
+	if _, err := sam.Send("Sam", bus.SendInput{Channel: bus.DMChannel(me), Content: "x"}); err != nil {
+		t.Fatal(err)
+	}
+	if r := stopReason(b, cfg, me, true); !strings.Contains(r, "new message(s) for "+me+" on "+bus.DMChannel(me)+". Call receive") {
+		t.Errorf("reason = %q, want the channel list", r)
+	}
+}
+
 func TestStopHookReasonSameForEveryHarness(t *testing.T) {
 	for _, harness := range []string{"claude-code", "grok", "codex-mcp-client", ""} {
 		t.Run("harness="+harness, func(t *testing.T) {

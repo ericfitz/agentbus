@@ -41,19 +41,20 @@ func StopHook(cfg config.Config, in io.Reader, out, warn io.Writer) {
 	if as == "" {
 		return // this session has not registered, and the cwd name is another's
 	}
-	if reason := stopReason(b, cfg, as); reason != "" {
+	if reason := stopReason(b, cfg, as, true); reason != "" {
 		_ = json.NewEncoder(out).Encode(map[string]string{"decision": "block", "reason": reason})
 	}
 }
 
 // stopReason is the text that keeps a stopping agent working: the status
 // nudge and/or the new-message wake instruction for as, or "" to let it stop.
-// It carries counts, channel names and the wake command, never message
-// content or subjects. Every harness shares it; only the envelope differs.
+// It carries counts, channel names (unless withChannels is false: spec 4.3
+// gives Antigravity counts only) and the wake command, never message content
+// or subjects. Every harness shares it; only the envelope differs.
 // During an upgrade drain it is "" once as has replied ready, in phase final,
 // and for a row older than final_at; before the reply the ordinary report
 // still runs once, which is how a busy agent learns of the drain.
-func stopReason(b *bus.Bus, cfg config.Config, as string) string {
+func stopReason(b *bus.Bus, cfg config.Config, as string, withChannels bool) string {
 	if b.DrainSilencesStop(as) {
 		return "" // an upgrade drain: never nudge or loop (see DrainSilencesStop)
 	}
@@ -79,8 +80,12 @@ func stopReason(b *bus.Bus, cfg config.Config, as string) string {
 	if len(msgs) >= cfg.ReceiveMaxCount {
 		n += "+"
 	}
-	head := fmt.Sprintf("Agentbus: %s new message(s) for %s on %s. Call receive "+
-		"(ack the previous batch) and handle what concerns you. ", n, as, strings.Join(chans, ", "))
+	where := ""
+	if withChannels {
+		where = " on " + strings.Join(chans, ", ")
+	}
+	head := fmt.Sprintf("Agentbus: %s new message(s) for %s%s. Call receive "+
+		"(ack the previous batch) and handle what concerns you. ", n, as, where)
 	// ADR 0025: one tail for every harness; Codex has no idle wake.
 	tail := fmt.Sprintf("Then, except on Codex, make sure a background `agentbus wait -as %s` is running "+
 		"(start one; it replaces any running wait) so the next message wakes you, and stop. If it exits 2, read stderr; do not loop.", as)

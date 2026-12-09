@@ -10,9 +10,14 @@ import (
 )
 
 var (
-	// ErrSessionTaken is what a guarded wait returns when its identity's
-	// session row is held by a different harness: the caller exits 3, silently.
+	// ErrSessionTaken is what a guarded wait returns when a newer holder
+	// displaced it: the caller exits 3, silently.
 	ErrSessionTaken = errors.New("session held by another harness")
+	// ErrHarnessMismatch is what a guarded wait returns when its identity's
+	// session row belongs to a different known harness process than the
+	// wait's own (a wrapper such as bwrap or op run sits between them): the
+	// caller exits 3 and prints one stderr line.
+	ErrHarnessMismatch = errors.New("session belongs to another harness process")
 	// ErrSessionMissing is what a guarded wait returns when its identity has
 	// no live session row on two consecutive polls: the caller prints a wake
 	// line and exits 0, so the agent calls receive (which restores a lapsed
@@ -100,7 +105,7 @@ func (b *Bus) DrainSilencesStop(as string) bool {
 
 // GuardWaits makes every later Wait and WaitAbove on b check the waiting
 // identity's session row on each poll (spec section 3.6, orphaned waits).
-// ErrSessionTaken: the row's harness and h are both known (Pid > 0) and
+// ErrHarnessMismatch: the row's harness and h are both known (Pid > 0) and
 // differ. ErrSessionMissing: no live row on two consecutive polls with no
 // message to return. Call it before the wait starts.
 func (b *Bus) GuardWaits(h procs.Ref) {
@@ -110,7 +115,7 @@ func (b *Bus) GuardWaits(h procs.Ref) {
 }
 
 // guardPoll looks up as's session row after peek. missing is "no live row";
-// err is ErrSessionTaken when another known harness holds the row. A failed
+// err is ErrHarnessMismatch when another known harness holds the row. A failed
 // lookup never ends a wait and resets the miss count. Unguarded: false, nil.
 func (b *Bus) guardPoll(as string) (missing bool, err error) {
 	b.guardMu.Lock()
@@ -130,7 +135,7 @@ func (b *Bus) guardPoll(as string) (missing bool, err error) {
 		return true, nil
 	}
 	if h.Pid > 0 && gh.Pid > 0 && h != gh {
-		return false, ErrSessionTaken
+		return false, ErrHarnessMismatch
 	}
 	return false, nil
 }

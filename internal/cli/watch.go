@@ -74,6 +74,9 @@ func Watch(ctx context.Context, o WatchOptions, out io.Writer) error {
 		if ctx.Err() != nil {
 			return waitCanceled(ctx) // replaced or harness gone: print nothing
 		}
+		if errors.Is(err, bus.ErrHarnessMismatch) {
+			return ErrWaitMismatch
+		}
 		if errors.Is(err, bus.ErrSessionTaken) {
 			return ErrWaitReplaced
 		}

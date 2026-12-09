@@ -43,6 +43,11 @@ var ErrWaitTimeout = fmt.Errorf("timed out waiting for messages")
 // or the process was interrupted. Nothing is written to out.
 var ErrWaitReplaced = fmt.Errorf("wait replaced")
 
+// ErrWaitMismatch is returned by Wait and Watch when the identity's session
+// row belongs to a different harness process than the wait's: unlike a
+// replaced wait it is reported (one stderr line from main), exit 3.
+var ErrWaitMismatch = errors.New("session belongs to another harness process")
+
 // ErrWaitRestart is returned by Wait and Watch when the database needs a newer
 // build than this one (restart_required), or a coordinated upgrade has
 // reached final for this identity and nothing is left to deliver: the agent's
@@ -94,6 +99,9 @@ func Wait(ctx context.Context, o WaitOptions, out io.Writer) error {
 	msgs, err := b.Wait(ctx, o.As, o.Channels, o.IncludeOwn, parkedMatch(b, o.As, match), o.Timeout)
 	if errors.Is(err, context.Canceled) {
 		return waitCanceled(ctx)
+	}
+	if errors.Is(err, bus.ErrHarnessMismatch) {
+		return ErrWaitMismatch
 	}
 	if errors.Is(err, bus.ErrSessionTaken) {
 		return ErrWaitReplaced

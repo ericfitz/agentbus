@@ -385,6 +385,7 @@ func newServer(b *bus.Bus, cfg config.Config, log *slog.Logger) *mcp.Server {
 	cwd, err := os.Getwd()
 	defaultContext := defaultContextFor(cwd, err, log)
 	dirs := &projectDirs{}
+	var harnessLogged sync.Map // session keys whose handoff harness mismatch is logged
 	// prepPersist validates a persistent subscribe or unsubscribe up to the
 	// point of changing anything: the directory (explicit cwd, else the one
 	// recorded at register for as, else where the server started), the
@@ -465,7 +466,9 @@ func newServer(b *bus.Bus, cfg config.Config, log *slog.Logger) *mcp.Server {
 			switch {
 			case in.Cwd != "":
 				dir = in.Cwd
-			case hasHO:
+			case hasHO && validDir(filepath.Join(ho.AuthorizedRoot, ho.RelCwd)) == nil:
+				// A handoff whose directory is gone (or never was absolute)
+				// supplies none: the next source applies as if it had none.
 				dir = filepath.Join(ho.AuthorizedRoot, ho.RelCwd)
 			case in.Parent != "":
 				if d, ok := dirs.get(in.Parent); ok {
@@ -490,9 +493,15 @@ func newServer(b *bus.Bus, cfg config.Config, log *slog.Logger) *mcp.Server {
 			}
 			if hasHO {
 				opts.ConsumeHandoff = ho.CreatedAt
-				if ho.Harness == b.Harness() {
+				// An unknown harness (Pid 0) on either side never matches:
+				// two zero Refs compare equal but say nothing.
+				if ho.Harness.Pid > 0 && ho.Harness == b.Harness() {
 					opts.Clear = ho.Source == "clear"
 					opts.ClearOnNewKey = noSourceSingleConversationCLI(harnessComm(b.Harness().Pid))
+				} else if ho.Harness.Pid > 0 && b.Harness().Pid > 0 {
+					if _, seen := harnessLogged.LoadOrStore(in.SessionKey, true); !seen && log != nil {
+						log.Info(fmt.Sprintf("handoff harness %d differs from this server's %d; treating the session as a separate conversation", ho.Harness.Pid, b.Harness().Pid))
+					}
 				}
 			}
 			reg, err := b.RegisterSession(opts)

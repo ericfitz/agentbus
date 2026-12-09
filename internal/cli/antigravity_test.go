@@ -93,7 +93,7 @@ func TestStopHookAntigravity(t *testing.T) {
 		if err := json.Unmarshal([]byte(out), &got); err != nil {
 			t.Fatalf("termination %q: stdout %q: %v", tr, out, err)
 		}
-		if len(got) != 2 || got["decision"] != "continue" || !strings.Contains(got["reason"], "for repo-a ") {
+		if len(got) != 2 || got["decision"] != "continue" || !strings.Contains(got["reason"], "for repo-a. ") {
 			t.Errorf("termination %q: got %v", tr, got)
 		}
 	}
@@ -101,6 +101,54 @@ func TestStopHookAntigravity(t *testing.T) {
 	out, _ := run(func(*HookInput) {}, true)
 	if !strings.Contains(out, "agentbus wait -as repo-a") {
 		t.Errorf("reason lacks the shared wake text: %q", out)
+	}
+}
+
+// The Antigravity reason carries the count and the wake text, no channel names
+// (spec 4.3); the other harnesses keep them (TestStopHookReasonKeepsChannels).
+func TestAntigravityStopReasonHasNoChannels(t *testing.T) {
+	e := newAgyEnv(t)
+	var out, warn bytes.Buffer
+	StopHookAntigravity(e.cfg, HookInput{HookEventName: "Stop", ConversationID: "ROOT", RootConversationID: "ROOT", TerminationReason: "NO_TOOL_CALL"}, true, &out, &warn)
+	var got map[string]string
+	if err := json.Unmarshal(out.Bytes(), &got); err != nil {
+		t.Fatalf("stdout %q: %v", out.String(), err)
+	}
+	r := got["reason"]
+	if !strings.HasPrefix(r, "Agentbus: 1 new message(s) for repo-a. Call receive ") {
+		t.Errorf("reason = %q, want the count and receive", r)
+	}
+	if strings.Contains(r, "dm/") || strings.Contains(r, "for repo-a on ") {
+		t.Errorf("reason names a channel: %q", r)
+	}
+}
+
+// executionNum is "0 on the first stop": any other value, negative too, is
+// not a first stop.
+func TestAntigravityStopNegativeExecutionNum(t *testing.T) {
+	e := newAgyEnv(t)
+	var out, warn bytes.Buffer
+	StopHookAntigravity(e.cfg, HookInput{HookEventName: "Stop", ConversationID: "ROOT", RootConversationID: "ROOT", TerminationReason: "NO_TOOL_CALL", ExecutionNum: -1}, true, &out, &warn)
+	if out.Len() != 0 {
+		t.Errorf("stdout %q, want empty", out.String())
+	}
+}
+
+// A cwd that does not exist falls back to workspacePaths[0].
+func TestAntigravityCwdFallback(t *testing.T) {
+	e := newAgyEnv(t)
+	root := t.TempDir()
+	wantRoot, _ := filepath.EvalSymlinks(root)
+	gone := filepath.Join(t.TempDir(), "gone")
+	hi := HookInput{HookEventName: "SessionStart", ConversationID: "ROOT3", RootConversationID: "ROOT3", Cwd: gone, WorkspacePaths: []string{root}}
+	var out, warn bytes.Buffer
+	IdentityAntigravity(&e.cfg, hi, true, &out, &warn)
+	h, found, err := e.b.HookHandoffFor("ROOT3")
+	if err != nil || !found {
+		t.Fatalf("handoff found=%v err=%v out=%q warn=%q", found, err, out.String(), warn.String())
+	}
+	if h.AuthorizedRoot != wantRoot {
+		t.Errorf("AuthorizedRoot = %q, want %q", h.AuthorizedRoot, wantRoot)
 	}
 }
 
@@ -152,7 +200,8 @@ func TestIdentityAntigravity(t *testing.T) {
 	}{
 		"wrong event":         {func(h *HookInput) { h.HookEventName = "Stop" }, true},
 		"invalid root":        {func(h *HookInput) { h.ConversationID, h.RootConversationID = "a b", "a b" }, true},
-		"missing directory":   {func(h *HookInput) { h.Cwd = filepath.Join(root, "gone") }, true},
+		"missing directory":   {func(h *HookInput) { h.Cwd, h.WorkspacePaths = filepath.Join(root, "gone"), nil }, true},
+		"partial input":       {func(h *HookInput) { h.Partial = true }, true},
 		"no directory at all": {func(h *HookInput) { h.Cwd, h.WorkspacePaths = "", nil }, true},
 		"ok false":            {func(*HookInput) {}, false},
 		"unknown-root subagent": {func(h *HookInput) {

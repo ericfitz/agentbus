@@ -125,7 +125,7 @@ func TestGuardWaits(t *testing.T) {
 			t.Fatalf("zero guard harness: %v, %v", m, err)
 		}
 		b.GuardWaits(h2)
-		if _, err := b.guardPoll("Pat"); !errors.Is(err, ErrSessionTaken) {
+		if _, err := b.guardPoll("Pat"); !errors.Is(err, ErrHarnessMismatch) {
 			t.Fatalf("different known harnesses = %v", err)
 		}
 		if _, err := b.db.Exec("UPDATE sessions SET harness_pid=0, harness_start=0 WHERE sender='Pat'"); err != nil {
@@ -170,7 +170,7 @@ func TestGuardWaits(t *testing.T) {
 			b.GuardWaits(h2)
 			dm(t, sam, "Pat")
 			msgs, err := wait(b, "Pat", above, nil)
-			if !errors.Is(err, ErrSessionTaken) || len(msgs) != 0 {
+			if !errors.Is(err, ErrHarnessMismatch) || len(msgs) != 0 {
 				t.Fatalf("msgs = %v, err = %v", msgs, err)
 			}
 		})
@@ -201,4 +201,30 @@ func TestGuardWaits(t *testing.T) {
 			t.Fatalf("ended after %v, before one WaitPollInterval", d)
 		}
 	})
+}
+
+// A guarded wait whose row belongs to another known harness gets
+// ErrHarnessMismatch, which is not ErrSessionTaken (the caller prints a line
+// for one and stays silent for the other); a re-register from the wait's own
+// harness never ends the wait.
+func TestWaitHarnessMismatch(t *testing.T) {
+	for _, above := range []bool{false, true} {
+		b, _, h1, h2 := guardFixture(t)
+		b.GuardWaits(h2)
+		var err error
+		if above {
+			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+			_, _, err = b.WaitAbove(ctx, "Pat", nil, false, nil, 0)
+			cancel()
+		} else {
+			_, err = b.Wait(context.Background(), "Pat", nil, false, nil, 2*time.Second)
+		}
+		if !errors.Is(err, ErrHarnessMismatch) || errors.Is(err, ErrSessionTaken) {
+			t.Errorf("above=%v: err = %v, want ErrHarnessMismatch only", above, err)
+		}
+		b.GuardWaits(h1)
+		if _, err := b.guardPoll("Pat"); err != nil {
+			t.Errorf("above=%v: same harness: err = %v", above, err)
+		}
+	}
 }

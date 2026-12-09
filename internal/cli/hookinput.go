@@ -2,6 +2,7 @@ package cli
 
 import (
 	"encoding/json"
+	"errors"
 	"io"
 	"os"
 	"time"
@@ -26,11 +27,19 @@ type HookInput struct {
 	ContinuationActive bool     `json:"continuationActive"`
 	ExecutionNum       int      `json:"executionNum"`
 	InvocationNum      int      `json:"invocationNum"`
+
+	// Partial is set by ReadHookInput when a field of the wrong type was
+	// skipped. The Antigravity adapters, whose schema is fixed and whose
+	// executionNum gates a Stop, reject such input rather than read the
+	// skipped field as zero.
+	Partial bool `json:"-"`
 }
 
 // ReadHookInput decodes one JSON object from r within wait. It returns false
-// when the input does not arrive in time or does not decode (a wrong type,
-// an array, truncated JSON); JSON null yields the zero value and true. The
+// when the input does not arrive in time or does not decode (an array,
+// truncated JSON); JSON null yields the zero value and true. A field of the
+// wrong type does not discard the rest: the fields that did decode come back
+// with true (a numeric session_id must not cost the hook its cwd). The
 // read runs in a goroutine, so a reader that never delivers cannot hang the
 // caller.
 func ReadHookInput(r io.Reader, wait time.Duration) (HookInput, bool) {
@@ -42,6 +51,12 @@ func ReadHookInput(r io.Reader, wait time.Duration) (HookInput, bool) {
 	go func() {
 		var hi HookInput
 		err := json.NewDecoder(r).Decode(&hi)
+		// A wrong-typed field (Field is set) leaves the rest decoded; a
+		// wrong-typed whole value (an array) has no Field and decodes nothing.
+		var ute *json.UnmarshalTypeError
+		if errors.As(err, &ute) && ute.Field != "" {
+			hi.Partial, err = true, nil
+		}
 		got <- result{hi, err == nil}
 	}()
 	select {

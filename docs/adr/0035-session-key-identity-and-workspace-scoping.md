@@ -32,6 +32,8 @@ The full design is in [2026-12-08-session-key-and-antigravity-design.md](../supe
 7. **Pre-upgrade servers:** `SessionStart` emits today's keyless instruction when the live row for its harness process is keyless, because 1.23.x MCP servers reject `session_key` on `register`.
 8. **Handoff lifetime:** `register` deletes a `hook_handoffs` row when it consumes it; unconsumed rows expire after 24 hours.
 9. **Orphaned waits:** a wait exits 3 when its identity's session row is held by a different harness process, and wakes the agent (exit 0) when the row is missing on two consecutive polls, so a lapsed row is restored by `receive` and the agent re-arms (amended 2026-12-09). This replaces the issue #39 scan that killed every other wait from the same harness process.
+10. **Keyless register over a keyed row (2026-12-09):** a keyless `register` that reuses the process's own keyed top-level row clears its `session_key` and retires the key's binding, so hooks can find it again through the harness-PID fallback, as in 1.23.
+11. **Repeat register with a known key (2026-12-09):** with no handoff row and no explicit `cwd`, `register` reuses the project directory this MCP process recorded for that `session_key`, falling back to the startup directory only when none is recorded.
 
 ### Proposed implementation rulings
 

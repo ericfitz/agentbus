@@ -209,6 +209,9 @@ func (b *Bus) Register(name, parent, context string, resume bool) (Registration,
 // lets a top-level register replace the process's live top-level name; without
 // it that register is refused (ADR 0025 decision 8).
 func (b *Bus) RegisterWithClient(name, parent, context string, resume, rename bool, harness, harnessVersion string) (Registration, error) {
+	if err := b.errRestartRequired(); err != nil { // Task 4 moves this guard into RegisterSession
+		return Registration{}, err
+	}
 	harness, harnessVersion = cleanClientField(harness), cleanClientField(harnessVersion)
 	if err := validateName(name); err != nil {
 		return Registration{}, err
@@ -476,6 +479,9 @@ func sessionBytes(s Session) int {
 // a process that stalls past the 30s heartbeat window may have lost its
 // name to a newer registration between a preflight check and the write.
 func (b *Bus) auth(q execQuerier, as string) error {
+	if err := b.errRestartRequired(); err != nil {
+		return err
+	}
 	if as == "" {
 		return errf("validation", false, "as is required: pass the display name returned by register")
 	}
@@ -611,6 +617,10 @@ func (b *Bus) restoreOne(q execQuerier, name string) bool {
 // (ADR 0022). Rows lost to a newer registration are forgotten, so auth fails
 // for them afterwards.
 func (b *Bus) Heartbeat() error {
+	b.checkCompatible()
+	if b.incompatible.Load() != 0 {
+		return nil // too old for the database: write nothing, restore nothing
+	}
 	// First, so a wake is recorded before this process's own rows look fresh.
 	// A failed write stays pending for the next call; the heartbeat goes on.
 	if err := b.noteClock(b.db); err != nil {

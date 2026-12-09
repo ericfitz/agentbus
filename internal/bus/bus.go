@@ -12,6 +12,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -97,6 +98,41 @@ type Bus struct {
 	// inspectCalls counts calls to the inspect hook (tests only). atomic:
 	// Send/Edit/Delete run concurrently in production.
 	inspectCalls atomic.Int64
+	// incompatible holds the min_compatible_schema floor once it exceeds
+	// schemaVersion (checkCompatible): this process is too old for the
+	// database and must be restarted. Zero while compatible.
+	incompatible atomic.Int64
+}
+
+// minCompatible reads the min_compatible_schema floor from meta. ok is false
+// when the table or the row is missing or unreadable.
+func minCompatible(db *sql.DB) (v int, ok bool) {
+	var s string
+	if err := db.QueryRow("SELECT value FROM meta WHERE key='min_compatible_schema'").Scan(&s); err != nil {
+		return 0, false
+	}
+	n, err := strconv.Atoi(s)
+	if err != nil {
+		return 0, false
+	}
+	return n, true
+}
+
+// checkCompatible records the floor in incompatible when a newer binary has
+// raised it past this binary's schema. The flag is never cleared.
+func (b *Bus) checkCompatible() {
+	if v, ok := minCompatible(b.db); ok && v > schemaVersion {
+		b.incompatible.Store(int64(v))
+	}
+}
+
+// errRestartRequired is the refusal returned while incompatible is set.
+func (b *Bus) errRestartRequired() error {
+	v := b.incompatible.Load()
+	if v == 0 {
+		return nil
+	}
+	return errf("restart_required", false, "this agentbus process (schema %d) is too old for the database (needs schema %d or newer); restart your harness so it loads the upgraded agentbus", schemaVersion, v)
 }
 
 // lockKey returns an unlock func for the process-local critical section
@@ -175,12 +211,17 @@ func Open(cfg config.Config, log *slog.Logger) (*Bus, error) {
 	// leaves it untouched instead of creating stale objects in it; a fresh
 	// (0) database gets stamped, an older one is migrated (migrate.go).
 	var uv int
+	newer := false // a newer database whose floor this binary meets
 	if err := db.QueryRow("PRAGMA user_version").Scan(&uv); err != nil {
 		_ = db.Close()
 		return nil, err
 	}
 	switch {
 	case uv > schemaVersion:
+		if v, ok := minCompatible(db); ok && v <= schemaVersion {
+			newer = true
+			break
+		}
 		_ = db.Close()
 		return nil, fmt.Errorf("database schema version %d is newer than this binary supports (schema version %d)", uv, schemaVersion)
 	case uv == 0:
@@ -217,9 +258,12 @@ func Open(cfg config.Config, log *slog.Logger) (*Bus, error) {
 			return nil, err
 		}
 	}
-	if _, err := db.Exec(schema); err != nil {
-		_ = db.Close()
-		return nil, fmt.Errorf("schema: %w", err)
+	// No DDL against a schema this binary does not know.
+	if !newer {
+		if _, err := db.Exec(schema); err != nil {
+			_ = db.Close()
+			return nil, fmt.Errorf("schema: %w", err)
+		}
 	}
 	owner, err := randomToken()
 	if err != nil {

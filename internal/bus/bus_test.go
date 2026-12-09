@@ -1,7 +1,9 @@
 package bus
 
 import (
+	"context"
 	"database/sql"
+	"errors"
 	"io"
 	"log/slog"
 	"path/filepath"
@@ -158,6 +160,9 @@ func TestOpenRejectsNewerSchemaVersion(t *testing.T) {
 	if _, err := b.db.Exec("PRAGMA user_version = 99"); err != nil {
 		t.Fatal(err)
 	}
+	if _, err := b.db.Exec("UPDATE meta SET value=99 WHERE key='min_compatible_schema'"); err != nil {
+		t.Fatal(err)
+	}
 	// Drop a v1 table so the file no longer matches this binary's schema;
 	// a refused Open must leave it exactly as found (no DDL re-creating it).
 	if _, err := b.db.Exec("DROP TABLE leases"); err != nil {
@@ -194,5 +199,100 @@ func TestErrorIsJSON(t *testing.T) {
 	e := errf("not_found", false, "memory %d", 7)
 	if e.Error() != `{"code":"not_found","message":"memory 7","retryable":false}` {
 		t.Fatal(e.Error())
+	}
+}
+
+// errCode returns the *Error code of err, or "" when err is not one.
+func errCode(err error) string {
+	var e *Error
+	if errors.As(err, &e) {
+		return e.Code
+	}
+	return ""
+}
+
+// TestOpenNewerSchemaByMinCompatible: a database stamped newer than this
+// binary opens when its min_compatible_schema floor allows it, without any
+// DDL; a higher or missing floor refuses it.
+func TestOpenNewerSchemaByMinCompatible(t *testing.T) {
+	cases := []struct {
+		name  string
+		setup string
+		ok    bool
+	}{
+		{"floor 17", "UPDATE meta SET value=17 WHERE key='min_compatible_schema'", true},
+		{"floor 16", "UPDATE meta SET value=16 WHERE key='min_compatible_schema'", true},
+		{"floor 18", "UPDATE meta SET value=18 WHERE key='min_compatible_schema'", false},
+		{"row missing", "DELETE FROM meta WHERE key='min_compatible_schema'", false},
+		{"table missing", "DROP TABLE meta", false},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			b := newTestBus(t)
+			// One statement so the next open has something to compare.
+			if _, err := b.db.Exec(c.setup); err != nil {
+				t.Fatal(err)
+			}
+			for _, q := range []string{"PRAGMA user_version = 18", "DROP INDEX sessions_heartbeat"} {
+				if _, err := b.db.Exec(q); err != nil {
+					t.Fatal(err)
+				}
+			}
+			cfg := b.cfg
+			if err := b.Close(); err != nil {
+				t.Fatal(err)
+			}
+			master := func() string {
+				db, err := sql.Open("sqlite", filepath.Join(cfg.DataDirectory, "agentbus.db"))
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer func() { _ = db.Close() }()
+				var s string
+				if err := db.QueryRow("SELECT group_concat(name, ',') FROM (SELECT name FROM sqlite_master ORDER BY name)").Scan(&s); err != nil {
+					t.Fatal(err)
+				}
+				return s
+			}
+			before := master()
+			b2, err := openSynced(cfg, slog.New(slog.NewTextHandler(io.Discard, nil)))
+			if c.ok {
+				if err != nil {
+					t.Fatalf("Open must accept: %v", err)
+				}
+				_ = b2.Close()
+			} else if err == nil {
+				_ = b2.Close()
+				t.Fatal("Open must refuse")
+			}
+			if after := master(); after != before {
+				t.Fatalf("Open ran DDL:\nbefore %s\nafter  %s", before, after)
+			}
+		})
+	}
+}
+
+// TestRunningProcessStopsWhenFloorRises: once the floor passes this binary's
+// schema, the next heartbeat flags the process; it refuses to authorize or
+// register and never takes the maintenance lease.
+func TestRunningProcessStopsWhenFloorRises(t *testing.T) {
+	b := newTestBus(t)
+	if _, err := b.Register("repo", "", "", false); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := b.db.Exec("UPDATE meta SET value=? WHERE key='min_compatible_schema'", schemaVersion+1); err != nil {
+		t.Fatal(err)
+	}
+	_ = b.Heartbeat()
+	if got := errCode(b.Authorize("repo")); got != "restart_required" {
+		t.Fatalf("Authorize code = %q", got)
+	}
+	if _, err := b.Register("repo", "", "", false); errCode(err) != "restart_required" {
+		t.Fatalf("Register code = %q", errCode(err))
+	}
+	b.Tick(context.Background())
+	var n int
+	if err := b.db.QueryRow("SELECT count(*) FROM leases WHERE owner=?", b.owner).Scan(&n); err != nil || n != 0 {
+		t.Fatalf("leases for owner = %d, %v", n, err)
 	}
 }

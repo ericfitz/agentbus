@@ -528,3 +528,39 @@ func TestUninstallPointerComesLast(t *testing.T) {
 		})
 	}
 }
+
+func TestUninstallHooksFileNull(t *testing.T) {
+	for _, h := range harnesses {
+		if h.hookFormat != hookFormatNested {
+			continue
+		}
+		t.Run(h.name, func(t *testing.T) {
+			home := t.TempDir()
+			f := &fakeHarness{home: home}
+			for _, d := range h.dirs {
+				if err := os.MkdirAll(filepath.Join(home, d), 0o755); err != nil {
+					t.Fatal(err)
+				}
+			}
+			p := filepath.Join(home, h.hookFile)
+			if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(p, []byte("null"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			uo := uninstallOpts(home, f)
+			uo.Harness = h.name
+			var out bytes.Buffer
+			if err := Uninstall(uo, &out); err != nil {
+				t.Fatal(err, out.String())
+			}
+			if !strings.Contains(out.String(), "agentbus hooks not present in "+p) {
+				t.Errorf("output lacks the not-present line:\n%s", out.String())
+			}
+			if got, _ := os.ReadFile(p); string(got) != "null" {
+				t.Errorf("file changed: %q", got)
+			}
+		})
+	}
+}

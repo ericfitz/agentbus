@@ -26,6 +26,24 @@ func agyHome(t *testing.T) (home, hooksPath string, f *fakeHarness) {
 	return home, filepath.Join(home, ".gemini", "config", "hooks.json"), &fakeHarness{home: home}
 }
 
+// assertGeminiConfigKept checks that uninstall left the config directory
+// holding hooks.json, or (had it emptied the file) the directory itself, and
+// that ~/.gemini was not removed.
+func assertGeminiConfigKept(t *testing.T, home, hooksPath string) {
+	t.Helper()
+	if fi, err := os.Stat(filepath.Join(home, ".gemini")); err != nil || !fi.IsDir() {
+		t.Errorf("~/.gemini gone: %v", err)
+	}
+	if fi, err := os.Stat(filepath.Dir(hooksPath)); err != nil || !fi.IsDir() {
+		t.Errorf("config directory gone: %v", err)
+	}
+	if _, err := os.Stat(hooksPath); err != nil {
+		if !os.IsNotExist(err) {
+			t.Errorf("hooks.json: %v", err)
+		}
+	}
+}
+
 func writeAgyHooks(t *testing.T, p, body string) {
 	t.Helper()
 	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
@@ -90,13 +108,13 @@ func TestAntigravityInstallKeepsUserEntries(t *testing.T) {
 	if _, ok := g["Stop"]; ok {
 		t.Error("emptied Stop key kept")
 	}
-	if _, err := os.Stat(filepath.Join(home, ".gemini", "config")); err != nil {
-		t.Errorf("~/.gemini/config gone: %v", err)
-	}
+	assertGeminiConfigKept(t, home, hp)
 }
 
 func TestAntigravityMalformedHooksAbort(t *testing.T) {
-	for _, body := range []string{`[]`, `{"agentbus":"x"}`, `{"agentbus":{"Stop":{}}}`, `{"agentbus":{"Stop":["x"]}}`, `{`} {
+	for _, body := range []string{`[]`, `{"agentbus":"x"}`, `{"agentbus":{"Stop":{}}}`, `{"agentbus":{"Stop":["x"]}}`, `{`,
+		`{"agentbus":{"PreInvocation":{}}}`, `{"agentbus":{"PreInvocation":["x"]}}`,
+		`{"agentbus":{"SessionStart":{}}}`, `{"agentbus":{"SessionStart":["x"]}}`} {
 		t.Run(body, func(t *testing.T) {
 			home, hp, f := agyHome(t)
 			writeAgyHooks(t, hp, body)
@@ -230,9 +248,7 @@ func TestAntigravityUninstallDeletesEmptiedKeysAndGroup(t *testing.T) {
 	if _, ok := root["other"]; !ok {
 		t.Error("other group lost")
 	}
-	if _, err := os.Stat(filepath.Join(home, ".gemini", "config")); err != nil {
-		t.Errorf("~/.gemini/config gone: %v", err)
-	}
+	assertGeminiConfigKept(t, home, hp)
 	if _, err := os.Stat(filepath.Join(home, ".gemini", "antigravity-cli")); err != nil {
 		t.Errorf("harness dir gone: %v", err)
 	}
@@ -325,5 +341,22 @@ func TestAntigravityInstallWritesValidFile(t *testing.T) {
 	}
 	if got := strings.Join(f.calls, "|"); got != "agy mcp remove agentbus|agy mcp add agentbus -- agentbus mcp" {
 		t.Errorf("calls = %s", got)
+	}
+}
+
+func TestAntigravityNullGroupAndEvent(t *testing.T) {
+	for _, body := range []string{`{"agentbus":null}`, `{"agentbus":{"Stop":null}}`, `{"agentbus":{"PreInvocation":null,"SessionStart":null}}`} {
+		t.Run(body, func(t *testing.T) {
+			home, hp, f := agyHome(t)
+			writeAgyHooks(t, hp, body)
+			o := initOpts(t, home, f)
+			o.Harness = "antigravity"
+			if err := Install(o, &bytes.Buffer{}); err != nil {
+				t.Fatal(err)
+			}
+			if len(agyHandlers(t, hp, "SessionStart")) != 1 || len(agyHandlers(t, hp, "PreInvocation")) != 1 || len(agyHandlers(t, hp, "Stop")) != 1 {
+				t.Errorf("handlers missing: %v", readJSON(t, hp))
+			}
+		})
 	}
 }

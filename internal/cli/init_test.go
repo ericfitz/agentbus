@@ -749,3 +749,86 @@ func TestConfigRemoveDoesNotOpenBus(t *testing.T) {
 		t.Fatalf("config --remove created the data directory: %v", err)
 	}
 }
+
+// nestedHarnesses are the harnesses whose hooks file is {"hooks":{event:[...]}}.
+func nestedHarnesses(t *testing.T) []harness {
+	t.Helper()
+	var out []harness
+	for _, h := range harnesses {
+		if h.hookFormat == hookFormatNested {
+			out = append(out, h)
+		}
+	}
+	if len(out) != 3 {
+		t.Fatalf("nested harnesses = %d, want 3 (claude, codex, grok)", len(out))
+	}
+	return out
+}
+
+// writeHookBody seeds h's hooks file and detection directories under home.
+func writeHookBody(t *testing.T, home string, h harness, body string) string {
+	t.Helper()
+	for _, d := range h.dirs {
+		if err := os.MkdirAll(filepath.Join(home, d), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	p := filepath.Join(home, h.hookFile)
+	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(p, []byte(body), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	return p
+}
+
+func TestInstallHooksFileNull(t *testing.T) {
+	for _, h := range nestedHarnesses(t) {
+		for _, body := range []string{`null`, `{"hooks":null}`, `{"hooks":{"Stop":null}}`} {
+			t.Run(h.name+"/"+body, func(t *testing.T) {
+				home := t.TempDir()
+				f := &fakeHarness{home: home}
+				p := writeHookBody(t, home, h, body)
+				o := initOpts(t, home, f)
+				o.Harness = h.name
+				var out bytes.Buffer
+				if err := Install(o, &out); err != nil {
+					t.Fatal(err, out.String())
+				}
+				m := readJSON(t, p)
+				for _, hk := range h.hooks {
+					found := false
+					for _, c := range hookCommands(m, hk.event) {
+						found = found || strings.Contains(c, hk.command)
+					}
+					if !found {
+						t.Errorf("%s hook missing from %s", hk.event, p)
+					}
+				}
+			})
+		}
+	}
+}
+
+func TestInstallHooksFileWrongTypes(t *testing.T) {
+	for _, h := range nestedHarnesses(t) {
+		bodies := []string{`[]`, `"x"`, `{"hooks":[]}`, `{"hooks":{"` + h.hooks[0].event + `":{}}}`}
+		for _, body := range bodies {
+			t.Run(h.name+"/"+body, func(t *testing.T) {
+				home := t.TempDir()
+				f := &fakeHarness{home: home}
+				p := writeHookBody(t, home, h, body)
+				o := initOpts(t, home, f)
+				o.Harness = h.name
+				err := Install(o, &bytes.Buffer{})
+				if err == nil || !strings.Contains(err.Error(), p) {
+					t.Fatalf("Install err = %v, want one naming %s", err, p)
+				}
+				if got, _ := os.ReadFile(p); string(got) != body {
+					t.Errorf("file changed: %q", got)
+				}
+			})
+		}
+	}
+}

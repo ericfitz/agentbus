@@ -137,6 +137,8 @@ func TestJSONMCPPresent(t *testing.T) {
 		{"other args", `{"mcpServers":{"agentbus":{"command":"agentbus","args":["serve"]}}}`, false},
 		{"missing key", `{"mcpServers":{"other":{"command":"agentbus","args":["mcp"]}}}`, false},
 		{"invalid json", `{"mcpServers":`, false},
+		{"null body", `null`, false},
+		{"null mcpServers", `{"mcpServers":null}`, false},
 	}
 	for _, c := range cases {
 		if got := jsonMCPPresent([]byte(c.body)); got != c.want {

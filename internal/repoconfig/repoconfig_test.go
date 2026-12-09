@@ -54,6 +54,15 @@ func TestFindReportsMalformedAndInvalidIdentity(t *testing.T) {
 	}
 }
 
+func TestLoadNullFile(t *testing.T) {
+	dir := t.TempDir()
+	p := writeFile(t, dir, "null")
+	f, err := Load(dir)
+	if err == nil || !strings.Contains(err.Error(), p) || f != nil {
+		t.Fatalf("Load = %v, %v; want an error naming %s", f, err, p)
+	}
+}
+
 func TestLoadNotExist(t *testing.T) {
 	_, err := Load(t.TempDir())
 	if !os.IsNotExist(err) {

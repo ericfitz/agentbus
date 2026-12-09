@@ -44,6 +44,9 @@ func Load(dir string) (*File, error) {
 	if err := json.Unmarshal(body, &raw); err != nil {
 		return nil, fmt.Errorf("%s: %w", p, err)
 	}
+	if raw == nil { // the file held "null"
+		return nil, fmt.Errorf("%s: must be a JSON object", p)
+	}
 	id, _ := raw["identity"].(string)
 	if id == "" {
 		return nil, fmt.Errorf("%s: missing identity", p)

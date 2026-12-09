@@ -135,7 +135,11 @@ func (in *initer) uninstall(h harness) error {
 			return err
 		}
 	} else {
-		root, present, err := readHookFile(hookPath)
+		events := make([]string, 0, len(h.hooks))
+		for _, hk := range h.hooks {
+			events = append(events, hk.event)
+		}
+		root, _, present, err := readHookFile(hookPath, events)
 		if err != nil {
 			return err
 		}
@@ -162,23 +166,48 @@ func (in *initer) uninstall(h harness) error {
 	return nil
 }
 
-// readHookFile parses a hooks file; a missing one is an empty, absent root.
-func readHookFile(path string) (root map[string]any, present bool, err error) {
-	root = map[string]any{}
+// readHookFile parses and type-checks a nested hooks file. A missing file or
+// a "null" body is an empty root; "null" means absent at every level. The top
+// level must be an object, "hooks" an object, and each listed event an array;
+// anything else is an error naming path, so nothing is changed before the file
+// is fixed. hooks is the live root["hooks"] map when present, else a new map
+// not yet attached to root. present is false only for a missing file.
+func readHookFile(path string, events []string) (root, hooks map[string]any, present bool, err error) {
 	body, err := os.ReadFile(path)
 	if os.IsNotExist(err) {
-		return root, false, nil
+		return map[string]any{}, map[string]any{}, false, nil
 	}
 	if err != nil {
-		return nil, false, err
+		return nil, nil, false, err
 	}
-	if err := json.Unmarshal(body, &root); err != nil {
-		return nil, false, fmt.Errorf("%s: %w (fix or remove it, then rerun)", path, err)
+	bad := func(format string, a ...any) error {
+		return fmt.Errorf("%s: %s (fix or remove it, then rerun)", path, fmt.Sprintf(format, a...))
 	}
-	if root == nil { // the file held "null"
-		root = map[string]any{}
+	var v any
+	if err := json.Unmarshal(body, &v); err != nil {
+		return nil, nil, false, bad("%v", err)
 	}
-	return root, true, nil
+	if v == nil { // "null"
+		return map[string]any{}, map[string]any{}, true, nil
+	}
+	root, ok := v.(map[string]any)
+	if !ok {
+		return nil, nil, false, bad("top level must be a JSON object")
+	}
+	hooks = map[string]any{}
+	if hv := root["hooks"]; hv != nil {
+		if hooks, ok = hv.(map[string]any); !ok {
+			return nil, nil, false, bad(`"hooks" must be a JSON object`)
+		}
+	}
+	for _, ev := range events {
+		if e := hooks[ev]; e != nil {
+			if _, ok := e.([]any); !ok {
+				return nil, nil, false, bad("hooks.%s must be an array", ev)
+			}
+		}
+	}
+	return root, hooks, true, nil
 }
 
 // removeMCP unregisters the MCP server through the harness CLI, or prints

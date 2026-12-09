@@ -443,17 +443,13 @@ func (in *initer) codexTimeout(path string) error {
 // file alone (Go's encoder re-sorts object keys, nothing more). A file that
 // already has every hook is not rewritten.
 func (in *initer) hooks(path string, specs []hookSpec) error {
-	root := map[string]any{}
-	if body, err := os.ReadFile(path); err == nil {
-		if err := json.Unmarshal(body, &root); err != nil {
-			return fmt.Errorf("%s: %w (fix or remove it, then rerun)", path, err)
-		}
-	} else if !os.IsNotExist(err) {
-		return err
+	events := make([]string, 0, len(specs))
+	for _, hk := range specs {
+		events = append(events, hk.event)
 	}
-	hooks, _ := root["hooks"].(map[string]any)
-	if hooks == nil {
-		hooks = map[string]any{}
+	root, hooks, _, err := readHookFile(path, events)
+	if err != nil {
+		return err
 	}
 	added := false
 	for _, hk := range specs {

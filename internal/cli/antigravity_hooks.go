@@ -44,14 +44,14 @@ func readAntigravityHooks(path string, specs []hookSpec) (root, group map[string
 		return nil, nil, false, bad("top level must be a JSON object")
 	}
 	group = map[string]any{}
-	if g, has := root[antigravityGroup]; has {
+	if g := root[antigravityGroup]; g != nil { // null means absent
 		if group, ok = g.(map[string]any); !ok {
 			return nil, nil, false, bad("%q must be a JSON object", antigravityGroup)
 		}
 	}
 	for _, hk := range specs {
-		e, has := group[hk.event]
-		if !has {
+		e := group[hk.event]
+		if e == nil { // absent or null
 			continue
 		}
 		arr, ok := e.([]any)

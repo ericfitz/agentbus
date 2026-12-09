@@ -210,10 +210,9 @@ subagent are never nudged.
   this session's status (see Status above); `agentbus statuses [-sort
   time|name|tag] [-json] [NAME]` — the status board, or with a name that
   identity's kept history, oldest first.
-- `agentbus upgrade` — upgrade while agents work: it asks every live agent
-  to pause and reply, shows who is ready, then tells each to restart, and
-  prints the command that installs the new version (`--status`, `--force`,
-  `--cancel`). See [Upgrading](docs/install.md#upgrading).
+- `agentbus upgrade` — upgrade while agents work: every live agent is asked
+  to pause and reply, then to restart, and you get the install command
+  (`--status`, `--force`, `--cancel`); see [Upgrading](docs/install.md#upgrading).
 - `agentbus park -as <name>` / `agentbus unpark` — park this session (`-as`
   names it; without it the session is found as for the hooks). Until it is
   unparked, `wait`, `watch` and the Stop hook wake it only for direct

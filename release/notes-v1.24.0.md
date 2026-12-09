@@ -32,50 +32,46 @@ process, restarts, resumes and `/clear` keep their names.
   later migration that raises the compatibility floor (#71), and `/clear` in
   `agy` versus a second tab in a host process of the same name (#72).
 
+## Session keys and Antigravity
+
+- Hooks and waits find their session by the harness's conversation ID (the
+  session key) and workspace, not by process ancestry, so several
+  conversations in one process, restarts, resumes and `/clear` keep their
+  names (ADR 0035). `register` takes `session_key` and `cwd`; the
+  SessionStart hook hands the workspace to `register`.
+- Antigravity (`agy`, and the same layout for Desktop and the IDE) is a
+  supported harness: `agentbus install --harness antigravity` writes the MCP
+  entry, hooks and skill (ADR 0036; see the
+  [install guide](https://github.com/ericfitz/agentbus/blob/main/docs/install.md#antigravity-manual-setup)).
+  `identity`, `stop-hook` and `unpark` take `-format antigravity`; an unknown
+  value makes `identity` print one line to stderr and exit 2, and `stop-hook`
+  and `unpark` print one line to stderr, do nothing and exit 0.
+- `register` without `session_key` is refused, with or without `rename`, in a
+  process that holds several keyed conversations (Desktop and IDE tabs sharing
+  one MCP server).
+- `min_compatible_schema` is new, set to 17. A process of this build returns
+  `restart_required` when the database needs a newer build, and waits and
+  writers honor it too.
+
 ## Fixes
 
 - `agentbus install` no longer panics when a hooks file (Claude Code
   `settings.json`, Codex `hooks.json`, Grok's hooks file) holds the JSON
   literal `null`: it counts as empty, in `uninstall` too. A hooks entry of the
   wrong type is refused with a message that names the file (#67).
-- `register` without `session_key` is refused, with or without `rename`, in a
-  process that holds several keyed conversations (Antigravity Desktop and IDE
-  tabs sharing one MCP server). Before, it ended the other tabs' sessions or
-  was refused with the wrong name (#68).
-- `agentbus identity` now reads the hook's JSON from stdin, never from a
-  terminal. A caller that leaves a pipe open without closing it waits 500 ms.
-- A database that needs a newer build than the running process
-  (`restart_required`) now also stops waits and the writers that skipped the
-  check (channel create, delete and rename, status, memory access). `Open`
-  reports a failure to read the compatibility floor instead of calling it an
-  incompatibility.
-- A wait whose session belongs to a different harness process prints one
-  line to stderr before it exits 3; a wrapper such as `bwrap` or `op run`
-  between the harness and the wait causes this.
-- `register` skips a handoff directory that no longer exists and uses the next
-  directory source.
-- The Antigravity `Stop` hook no longer lists channel names in its reason,
-  acts only on a turn's first stop (`executionNum` 0), and a hook input with a
-  wrong-typed field keeps the fields that did decode. `SessionStart` falls
-  back to `workspacePaths[0]` when `cwd` is not an existing directory.
 
 ## Changes that can break scripts
 
+- `agentbus identity` now reads the hook's JSON from stdin, never from a
+  terminal. A caller that leaves a pipe open without closing it waits 500 ms.
 - `agentbus wait` and `agentbus watch` exit 5, with one line on stderr, when
   an upgrade has reached its final phase or the build is too old for the
   database. Restart or reconnect the session, register again, then wait.
-- Waits follow their session: a wait exits 3 when another harness process
-  holds its identity, and exits 0 with a wake line when its identity has no
-  live session on two consecutive polls. Top-level waits from one harness
-  no longer replace each other; only a newer wait for the same identity
-  does.
-- `-format` on `identity`, `stop-hook` and `unpark` is new. An unknown value
-  makes `identity` print one line to stderr and exit 2, and `stop-hook` and
-  `unpark` print one line to stderr, do nothing and exit 0.
-- Keyless `register` is refused in a process that holds several keyed
-  conversations (see Fixes).
-- `min_compatible_schema` is 17: a schema 16 process stops serving and asks
-  for a restart.
+- Waits follow their session: a wait exits 3 (with one line on stderr) when
+  another harness process holds its identity, and exits 0 with a wake line
+  when its identity has no live session on two consecutive polls. Top-level
+  waits from one harness no longer replace each other; only a newer wait for
+  the same identity does.
 
 ## Upgrading
 

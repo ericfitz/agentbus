@@ -47,7 +47,7 @@ Also as built, from review:
 
 - A session that registers with the TUI context is never refused during a drain.
 - `register` and the `SessionStart` hook admit only participants while a drain runs: a same-key reuse, a `/clear` from a participant's process, a `--resume` whose key is bound to a participant name, or a subagent of a participant. Anything else gets `upgrade_in_progress` (retryable), and the hook prints a line telling the agent not to register.
-- Numbers 13 and 16 of the plan's builder decisions concern issues #68 and #69 and are recorded in the amendments to ADR 0035 and 0036.
+- Builder decision 13 (issue #68) is ruling 6 of ADR 0035. Decision 16 (issue #69) is split: the Antigravity `Stop` reason and the unknown `-format` line are in the ADR 0036 amendment; the rest is here. A wait whose session row belongs to a different harness process prints one stderr line and keeps exit 3; ancestry matching is not added, because nested harnesses would be mistaken for one. A handoff directory that no longer exists is skipped and `register` falls back to the next directory source.
 
 ### Open questions
 

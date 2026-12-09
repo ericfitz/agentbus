@@ -79,7 +79,7 @@ var skillPath = "skills/using-agentbus/SKILL.md" // slash-separated, like the ta
 
 // InitOptions configures Install and Config. Zero values mean "detect".
 type InitOptions struct {
-	Harness string        // "", "claude", "codex", or "grok": force one harness
+	Harness string        // "", "claude", "codex", "grok", or "antigravity": force one harness
 	DryRun  bool          // print actions, write nothing
 	Remove  bool          // Config: delete the repository's identity file instead of creating it
 	Home    string        // home directory; defaults to os.UserHomeDir

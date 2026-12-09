@@ -123,6 +123,32 @@ var harnesses = []harness{
 			{".grok/rules/agentbus.md", []byte(grokRule)},
 		},
 	},
+	{
+		name: "antigravity", title: "Antigravity",
+		dirs:       []string{".gemini/antigravity-cli", ".gemini/antigravity", ".gemini/antigravity-ide"},
+		configRoot: ".gemini/config",
+		mcp: mcpSpec{
+			cli:        "agy",
+			remove:     []string{"mcp", "remove", "agentbus"},
+			add:        []string{"mcp", "add", "agentbus", "--", "agentbus", "mcp"},
+			snippet:    `{ "mcpServers": { "agentbus": { "command": "agentbus", "args": ["mcp"] } } }` + " in ~/.gemini/config/mcp_config.json",
+			configFile: ".gemini/config/mcp_config.json",
+			present:    jsonMCPPresent,
+		},
+		hookFile:   ".gemini/config/hooks.json",
+		hookFormat: hookFormatAntigravity,
+		hooks: []hookSpec{
+			{"SessionStart", "agentbus identity -format antigravity", ""},
+			{"PreInvocation", "agentbus unpark -format antigravity", ""},
+			{"Stop", "agentbus stop-hook -format antigravity", ""},
+		},
+		files: []fileSpec{
+			{".gemini/config/" + skillPath, skillMD},
+		},
+		notes: []string{
+			"Antigravity's terminal sandbox settings are left untouched (MCP tools and all hooks run outside the sandbox). For optional shell commands (agentbus wait/park/config) under the sandbox, approve BypassSandbox when prompted or allow ~/.config/agentbus and ~/.local/share/agentbus in ~/.gemini/antigravity-cli/settings.json (see docs/install.md).",
+		},
+	},
 }
 
 // detectDirs returns the directories, relative to home, whose existence
@@ -184,6 +210,12 @@ func (in *initer) home(rel string) string {
 // install configures one harness: MCP entry, extra step, hooks, files, notes.
 func (in *initer) install(h harness) error {
 	in.say("%s:", h.title)
+	if h.hookFormat == hookFormatAntigravity {
+		// Validate before any CLI runs, so a bad hooks.json changes nothing.
+		if _, _, _, err := readAntigravityHooks(in.home(h.hookFile), h.hooks); err != nil {
+			return err
+		}
+	}
 	if err := in.mcpEntry(h.mcp); err != nil {
 		return err
 	}
@@ -192,7 +224,7 @@ func (in *initer) install(h harness) error {
 			return err
 		}
 	}
-	if err := in.hooks(in.home(h.hookFile), h.hooks); err != nil {
+	if err := in.installHooks(h); err != nil {
 		return err
 	}
 	for _, f := range h.files {
@@ -204,6 +236,14 @@ func (in *initer) install(h harness) error {
 		in.say("  %s", n)
 	}
 	return nil
+}
+
+// installHooks writes h's hooks in the shape its hooks file uses.
+func (in *initer) installHooks(h harness) error {
+	if h.hookFormat == hookFormatAntigravity {
+		return in.antigravityHooks(in.home(h.hookFile), h.hooks)
+	}
+	return in.hooks(in.home(h.hookFile), h.hooks)
 }
 
 // noHarnessMessage is the line printed when no harness directory exists.

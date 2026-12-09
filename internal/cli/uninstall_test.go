@@ -63,6 +63,22 @@ func snapshot(t *testing.T, home string) map[string]string {
 	return m
 }
 
+// hookCommandsFor lists the commands under event in the shape h's hook file uses.
+func hookCommandsFor(h harness, m map[string]any, event string) []string {
+	if h.hookFormat != hookFormatAntigravity {
+		return hookCommands(m, event)
+	}
+	g, _ := m[antigravityGroup].(map[string]any)
+	hs, _ := g[event].([]any)
+	var out []string
+	for _, e := range hs {
+		em, _ := e.(map[string]any)
+		c, _ := em["command"].(string)
+		out = append(out, c)
+	}
+	return out
+}
+
 func exists(p string) bool { _, err := os.Stat(p); return err == nil }
 
 func TestUninstallReversesInstallForEveryHarness(t *testing.T) {
@@ -95,7 +111,7 @@ func TestUninstallReversesInstallForEveryHarness(t *testing.T) {
 			} else {
 				m := readJSON(t, hookPath)
 				for _, hk := range h.hooks {
-					for _, c := range hookCommands(m, hk.event) {
+					for _, c := range hookCommandsFor(h, m, hk.event) {
 						if strings.Contains(c, hk.command) {
 							t.Errorf("%s still has %q under %s", hookPath, hk.command, hk.event)
 						}
@@ -118,7 +134,7 @@ func TestUninstallReversesInstallForEveryHarness(t *testing.T) {
 			m := readJSON(t, hookPath)
 			for _, hk := range h.hooks {
 				found := false
-				for _, c := range hookCommands(m, hk.event) {
+				for _, c := range hookCommandsFor(h, m, hk.event) {
 					found = found || strings.Contains(c, hk.command)
 				}
 				if !found {
@@ -281,7 +297,7 @@ func TestUninstallWithoutCLIPrintsSnippet(t *testing.T) {
 
 func TestUninstallRejectsUnknownHarness(t *testing.T) {
 	err := Uninstall(UninstallOptions{Harness: "cursor", Home: t.TempDir()}, &bytes.Buffer{})
-	if err == nil || err.Error() != `--harness must be claude, codex, or grok, got "cursor"` {
+	if err == nil || err.Error() != `--harness must be claude, codex, grok, or antigravity, got "cursor"` {
 		t.Errorf("err = %v", err)
 	}
 }

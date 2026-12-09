@@ -24,10 +24,11 @@ func TestInstallGolden(t *testing.T) {
 		homes   []string
 		harness string
 	}{
-		{"all", []string{".claude", ".codex", ".grok"}, ""},
+		{"all", []string{".claude", ".codex", ".grok", ".gemini/antigravity-cli"}, ""},
 		{"claude", []string{".claude"}, "claude"},
 		{"codex", []string{".codex"}, "codex"},
 		{"grok", []string{".grok"}, "grok"},
+		{"antigravity", []string{".gemini/antigravity-cli"}, "antigravity"},
 	}
 	for _, sc := range scenarios {
 		for _, mode := range []string{"run", "dryrun"} {

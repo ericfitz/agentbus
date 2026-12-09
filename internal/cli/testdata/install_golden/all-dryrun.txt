@@ -17,6 +17,12 @@ would write ~/.grok/hooks/agentbus.json
 would write ~/.grok/skills/using-agentbus/SKILL.md
 would write ~/.grok/commands/agentbus.md
 would write ~/.grok/rules/agentbus.md
+Antigravity:
+would have run agy mcp remove agentbus
+would have run agy mcp add agentbus -- agentbus mcp
+would write ~/.gemini/config/hooks.json
+would write ~/.gemini/config/skills/using-agentbus/SKILL.md
+  Antigravity's terminal sandbox settings are left untouched (MCP tools and all hooks run outside the sandbox). For optional shell commands (agentbus wait/park/config) under the sandbox, approve BypassSandbox when prompted or allow ~/.config/agentbus and ~/.local/share/agentbus in ~/.gemini/antigravity-cli/settings.json (see docs/install.md).
 done: restart the harness, then run agentbus config inside each repository
 --- calls
 --- files

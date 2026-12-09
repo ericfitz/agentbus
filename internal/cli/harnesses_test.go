@@ -30,8 +30,12 @@ func TestHarnessTableInvariants(t *testing.T) {
 		if h.title == "" || len(h.dirs) == 0 {
 			t.Errorf("%s: title and dir must be set", h.name)
 		}
-		if h.hookFormat != hookFormatNested && h.hookFormat != hookFormatAntigravity {
-			t.Errorf("%s: unknown hookFormat %d", h.name, h.hookFormat)
+		wantFormat := hookFormatNested
+		if h.name == "antigravity" {
+			wantFormat = hookFormatAntigravity
+		}
+		if h.hookFormat != wantFormat {
+			t.Errorf("%s: hookFormat = %d, want %d", h.name, h.hookFormat, wantFormat)
 		}
 		if h.mcp.cli == "" || len(h.mcp.add) == 0 || len(h.mcp.remove) == 0 || h.mcp.configFile == "" {
 			t.Errorf("%s: incomplete mcp spec %+v", h.name, h.mcp)
@@ -49,10 +53,10 @@ func TestHarnessTableInvariants(t *testing.T) {
 }
 
 func TestHarnessNameList(t *testing.T) {
-	if got := harnessNameList(); got != "claude, codex, or grok" {
+	if got := harnessNameList(); got != "claude, codex, grok, or antigravity" {
 		t.Errorf("harnessNameList() = %q", got)
 	}
-	if err := validHarness("cursor"); err == nil || err.Error() != `--harness must be claude, codex, or grok, got "cursor"` {
+	if err := validHarness("cursor"); err == nil || err.Error() != `--harness must be claude, codex, grok, or antigravity, got "cursor"` {
 		t.Errorf("validHarness(cursor) = %v", err)
 	}
 	if err := validHarness(""); err != nil {
@@ -88,7 +92,7 @@ func TestHarnessTablePathsAreRelativeSlashForm(t *testing.T) {
 			check(h, "file path", f.path)
 		}
 	}
-	if got := strings.Join(harnessNames(), ","); got != "claude,codex,grok" {
+	if got := strings.Join(harnessNames(), ","); got != "claude,codex,grok,antigravity" {
 		t.Errorf("harnessNames() = %s", got)
 	}
 }
@@ -97,7 +101,9 @@ func TestNoHarnessMessage(t *testing.T) {
 	home := t.TempDir()
 	in := &initer{InitOptions: InitOptions{Home: home}}
 	want := "no harness found (no " + filepath.Join(home, ".claude") + ", " + filepath.Join(home, ".codex") +
-		", or " + filepath.Join(home, ".grok") + "); use --harness claude|codex|grok to force one"
+		", " + filepath.Join(home, ".grok") + ", " + filepath.Join(home, ".gemini", "antigravity-cli") +
+		", " + filepath.Join(home, ".gemini", "antigravity") + ", or " + filepath.Join(home, ".gemini", "antigravity-ide") +
+		"); use --harness claude|codex|grok|antigravity to force one"
 	if got := in.noHarnessMessage(); got != want {
 		t.Errorf("noHarnessMessage() = %q, want %q", got, want)
 	}
@@ -113,7 +119,7 @@ func TestRepoWarningListsMCPConfigFiles(t *testing.T) {
 	o.Cwd, o.DryRun = cwd, true
 	var out bytes.Buffer
 	_ = Config(o, &out) // only the warning line matters here
-	want := "warning: no agentbus MCP entry found in ~/.claude.json, ~/.codex/config.toml, or ~/.grok/config.toml; run `agentbus install` first\n"
+	want := "warning: no agentbus MCP entry found in ~/.claude.json, ~/.codex/config.toml, ~/.grok/config.toml, or ~/.gemini/config/mcp_config.json; run `agentbus install` first\n"
 	if !strings.Contains(out.String(), want) {
 		t.Errorf("output lacks %q:\n%s", want, out.String())
 	}

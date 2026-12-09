@@ -13,7 +13,7 @@ import (
 
 // UninstallOptions configures Uninstall. Zero values mean "detect".
 type UninstallOptions struct {
-	Harness  string // "", "claude", "codex", or "grok": force one harness
+	Harness  string // "", "claude", "codex", "grok", or "antigravity": force one harness
 	DryRun   bool   // print actions, change nothing
 	Home     string // home directory; defaults to os.UserHomeDir
 	LookPath func(string) (string, error)
@@ -126,13 +126,23 @@ func dirOf(osName, p string) string {
 func (in *initer) uninstall(h harness) error {
 	in.say("%s:", h.title)
 	hookPath := in.home(h.hookFile)
-	root, present, err := readHookFile(hookPath)
-	if err != nil {
-		return err
-	}
-	in.removeMCP(h.mcp)
-	if err := in.removeHooks(h, hookPath, root, present); err != nil {
-		return err
+	if h.hookFormat == hookFormatAntigravity {
+		if _, _, _, err := readAntigravityHooks(hookPath, h.hooks); err != nil {
+			return err
+		}
+		in.removeMCP(h.mcp)
+		if err := in.removeAntigravityHooks(hookPath, h.hooks); err != nil {
+			return err
+		}
+	} else {
+		root, present, err := readHookFile(hookPath)
+		if err != nil {
+			return err
+		}
+		in.removeMCP(h.mcp)
+		if err := in.removeHooks(h, hookPath, root, present); err != nil {
+			return err
+		}
 	}
 	for _, f := range h.files {
 		p := in.home(f.path)

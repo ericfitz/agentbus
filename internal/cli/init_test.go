@@ -40,6 +40,10 @@ func (f *fakeHarness) run(name string, args ...string) error {
 		return appendTo(filepath.Join(f.home, ".codex", "config.toml"), "\n[mcp_servers.agentbus]\ncommand = \"agentbus\"\nargs = [\"mcp\"]\n")
 	case "grok":
 		return appendTo(filepath.Join(f.home, ".grok", "config.toml"), "\n[mcp_servers.agentbus]\ncommand = \"agentbus\"\nargs = [\"mcp\"]\nenabled = true\n")
+	case "agy":
+		p := filepath.Join(f.home, ".gemini", "config", "mcp_config.json")
+		_ = os.MkdirAll(filepath.Dir(p), 0o755)
+		return os.WriteFile(p, []byte(`{"mcpServers":{"agentbus":{"args":["mcp"],"command":"agentbus","disabled":false}}}`+"\n"), 0o644)
 	case "claude":
 		p := filepath.Join(f.home, ".claude.json")
 		root := map[string]any{}

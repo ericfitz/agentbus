@@ -56,11 +56,11 @@ func ageHome(t *testing.T, home string) {
 // harness CLI call (codex mcp remove/add rewrites config.toml) and no file
 // write. Codex asks to re-trust hooks when its config files change.
 func TestInstallRerunTouchesNothing(t *testing.T) {
-	for _, harness := range []string{"", "claude", "codex", "grok"} {
+	for _, harness := range []string{"", "claude", "codex", "grok", "antigravity"} {
 		t.Run("harness="+harness, func(t *testing.T) {
 			home := t.TempDir()
 			f := &fakeHarness{home: home}
-			for _, d := range []string{".claude", ".codex", ".grok"} {
+			for _, d := range []string{".claude", ".codex", ".grok", ".gemini/antigravity-cli"} {
 				if err := os.MkdirAll(filepath.Join(home, d), 0o755); err != nil {
 					t.Fatal(err)
 				}

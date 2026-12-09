@@ -152,7 +152,7 @@ func TestUsageListsUninstall(t *testing.T) {
 // the run cannot touch the real home.
 func TestUninstallRejectsUnknownHarness(t *testing.T) {
 	r := execBin(t, "uninstall", "--harness", "bogus")
-	if r.code != 1 || !strings.Contains(r.stderr, `--harness must be claude, codex, or grok, got "bogus"`) {
+	if r.code != 1 || !strings.Contains(r.stderr, `--harness must be claude, codex, grok, or antigravity, got "bogus"`) {
 		t.Errorf("exit %d stderr %q", r.code, r.stderr)
 	}
 }

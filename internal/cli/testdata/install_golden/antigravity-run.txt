@@ -1,0 +1,13 @@
+Antigravity:
+  registered the agentbus MCP server via agy mcp add agentbus -- agentbus mcp
+wrote ~/.gemini/config/hooks.json
+wrote ~/.gemini/config/skills/using-agentbus/SKILL.md
+  Antigravity's terminal sandbox settings are left untouched (MCP tools and all hooks run outside the sandbox). For optional shell commands (agentbus wait/park/config) under the sandbox, approve BypassSandbox when prompted or allow ~/.config/agentbus and ~/.local/share/agentbus in ~/.gemini/antigravity-cli/settings.json (see docs/install.md).
+done: restart the harness, then run agentbus config inside each repository
+--- calls
+agy mcp remove agentbus
+agy mcp add agentbus -- agentbus mcp
+--- files
+.gemini/config/hooks.json fa055d104b63
+.gemini/config/mcp_config.json 96faed0be941
+.gemini/config/skills/using-agentbus/SKILL.md 547f5fb5f1f2

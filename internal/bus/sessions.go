@@ -463,25 +463,32 @@ func (b *Bus) registerKeyless(tx *sql.Tx, o RegisterOptions, now int64) (display
 	// register is for, and the one-name-per-process rule below would end the
 	// others (issue #68). Refuse it, with or without rename; nothing is written.
 	if parent == "" {
-		rows, err := tx.Query("SELECT sender FROM sessions WHERE owner=? AND instr(sender,'/')=0 AND session_key<>'' AND context<>? ORDER BY sender", b.owner, TUIContext)
+		rows, err := tx.Query("SELECT sender, session_key<>'' FROM sessions WHERE owner=? AND instr(sender,'/')=0 AND context<>? ORDER BY sender", b.owner, TUIContext)
 		if err != nil {
 			return "", false, nil, internal(err)
 		}
 		var names []string
+		nKeyed := 0
 		for rows.Next() {
 			var s string
-			if err := rows.Scan(&s); err != nil {
+			var k bool
+			if err := rows.Scan(&s, &k); err != nil {
 				_ = rows.Close()
 				return "", false, nil, internal(err)
 			}
 			names = append(names, s)
+			if k {
+				nKeyed++
+			}
 		}
 		if err := rows.Err(); err != nil {
 			_ = rows.Close()
 			return "", false, nil, internal(err)
 		}
 		_ = rows.Close()
-		if len(names) >= 2 {
+		// One keyed row alone is ADR 0035 decision 10 (the register clears its
+		// key); a keyed row beside any other top-level row is several conversations.
+		if nKeyed >= 1 && len(names) >= 2 {
 			return "", false, nil, errf("validation", false, "this process holds %d conversations (%s), each registered with a session_key, so a register without session_key cannot tell which one you are. Register with the session_key from your session-start instructions.", len(names), strings.Join(names, ", "))
 		}
 	}
@@ -913,12 +920,6 @@ func (b *Bus) Heartbeat() error {
 	if _, err := b.db.Exec("UPDATE sessions SET heartbeat=? WHERE owner=?", now, b.owner); err != nil {
 		return internal(err)
 	}
-	// A binding this live process holds must outlive the tick that sweeps its
-	// row after a long sleep, or restore could not bring the name back. Only
-	// rows older than an hour are rewritten, to keep this off the hot path.
-	if _, err := b.db.Exec("UPDATE session_bindings SET updated_at=? WHERE owner=? AND updated_at < ? AND EXISTS (SELECT 1 FROM sessions s WHERE s.sender=session_bindings.sender AND s.owner=?)", now, b.owner, now-3_600_000, b.owner); err != nil {
-		return internal(err)
-	}
 	b.rememberedMu.Lock()
 	rows := make([]sessionRow, 0, len(b.remembered))
 	for _, r := range b.remembered {
@@ -931,6 +932,14 @@ func (b *Bus) Heartbeat() error {
 		if _, err := b.restore(b.db, r); err != nil {
 			errs = append(errs, err)
 		}
+	}
+	// After the restore loop, so a swept row that was just restored has its
+	// binding refreshed too, before the next tick can prune it.
+	// A binding this live process holds must outlive the tick that sweeps its
+	// row after a long sleep, or restore could not bring the name back. Only
+	// rows older than an hour are rewritten, to keep this off the hot path.
+	if _, err := b.db.Exec("UPDATE session_bindings SET updated_at=? WHERE owner=? AND updated_at < ? AND EXISTS (SELECT 1 FROM sessions s WHERE s.sender=session_bindings.sender AND s.owner=?)", now, b.owner, now-3_600_000, b.owner); err != nil {
+		errs = append(errs, internal(err))
 	}
 	return errors.Join(errs...)
 }

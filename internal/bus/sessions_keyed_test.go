@@ -514,3 +514,57 @@ func TestHeartbeatSkipsOrphanBindings(t *testing.T) {
 		t.Fatal("orphan binding not pruned")
 	}
 }
+
+// Issue #68 review: one keyed row beside a keyless one is two conversations.
+func TestKeylessRegisterWithKeyedAndKeylessRow(t *testing.T) {
+	b := newTestBus(t)
+	keyed(t, b, "repo", "A")
+	now := b.nowMs()
+	mustExec(t, b.db, "INSERT INTO sessions(sender,context,owner,heartbeat,registered_at) VALUES('plain','c',?,?,?)", b.owner, now, now)
+	for _, rename := range []bool{false, true} {
+		_, err := b.RegisterWithClient("other", "", "c", true, rename, "", "")
+		if errCode(err) != "validation" || err == nil || !strings.Contains(err.Error(), "this process holds 2 conversations (plain, repo)") {
+			t.Fatalf("rename=%v: %v", rename, err)
+		}
+	}
+	if n := countRows(t, b, "SELECT count(*) FROM sessions WHERE sender IN ('repo','plain')"); n != 2 {
+		t.Fatal(n)
+	}
+	if s, _, _ := binding(t, b, "A"); s != "repo" {
+		t.Fatal(s)
+	}
+}
+
+// Another process's rows do not count (pins owner=?).
+func TestKeylessRegisterIgnoresOtherOwnersConversations(t *testing.T) {
+	a := newTestBus(t)
+	keyed(t, a, "repo", "A")
+	keyed(t, a, "repo2", "B")
+	p2 := openOther(t, a)
+	r, err := p2.RegisterWithClient("fresh", "", "c", true, false, "", "")
+	if err != nil || r.Sender != "fresh" {
+		t.Fatal(r, err)
+	}
+	if n := countRows(t, a, "SELECT count(*) FROM sessions WHERE session_key IN ('A','B')"); n != 2 {
+		t.Fatal(n)
+	}
+}
+
+// The binding refresh runs after the restore loop, so a swept row's binding
+// is refreshed once the row is restored.
+func TestHeartbeatRefreshesBindingOfRestoredRow(t *testing.T) {
+	b := newTestBus(t)
+	keyed(t, b, "repo", "K1")
+	old := b.nowMs() - 2*3_600_000
+	mustExec(t, b.db, "UPDATE session_bindings SET updated_at=? WHERE session_key='K1'", old)
+	sleepSweep(t, b)
+	if err := b.Heartbeat(); err != nil {
+		t.Fatal(err)
+	}
+	if n := countRows(t, b, "SELECT count(*) FROM sessions WHERE sender='repo'"); n != 1 {
+		t.Fatal("not restored")
+	}
+	if n := countRows(t, b, "SELECT count(*) FROM session_bindings WHERE session_key='K1' AND updated_at > ?", old+3_600_000); n != 1 {
+		t.Fatal("binding not refreshed")
+	}
+}

@@ -257,3 +257,45 @@ func TestIdentityLineTailsMatch(t *testing.T) {
 		t.Fatal("both lines must end with the shared tail")
 	}
 }
+
+func writeRepoIdentity(t *testing.T, dir, body string) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Join(dir, ".local"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, ".local", "agentbus.json"), []byte(body), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// The configured identity names the session; an invalid one falls to the
+// directory name; a bound name beats the configured one.
+func TestIdentityHookConfiguredIdentity(t *testing.T) {
+	setHarness(t, procs.Ref{}, procs.ErrGone)
+	cfg := freshCfg(t)
+	dir := filepath.Join(t.TempDir(), "repo")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	check := func(key, wantName string) {
+		t.Helper()
+		if got := runIdentityHook(t, cfg, HookInput{Cwd: dir, SessionID: key, Source: "startup"}); got != identityLineKeyed(wantName, key) {
+			t.Fatalf("%s: got %q want name %q", key, got, wantName)
+		}
+		if h, ok := handoffFor(t, cfg, key); !ok || h.SuggestedName != wantName {
+			t.Fatalf("%s: handoff %+v ok=%v, want name %q", key, h, ok, wantName)
+		}
+	}
+	writeRepoIdentity(t, dir, `{"identity":"configured"}`)
+	check("C1", "configured")
+
+	writeRepoIdentity(t, dir, `{"identity":"bad/name"}`)
+	check("C2", "repo")
+
+	writeRepoIdentity(t, dir, `{"identity":"configured"}`)
+	peerOpen(t, cfg) // database exists
+	if _, err := openRaw(t, cfg).Exec("INSERT INTO session_bindings(session_key,sender,owner,binding_epoch,updated_at) VALUES('C3','bound','x',1,1)"); err != nil {
+		t.Fatal(err)
+	}
+	check("C3", "bound")
+}

@@ -1,6 +1,7 @@
 package bus
 
 import (
+	"context"
 	"errors"
 	"io"
 	"log/slog"
@@ -1131,5 +1132,194 @@ func TestDrainExitAdvancesAfterDeadline(t *testing.T) {
 	}
 	if d, dl, _, err := repo.DrainExit(); err != nil || !d || !dl {
 		t.Fatalf("after receive: drained=%v delivered=%v err=%v", d, dl, err)
+	}
+}
+
+// waitResult is what a goroutine's Wait returned.
+type waitResult struct {
+	msgs []Message
+	err  error
+}
+
+func guardedWait(ctx context.Context, b *Bus, as string, timeout time.Duration) <-chan waitResult {
+	ch := make(chan waitResult, 1)
+	go func() {
+		msgs, err := b.Wait(ctx, as, nil, false, nil, timeout)
+		ch <- waitResult{msgs, err}
+	}()
+	return ch
+}
+
+func fastPoll(t *testing.T) {
+	t.Helper()
+	old := WaitPollInterval
+	WaitPollInterval = 5 * time.Millisecond
+	t.Cleanup(func() { WaitPollInterval = old })
+}
+
+func TestWaitInFinalDeliversThenStops(t *testing.T) {
+	fastPoll(t)
+	b := newTestBus(t)
+	repo := agentOn(t, b.cfg, "repo", "K1")
+	api := agentOn(t, b.cfg, "api", "K2") // an old row keeps final open
+	repo.GuardUpgrade()
+	api.GuardUpgrade()
+	if _, _, err := b.StartDrain("1"); err != nil {
+		t.Fatal(err)
+	}
+	first, err := repo.Receive("repo", ReceiveInput{}) // hands out the drain DM
+	if err != nil {
+		t.Fatal(err)
+	}
+	sendTo(t, repo, "repo", DMChannel(CoordinatorName), "ready", nil)
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	ch := guardedWait(ctx, repo, "repo", 0)
+	select {
+	case r := <-ch:
+		t.Fatalf("wait ended while draining: %+v", r)
+	case <-time.After(50 * time.Millisecond):
+	}
+	st, err := b.ForceDrain()
+	if err != nil || st.Phase != DrainFinal {
+		t.Fatalf("%+v %v", st, err)
+	}
+	r := <-ch
+	if r.err != nil || len(r.msgs) != 1 || r.msgs[0].Subject != finalDMSubject {
+		t.Fatalf("want the final DM, got %+v", r)
+	}
+	if res, err := repo.Receive("repo", ReceiveInput{Ack: first.Batch}); err != nil || len(res.Messages) != 1 {
+		t.Fatalf("%+v %v", res, err)
+	}
+	start := time.Now()
+	if m, err := repo.Wait(ctx, "repo", nil, false, nil, 0); !errors.Is(err, ErrUpgradeInProgress) {
+		t.Fatalf("err %v %+v", err, m)
+	}
+	if d := time.Since(start); d > 10*WaitPollInterval+time.Second {
+		t.Fatalf("took %v", d)
+	}
+	if _, _, err := repo.WaitAbove(ctx, "repo", nil, false, nil, 0); !errors.Is(err, ErrUpgradeInProgress) {
+		t.Fatalf("WaitAbove err %v", err)
+	}
+	// The stop hook's one-shot form never returns it.
+	b2 := otherBus(t, b.cfg)
+	if msgs, err := b2.Wait(ctx, "repo", nil, false, nil, 30*time.Millisecond); err != nil || len(msgs) != 0 {
+		t.Fatalf("unguarded: %v %v", msgs, err)
+	}
+	// repo registers again from a new process: its wait blocks, then wakes.
+	time.Sleep(3 * time.Millisecond)
+	re := otherBus(t, b.cfg)
+	re.openedAt = st.FinalAt + 1
+	if _, err := b.db.Exec("UPDATE sessions SET heartbeat=? WHERE sender='api'", st.FinalAt+5000); err != nil {
+		t.Fatal(err)
+	}
+	later := time.UnixMilli(st.FinalAt + 5000)
+	re.Now = func() time.Time { return later }
+	if _, err := re.RegisterSession(RegisterOptions{Name: "repo", Context: "repo", Resume: true, SessionKey: "K1"}); err != nil {
+		t.Fatal(err)
+	}
+	re.GuardUpgrade()
+	ch = guardedWait(ctx, re, "repo", 0)
+	select {
+	case r := <-ch:
+		t.Fatalf("a restarted agent's wait ended: %+v", r)
+	case <-time.After(50 * time.Millisecond):
+	}
+	sendTo(t, api, "api", DMChannel("repo"), "hello", nil)
+	if r := <-ch; r.err != nil || len(r.msgs) != 1 {
+		t.Fatalf("restarted wait: %+v", r)
+	}
+	// Phase back to none: api never registered again and still stops, once it
+	// has been handed its own drain and final DMs.
+	if _, err := api.Receive("api", ReceiveInput{}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := b.db.Exec("DELETE FROM sessions WHERE sender='api'"); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := re.DrainStatus(); err != nil || got.Phase != DrainNone {
+		t.Fatalf("%+v %v", got, err)
+	}
+	if _, err := api.Wait(ctx, "api", nil, false, nil, time.Second); !errors.Is(err, ErrUpgradeInProgress) {
+		t.Fatalf("api after none: %v", err)
+	}
+}
+
+func TestWaitAfterCancelDoesNotStop(t *testing.T) {
+	fastPoll(t)
+	b := newTestBus(t)
+	repo := agentOn(t, b.cfg, "repo", "K1")
+	repo.GuardUpgrade()
+	if _, _, err := b.StartDrain("1"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := b.ForceDrain(); err != nil {
+		t.Fatal(err)
+	}
+	if _, canceled, err := b.CancelDrain(); err != nil || !canceled {
+		t.Fatalf("%v %v", canceled, err)
+	}
+	if _, err := repo.Receive("repo", ReceiveInput{}); err != nil { // the drain, final and cancel DMs
+		t.Fatal(err)
+	}
+	if msgs, err := repo.Wait(context.Background(), "repo", nil, false, nil, 40*time.Millisecond); err != nil || len(msgs) != 0 {
+		t.Fatalf("after cancel: %v %v", msgs, err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 40*time.Millisecond)
+	defer cancel()
+	if _, _, err := repo.WaitAbove(ctx, "repo", nil, false, nil, 1<<40); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("WaitAbove after cancel: %v", err)
+	}
+}
+
+func TestDrainSilencesStop(t *testing.T) {
+	b := newTestBus(t)
+	repo := agentOn(t, b.cfg, "repo", "K1")
+	api := agentOn(t, b.cfg, "api", "K2")
+	if repo.DrainSilencesStop("repo") {
+		t.Fatal("silenced with no drain")
+	}
+	if _, _, err := b.StartDrain("1"); err != nil {
+		t.Fatal(err)
+	}
+	if repo.DrainSilencesStop("repo") {
+		t.Fatal("silenced before ready")
+	}
+	sendTo(t, repo, "repo", DMChannel(CoordinatorName), "ready", nil)
+	if !repo.DrainSilencesStop("repo") || !repo.DrainSilencesStop("repo/impl") {
+		t.Fatal("not silenced after ready")
+	}
+	if api.DrainSilencesStop("api") {
+		t.Fatal("api has not replied")
+	}
+	if repo.DrainSilencesStop("stranger") {
+		t.Fatal("a non-participant is silenced while draining")
+	}
+	st, err := b.ForceDrain()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !api.DrainSilencesStop("api") || !api.DrainSilencesStop("stranger") {
+		t.Fatal("not silenced in final")
+	}
+	// Back to none with a new row: only an old row stays silenced.
+	if _, err := b.db.Exec("DELETE FROM sessions WHERE sender='api'"); err != nil {
+		t.Fatal(err)
+	}
+	later := time.UnixMilli(st.FinalAt + 5000)
+	if _, err := b.db.Exec("UPDATE sessions SET registered_at=? WHERE sender='repo'", later.UnixMilli()); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := repo.DrainStatus(); err != nil || got.Phase != DrainNone {
+		t.Fatalf("%+v %v", got, err)
+	}
+	if repo.DrainSilencesStop("repo") {
+		t.Fatal("a restarted row is silenced")
+	}
+	if _, err := b.db.Exec("UPDATE sessions SET registered_at=? WHERE sender='repo'", st.FinalAt-1); err != nil {
+		t.Fatal(err)
+	}
+	if !repo.DrainSilencesStop("repo") {
+		t.Fatal("an old row is not silenced")
 	}
 }

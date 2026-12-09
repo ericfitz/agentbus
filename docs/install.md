@@ -729,8 +729,10 @@ wakes (send the session a DM while it is idle).
 - `agentbus wait` exits 0 when a message arrives or when its identity has no
   live session, 1 on `-timeout`, 2 on an error, 3 when a newer `agentbus wait`
   for the same identity replaced it or the identity is held by another harness
-  process, and 4 when the harness that started it exited (3 and 4 are silent,
-  no output; ADR 0014). The harness is the first ancestor that is not a
+  process, 4 when the harness that started it exited (3 and 4 are silent,
+  no output; ADR 0014), and 5 when agentbus is upgrading or this build is too
+  old for the database (one stderr line; restart or reconnect the session and
+  register again before waiting). The harness is the first ancestor that is not a
   shell, checked every 2 seconds with its start time to guard against pid
   reuse. Two session checks run on each poll (the orphaned-wait rule): the
   session row held by a different harness ends the wait with exit 3, even

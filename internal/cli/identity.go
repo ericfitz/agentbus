@@ -355,7 +355,10 @@ const protocol = `Then follow this protocol:
   name and session_key (when you registered with one), and do not restart the
   wait until one of the two has succeeded. Exit 3 (replaced: a
   newer wait for the identity took over, or another harness process holds
-  it) or 4 (harness gone): do nothing. Exit 2 is an error: read stderr, do
+  it) or 4 (harness gone): do nothing. Exit 5 (agentbus is upgrading, or this build is
+  too old for the database): do not start the wait again until you have
+  restarted or reconnected your agentbus session and registered again.
+  Exit 2 is an error: read stderr, do
   not restart it in a loop, tell the user if it persists. Codex has no idle
   wake: rely on receive at the end of each task. Every subscribed message
   wakes an idle agent; a parked one wakes only for DMs. Before ending a
@@ -377,6 +380,12 @@ const protocol = `Then follow this protocol:
   dm/<that agent's name> instead of a shared channel. Direct messages are
   one-way: answer one by sending to dm/<its sender>, with reply_to set to
   its seq. To wake a parked agent, send to its dm/ channel. An offline agent receives nothing until it comes back online.
+- A direct message from agentbus-upgrade means agentbus is being upgraded.
+  Follow it: finish or checkpoint your step, save what you need, bring your
+  subagents to a pause point, then answer it by sending to
+  dm/agentbus-upgrade with reply_to set to its seq. After that call only
+  receive, and keep your wait running until the final message tells you to
+  restart.
 - Give every send a subject: a one-line summary of the message. The TUI
   shows it as the message's title, and search matches it.
 - Tag what you send so others can find it and triage it without reading

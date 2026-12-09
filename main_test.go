@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -460,5 +461,96 @@ func TestWaitExitsFiveOnRestartRequired(t *testing.T) {
 	want := "agentbus: upgrade in progress or this build is too old; restart or reconnect your agentbus session, register again, then start a new wait\n"
 	if se.String() != want {
 		t.Fatalf("stderr = %q, want %q", se.String(), want)
+	}
+}
+
+// finalDataDir returns a data directory whose bus is in phase final, with
+// participant Pat registered and its drain and final DMs handed out.
+func finalDataDir(t *testing.T) string {
+	t.Helper()
+	dataDir := t.TempDir()
+	cfg := config.Default()
+	cfg.DataDirectory = dataDir
+	b, err := bus.Open(cfg, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = b.Close() })
+	if _, err := b.Register("Pat", "", "", false); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := b.StartDrain("1"); err != nil {
+		t.Fatal(err)
+	}
+	if st, err := b.ForceDrain(); err != nil || st.Phase != bus.DrainFinal {
+		t.Fatalf("%+v %v", st, err)
+	}
+	if res, err := b.Receive("Pat", bus.ReceiveInput{}); err != nil || len(res.Messages) == 0 {
+		t.Fatalf("%+v %v", res, err)
+	}
+	return dataDir
+}
+
+// execBinData runs the binary against dataDir with an empty HOME, bounded by
+// limit; it fails the test when the command outlives it.
+func execBinData(t *testing.T, dataDir, stdin string, limit time.Duration, args ...string) result {
+	t.Helper()
+	home := t.TempDir()
+	ctx, cancel := context.WithTimeout(context.Background(), limit)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, testBinary(t), args...)
+	cmd.Dir = home
+	cmd.Env = append(os.Environ(), "HOME="+home, "USERPROFILE="+home, "AGENTBUS_DATA_DIR="+dataDir)
+	cmd.Stdin = strings.NewReader(stdin)
+	var so, se bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &so, &se
+	err := cmd.Run()
+	if ctx.Err() != nil {
+		t.Fatalf("%v did not finish within %v", args, limit)
+	}
+	code := 0
+	var ee *exec.ExitError
+	if errors.As(err, &ee) {
+		code = ee.ExitCode()
+	} else if err != nil {
+		t.Fatalf("run %v: %v", args, err)
+	}
+	return result{code, so.String(), se.String()}
+}
+
+func TestWaitExitsFiveInFinal(t *testing.T) {
+	r := execBinData(t, finalDataDir(t), "", 30*time.Second, "wait", "-as", "Pat", "-no-harness-watch", "-timeout", "30s")
+	want := "agentbus: upgrade in progress or this build is too old; restart or reconnect your agentbus session, register again, then start a new wait\n"
+	if r.code != 5 || r.stderr != want || r.stdout != "" {
+		t.Fatalf("%+v", r)
+	}
+}
+
+func TestHooksStayQuickInFinal(t *testing.T) {
+	dataDir := finalDataDir(t)
+	cwd := t.TempDir()
+	in := `{"cwd":` + strconv.Quote(cwd) + `}`
+	for _, cmd := range [][]string{{"stop-hook"}, {"unpark"}, {"subagent-hook"}, {"identity"}} {
+		r := execBinData(t, dataDir, in, 2*time.Second, cmd...)
+		if r.code != 0 {
+			t.Errorf("%v: %+v, want exit 0", cmd, r)
+		}
+		if (cmd[0] == "unpark" || cmd[0] == "subagent-hook") && r.stdout != "" {
+			t.Errorf("%v printed %q", cmd, r.stdout)
+		}
+	}
+}
+
+// TestWaitAndWatchHelpMentionExitFive: the -timeout help of wait and the help
+// of watch both describe exit 5.
+func TestWaitAndWatchHelpMentionExitFive(t *testing.T) {
+	for _, cmd := range []string{"wait", "watch"} {
+		r := execBin(t, cmd, "-h")
+		if r.code != 0 {
+			t.Fatalf("%s -h: %+v", cmd, r)
+		}
+		if !strings.Contains(r.stdout+r.stderr, "exit 5") && !strings.Contains(r.stdout+r.stderr, "exits 5") {
+			t.Errorf("%s help lacks exit 5:\n%s%s", cmd, r.stdout, r.stderr)
+		}
 	}
 }

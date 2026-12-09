@@ -18,7 +18,85 @@ var (
 	// line and exits 0, so the agent calls receive (which restores a lapsed
 	// row) and re-arms.
 	ErrSessionMissing = errors.New("no live session")
+	// ErrUpgradeInProgress is what a wait made with GuardUpgrade returns when
+	// a coordinated upgrade has reached final for its identity and nothing is
+	// left to deliver: the caller exits 5 so the agent restarts.
+	ErrUpgradeInProgress = errors.New("agentbus upgrade in progress")
 )
+
+// GuardUpgrade makes every later Wait and WaitAbove on b return
+// ErrUpgradeInProgress on a pass that found no message to return, when a
+// drain has a final_at, no live row named by the top segment of the waiting
+// identity was registered after final_at, and either that name is a
+// participant or the phase is final. Call it before the wait starts.
+func (b *Bus) GuardUpgrade() {
+	b.guardMu.Lock()
+	defer b.guardMu.Unlock()
+	b.upgradeGuard = true
+}
+
+// upgradeStop is the GuardUpgrade check: true ends the wait. It advances the
+// drain, and fails open: a read error never ends a wait.
+func (b *Bus) upgradeStop(as string) bool {
+	b.guardMu.Lock()
+	guarded := b.upgradeGuard
+	b.guardMu.Unlock()
+	if !guarded {
+		return false
+	}
+	if b.advanceDrain() != nil {
+		return false
+	}
+	r, err := readDrainRow(b.db)
+	if err != nil || r.finalAt == 0 {
+		return false
+	}
+	top, _, _ := strings.Cut(as, "/")
+	live, err := b.liveRows(b.db)
+	if err != nil {
+		return false
+	}
+	if at, ok := live[top]; ok && at > r.finalAt {
+		return false // this name has registered again, from a new process
+	}
+	if r.phase == DrainFinal {
+		return true
+	}
+	ok, err := isParticipant(b.db, top)
+	return err == nil && ok
+}
+
+// DrainSilencesStop reports whether the Stop hook must print nothing for as:
+// the phase is final; or it is draining and the top segment of as is a
+// participant that has replied ready; or a drain has a final_at and the live
+// row of as was registered at or before it (an old row).
+func (b *Bus) DrainSilencesStop(as string) bool {
+	if b.advanceDrain() != nil {
+		return false
+	}
+	r, err := readDrainRow(b.db)
+	if err != nil {
+		return false
+	}
+	if r.phase == DrainFinal {
+		return true
+	}
+	if r.phase == DrainDraining {
+		top, _, _ := strings.Cut(as, "/")
+		var readyAt int64
+		err := b.db.QueryRow("SELECT ready_at FROM upgrade_participants WHERE sender=?", top).Scan(&readyAt)
+		return err == nil && readyAt > 0
+	}
+	if r.finalAt > 0 {
+		live, err := b.liveRows(b.db)
+		if err != nil {
+			return false
+		}
+		at, ok := live[as]
+		return ok && at <= r.finalAt
+	}
+	return false
+}
 
 // GuardWaits makes every later Wait and WaitAbove on b check the waiting
 // identity's session row on each poll (spec section 3.6, orphaned waits).
@@ -123,6 +201,9 @@ func (b *Bus) Wait(ctx context.Context, as string, channels []string, includeOwn
 		if err := b.restartRefusal(); err != nil {
 			return nil, err
 		}
+		if b.upgradeStop(as) {
+			return nil, ErrUpgradeInProgress
+		}
 		if err := b.guardMiss(missing); err != nil {
 			return nil, err
 		}
@@ -176,6 +257,9 @@ func (b *Bus) WaitAbove(ctx context.Context, as string, channels []string, inclu
 		}
 		if err := b.restartRefusal(); err != nil {
 			return nil, floor, err
+		}
+		if b.upgradeStop(as) {
+			return nil, floor, ErrUpgradeInProgress
 		}
 		if err := b.guardMiss(missing); err != nil {
 			return nil, floor, err

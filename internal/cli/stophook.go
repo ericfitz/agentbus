@@ -50,7 +50,13 @@ func StopHook(cfg config.Config, in io.Reader, out, warn io.Writer) {
 // nudge and/or the new-message wake instruction for as, or "" to let it stop.
 // It carries counts, channel names and the wake command, never message
 // content or subjects. Every harness shares it; only the envelope differs.
+// During an upgrade drain it is "" once as has replied ready, in phase final,
+// and for a row older than final_at; before the reply the ordinary report
+// still runs once, which is how a busy agent learns of the drain.
 func stopReason(b *bus.Bus, cfg config.Config, as string) string {
+	if b.DrainSilencesStop(as) {
+		return "" // an upgrade drain: never nudge or loop (see DrainSilencesStop)
+	}
 	nudge := statusNudge(b, cfg, as, time.Now())
 	// A nanosecond timeout makes Wait check once and return.
 	// A parked session keeps only its direct messages (ADR 0025 decision 3).

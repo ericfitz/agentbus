@@ -135,3 +135,12 @@ func TestAgentTextMemoryFeedback(t *testing.T) {
 		}
 	}
 }
+
+// TestSkillMentionsUpgrade: the skill tells agents how to follow an upgrade.
+func TestSkillMentionsUpgrade(t *testing.T) {
+	for _, want := range []string{"agentbus-upgrade", "upgrade_in_progress", "restart_required", "Exit 5", "`maintenance` `upgrade`"} {
+		if !strings.Contains(string(skillMD), want) {
+			t.Errorf("SKILL.md lacks %q", want)
+		}
+	}
+}

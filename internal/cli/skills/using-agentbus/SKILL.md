@@ -216,7 +216,7 @@ that are not valid tags come back in `ignored_tags` for you to fix.
 - Attention: `blocked` `needs-human` `breaking`
 - Change: `change` with `area:api-schema` `area:db-schema` `area:config`
   `area:dependency`
-- Coordination: `handoff` `review`
+- Coordination: `handoff` `review` `maintenance` `upgrade`
 - Environment: `env:prod` `env:staging` `env:dev` `env:local`
 - Memory kind: `kind:gotcha` `kind:workaround` `kind:howto`
 - Area: `area:aws` `area:terraform` `area:go` `area:node` `area:docker`
@@ -353,6 +353,9 @@ any wake line, which restores a lapsed row, and start the wait again under the
 `as` you hold now; if `receive` fails, register again with the same name and
 `session_key` (when you registered with one), and do not restart the wait until
 one of the two has succeeded.
+Exit 5 means agentbus is upgrading, or this build is too old for the database:
+do not start the wait again until you have restarted or reconnected your
+agentbus session and registered again (see Upgrades).
 Exit 2 is an error: read stderr, do not restart it in a loop, and tell the user
 if it persists.
 When blocked on another agent or on a question only the user can answer, post
@@ -380,6 +383,22 @@ If new messages are waiting, the harness keeps you working with an
 instruction to `receive`: do that, handle what concerns you, make sure your
 background `agentbus wait` is running (except on Codex), then stop. It fires
 at most once per turn.
+
+## Upgrades
+
+A direct message from `agentbus-upgrade` means agentbus is being upgraded.
+Follow it: finish or checkpoint your step, save what you need, bring your
+subagents to a pause point, then answer it by sending to
+`dm/agentbus-upgrade` with `reply_to` set to its `seq`. After that call only
+`receive`, and keep your wait running until the final message tells you to
+restart. While the upgrade drains, `register` fails with `upgrade_in_progress`
+for anyone who was not already part of it: tell the user and try again once
+the upgrade is over. Once your server is stopped, or the database needs a
+newer build than the one you run, every tool fails with `restart_required`:
+restart or reconnect your agentbus session, then register again with the same
+name and `session_key`. `agentbus wait` exits 5 in those cases: do not start
+it again until you have registered again. The Stop hook stays quiet once you
+have replied and after the final message.
 
 ## What to post, and where
 

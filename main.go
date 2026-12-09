@@ -209,7 +209,7 @@ func run(cmd string, args []string) int {
 		fs.BoolVar(&o.IncludeOwn, "include-own", false, "also wake for the identity's own messages")
 		fs.StringVar(&o.Filter, "filter", "", "regexp on content; only matching messages wake (e.g. 'deploy'), except direct messages, whose content is withheld from the printed JSON (call receive to read it)")
 		fs.BoolVar(&o.NoHarnessWatch, "no-harness-watch", false, "keep waiting after the harness that started this wait exits (default: exit 4, silently); also turns off the session check (no exit 3 for a taken identity, no wake line for a missing or renamed one)")
-		fs.DurationVar(&o.Timeout, "timeout", 0, "give up after this long, exit 1 (default: wait forever); exit 3 means a newer wait for this identity replaced this one or another harness process holds the identity, exit 4 that the harness that started it is gone")
+		fs.DurationVar(&o.Timeout, "timeout", 0, "give up after this long, exit 1 (default: wait forever); exit 3 means a newer wait for this identity replaced this one or another harness process holds the identity, exit 4 that the harness that started it is gone, exit 5 that agentbus is upgrading or this build is too old (restart your agentbus session and register before waiting again)")
 		if err := parseFlags(fs, args); err != nil {
 			return parseExit(err)
 		}
@@ -254,6 +254,7 @@ func run(cmd string, args []string) int {
 		fs := flag.NewFlagSet("agentbus watch", flag.ContinueOnError)
 		fs.Usage = func() {
 			_, _ = fmt.Fprintln(fs.Output(), "Usage of agentbus watch (deprecated, ADR 0025: use wait):")
+			_, _ = fmt.Fprintln(fs.Output(), "It exits 5 when agentbus is upgrading or this build is too old: restart your agentbus session and register before watching again.")
 			fs.PrintDefaults()
 		}
 		var o cli.WatchOptions

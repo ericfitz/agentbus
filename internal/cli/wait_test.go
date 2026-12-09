@@ -265,3 +265,44 @@ func TestWatchOpenRefusalReturnsRestart(t *testing.T) {
 		}
 	}
 }
+
+// finalWorld leaves a bus in phase final with participant Pat registered, its
+// drain and final DMs handed out, so a wait has nothing to deliver.
+func finalWorld(t *testing.T) (config.Config, *bus.Bus) {
+	t.Helper()
+	cfg := config.Default()
+	cfg.DataDirectory = t.TempDir()
+	b := peerBus(t, cfg, "Pat")
+	if _, _, err := b.StartDrain("1"); err != nil {
+		t.Fatal(err)
+	}
+	if st, err := b.ForceDrain(); err != nil || st.Phase != bus.DrainFinal {
+		t.Fatalf("%+v %v", st, err)
+	}
+	if res, err := b.Receive("Pat", bus.ReceiveInput{}); err != nil || len(res.Messages) == 0 {
+		t.Fatalf("%+v %v", res, err)
+	}
+	return cfg, b
+}
+
+func TestWaitAndWatchReturnRestartInFinal(t *testing.T) {
+	cfg, _ := finalWorld(t)
+	for _, noHarness := range []bool{true, false} {
+		t.Run("Wait", func(t *testing.T) {
+			var out bytes.Buffer
+			err := Wait(context.Background(), WaitOptions{Config: cfg, As: "Pat", IdentitySource: SourceAs, NoHarnessWatch: noHarness, Timeout: 30 * time.Second}, &out)
+			if !errors.Is(err, ErrWaitRestart) || out.Len() != 0 {
+				t.Fatalf("Wait = %v, out %q", err, out.String())
+			}
+		})
+		t.Run("Watch", func(t *testing.T) {
+			var out bytes.Buffer
+			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			defer cancel()
+			err := Watch(ctx, WatchOptions{Config: cfg, As: "Pat", IdentitySource: SourceAs, NoHarnessWatch: noHarness}, &out)
+			if !errors.Is(err, ErrWaitRestart) || out.Len() != 0 {
+				t.Fatalf("Watch = %v, out %q", err, out.String())
+			}
+		})
+	}
+}

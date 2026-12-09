@@ -44,7 +44,9 @@ var ErrWaitTimeout = fmt.Errorf("timed out waiting for messages")
 var ErrWaitReplaced = fmt.Errorf("wait replaced")
 
 // ErrWaitRestart is returned by Wait and Watch when the database needs a newer
-// build than this one (restart_required): the process must be restarted.
+// build than this one (restart_required), or a coordinated upgrade has
+// reached final for this identity and nothing is left to deliver: the agent's
+// session must be restarted.
 var ErrWaitRestart = errors.New("agentbus is upgrading or this build is too old")
 
 // Wait blocks until at least one undelivered message is available for the
@@ -88,6 +90,7 @@ func Wait(ctx context.Context, o WaitOptions, out io.Writer) error {
 	if !o.NoHarnessWatch {
 		b.GuardWaits(harness)
 	}
+	b.GuardUpgrade()
 	msgs, err := b.Wait(ctx, o.As, o.Channels, o.IncludeOwn, parkedMatch(b, o.As, match), o.Timeout)
 	if errors.Is(err, context.Canceled) {
 		return waitCanceled(ctx)
@@ -95,7 +98,7 @@ func Wait(ctx context.Context, o WaitOptions, out io.Writer) error {
 	if errors.Is(err, bus.ErrSessionTaken) {
 		return ErrWaitReplaced
 	}
-	if errors.Is(err, bus.ErrRestartRequired) {
+	if errors.Is(err, bus.ErrRestartRequired) || errors.Is(err, bus.ErrUpgradeInProgress) {
 		return ErrWaitRestart
 	}
 	if errors.Is(err, bus.ErrSessionMissing) {

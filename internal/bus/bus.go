@@ -56,6 +56,7 @@ type Bus struct {
 	guarded      bool
 	guardHarness procs.Ref
 	guardMisses  int
+	upgradeGuard bool // GuardUpgrade was called
 	// remembered is the row this process last wrote for each name it
 	// registered, so it can put a swept row back (ADR 0022). Guarded by
 	// rememberedMu: Heartbeat runs on a background goroutine.

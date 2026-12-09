@@ -265,3 +265,39 @@ func TestAntigravitySessionStartDuringDrain(t *testing.T) {
 		t.Fatal("no handoff for the participant's key")
 	}
 }
+
+func TestAntigravityStopDuringDrain(t *testing.T) {
+	e := newAgyEnv(t)
+	hi := HookInput{HookEventName: "Stop", ConversationID: "ROOT", RootConversationID: "ROOT", TerminationReason: "NO_TOOL_CALL"}
+	run := func() string {
+		var out, warn bytes.Buffer
+		StopHookAntigravity(e.cfg, hi, true, &out, &warn)
+		noLeak(t, &out, &warn)
+		return out.String()
+	}
+	sam := peerBus(t, e.cfg, "Sam2") // registers before the drain: nobody can during it
+	if _, _, err := e.b.StartDrain("1"); err != nil {
+		t.Fatal(err)
+	}
+	if got := run(); !strings.Contains(got, `"decision":"continue"`) {
+		t.Fatalf("not ready: %q", got)
+	}
+	if _, err := e.b.Receive("repo-a", bus.ReceiveInput{}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.b.Send("repo-a", bus.SendInput{Channel: bus.DMChannel(bus.CoordinatorName), Content: "ready"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := sam.Send("Sam2", bus.SendInput{Channel: bus.DMChannel("repo-a"), Subject: agySubject, Content: agyBody}); err != nil {
+		t.Fatal(err)
+	}
+	if got := run(); got != "" {
+		t.Fatalf("ready: %q", got)
+	}
+	if _, err := e.b.ForceDrain(); err != nil {
+		t.Fatal(err)
+	}
+	if got := run(); got != "" {
+		t.Fatalf("final: %q", got)
+	}
+}

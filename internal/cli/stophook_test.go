@@ -285,3 +285,40 @@ func TestStopHookNudgeFailsOpen(t *testing.T) {
 		t.Fatalf("must fail open, got %q", got)
 	}
 }
+
+func TestStopHookDuringDrain(t *testing.T) {
+	cfg := config.Default()
+	cfg.DataDirectory = t.TempDir()
+	cwd := t.TempDir()
+	me := filepath.Base(cwd)
+	b := peerBus(t, cfg, me) // no status set: an ordinary hook would nudge
+	sam := peerBus(t, cfg, "Sam")
+	if _, _, err := b.StartDrain("1"); err != nil {
+		t.Fatal(err)
+	}
+	// Draining, drain DM unread, not ready: the ordinary report blocks once.
+	if reason := reasonOf(t, runHook(cfg, cwd, nil)); !strings.Contains(reason, "dm/"+me) {
+		t.Fatalf("reason %q", reason)
+	}
+	// The agent reads the DM and replies ready; another message arrives.
+	res, err := b.Receive(me, bus.ReceiveInput{})
+	if err != nil || len(res.Messages) == 0 {
+		t.Fatalf("%+v %v", res, err)
+	}
+	if _, err := b.Send(me, bus.SendInput{Channel: bus.DMChannel(bus.CoordinatorName), Content: "ready"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := sam.Send("Sam", bus.SendInput{Channel: "general", Content: "hello"}); err != nil {
+		t.Fatal(err)
+	}
+	if got := runHook(cfg, cwd, nil); got != "" {
+		t.Fatalf("ready participant: %q", got)
+	}
+	// Final with the final DM unread: silent, no nudge.
+	if _, err := b.ForceDrain(); err != nil {
+		t.Fatal(err)
+	}
+	if got := runHook(cfg, cwd, nil); got != "" {
+		t.Fatalf("final: %q", got)
+	}
+}

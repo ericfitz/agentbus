@@ -220,7 +220,9 @@ subagent are never nudged.
 - `agentbus wait -as <name>` — block until a message is waiting for that
   identity (without `-as`, this session's or this repository's), print it as
   JSON lines, exit 0 (1 on `-timeout`, 2 on error; 3 when replaced or when
-  another harness process holds the identity). It also exits 0 with a
+  another harness process holds the identity; 5, with one line on stderr, when
+  agentbus is upgrading or this build is too old for the database: restart or
+  reconnect your session and register again before waiting). It also exits 0 with a
   `{"wake":"agentbus: no live session for <name>; call receive"}` line when
   the identity has no live session on two consecutive polls; `-no-harness-watch`
   turns that check off. It
@@ -239,7 +241,7 @@ subagent are never nudged.
   window. It announces a message once, even if
   `receive` has not run yet, and prints at most one line every 5 seconds.
   Same flags and wake rules as `wait`, without `-timeout`. It shares
-  `wait`'s single-watcher lock; exit 3, 4 and 2 as for `wait`. It exits 0 only
+  `wait`'s single-watcher lock; exit 3, 4, 5 and 2 as for `wait`. It exits 0 only
   after printing `agentbus: no live session for <name>; call receive`.
 - `agentbus subscribe <channel>` / `unsubscribe <channel>` — edit the
   persistent channel list; `-tags a,b` edits the persistent tag

@@ -67,6 +67,7 @@ func Watch(ctx context.Context, o WatchOptions, out io.Writer) error {
 	if !o.NoHarnessWatch {
 		b.GuardWaits(harness)
 	}
+	b.GuardUpgrade()
 	var floor int64
 	for {
 		msgs, next, err := b.WaitAbove(ctx, o.As, o.Channels, o.IncludeOwn, parkedMatch(b, o.As, match), floor)
@@ -76,7 +77,7 @@ func Watch(ctx context.Context, o WatchOptions, out io.Writer) error {
 		if errors.Is(err, bus.ErrSessionTaken) {
 			return ErrWaitReplaced
 		}
-		if errors.Is(err, bus.ErrRestartRequired) {
+		if errors.Is(err, bus.ErrRestartRequired) || errors.Is(err, bus.ErrUpgradeInProgress) {
 			return ErrWaitRestart
 		}
 		if errors.Is(err, bus.ErrSessionMissing) {

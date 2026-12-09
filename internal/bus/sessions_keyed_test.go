@@ -1,0 +1,337 @@
+package bus
+
+import (
+	"strings"
+	"sync"
+	"testing"
+
+	"github.com/ericfitz/agentbus/internal/procs"
+)
+
+// keyed registers name under key with Resume, applying mut to the options.
+func keyed(t *testing.T, b *Bus, name, key string, mut ...func(*RegisterOptions)) Registration {
+	t.Helper()
+	o := RegisterOptions{Name: name, Context: "c", Resume: true, SessionKey: key}
+	for _, m := range mut {
+		m(&o)
+	}
+	r, err := b.RegisterSession(o)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return r
+}
+
+// binding returns the session_bindings row for key.
+func binding(t *testing.T, b *Bus, key string) (sender, owner string, epoch int64) {
+	t.Helper()
+	if err := b.db.QueryRow("SELECT sender, owner, binding_epoch FROM session_bindings WHERE session_key=?", key).Scan(&sender, &owner, &epoch); err != nil {
+		t.Fatal(err)
+	}
+	return
+}
+
+func handoffCount(t *testing.T, b *Bus, key string) int {
+	t.Helper()
+	return countRows(t, b, "SELECT count(*) FROM hook_handoffs WHERE session_key=?", key)
+}
+
+func putHandoff(t *testing.T, b *Bus, key string) HookHandoff {
+	t.Helper()
+	if err := b.PutHookHandoff(HookHandoff{SessionKey: key, AuthorizedRoot: "/r", SuggestedName: "repo", Harness: procs.Ref{Pid: 1, Start: 1}}); err != nil {
+		t.Fatal(err)
+	}
+	h, ok, err := b.HookHandoffFor(key)
+	if err != nil || !ok {
+		t.Fatal(ok, err)
+	}
+	return h
+}
+
+func TestKeyedRegistration(t *testing.T) {
+	t.Run("restart", func(t *testing.T) {
+		a := newTestBus(t)
+		a2 := openOther(t, a)
+		keyed(t, a, "repo", "K1")
+		if r := keyed(t, a2, "repo", "K1"); r.Sender != "repo" || !r.Resumed {
+			t.Fatal(r)
+		}
+		if _, owner, epoch := binding(t, a2, "K1"); owner != a2.owner || epoch != 2 {
+			t.Fatal(owner, epoch)
+		}
+		_ = a2.EndSessions() // the new owner exits: the name is free and the binding names a2 at epoch 2
+		_ = a.Heartbeat()    // the old owner wakes holding epoch 1
+		if _, _, _, found := sessionRowFor(t, a, "repo"); found {
+			t.Fatal("stale owner resurrected its row")
+		}
+		if _, ok := a.rememberedRow("repo"); ok {
+			t.Fatal("not forgotten")
+		}
+		if errCode(a.Authorize("repo")) != "not_registered" {
+			t.Fatal("old owner still authorized")
+		}
+	})
+	t.Run("second register of one key bumps the epoch on one row", func(t *testing.T) {
+		a := newTestBus(t)
+		keyed(t, a, "repo", "K1")
+		if r := keyed(t, a, "repo", "K1"); r.Sender != "repo" || !r.Resumed {
+			t.Fatal(r)
+		}
+		if _, _, e := binding(t, a, "K1"); e != 2 {
+			t.Fatal(e)
+		}
+		if n := countRows(t, a, "SELECT count(*) FROM session_bindings"); n != 1 {
+			t.Fatal(n)
+		}
+		if n := countRows(t, a, "SELECT count(*) FROM sessions WHERE session_key='K1'"); n != 1 {
+			t.Fatal(n)
+		}
+	})
+	t.Run("resume", func(t *testing.T) {
+		a := newTestBus(t)
+		keyed(t, a, "repo", "K1")
+		p2 := openOther(t, a)
+		if r := keyed(t, p2, "repo", "K2"); r.Sender != "repo2" {
+			t.Fatal(r)
+		}
+		_ = p2.EndSessions()
+		p3 := openOther(t, a)
+		if n, err := p3.SuggestedNameForSessionKey("K2"); err != nil || n != "repo2" {
+			t.Fatal(n, err)
+		}
+		if r := keyed(t, p3, "repo2", "K2"); r.Sender != "repo2" {
+			t.Fatal(r)
+		}
+		if _, owner, e := binding(t, p3, "K2"); owner != p3.owner || e != 2 {
+			t.Fatal(owner, e)
+		}
+	})
+	t.Run("clear", func(t *testing.T) {
+		a := newTestBus(t)
+		keyed(t, a, "repo", "K1")
+		p2 := openOther(t, a)
+		keyed(t, p2, "repo", "K2")
+		_ = p2.EndSessions()
+		p3 := openOther(t, a)
+		keyed(t, p3, "repo2", "K2")
+		if r := keyed(t, p3, "repo", "K3", func(o *RegisterOptions) { o.Clear = true }); r.Sender != "repo2" {
+			t.Fatal(r)
+		}
+		if _, owner, e := binding(t, p3, "K2"); owner != "" || e != 3 {
+			t.Fatal(owner, e)
+		}
+		if s, owner, _ := binding(t, p3, "K3"); s != "repo2" || owner != p3.owner {
+			t.Fatal(s, owner)
+		}
+		if n := countRows(t, p3, "SELECT count(*) FROM sessions WHERE owner=? AND instr(sender,'/')=0", p3.owner); n != 1 {
+			t.Fatal(n)
+		}
+		if n := countRows(t, p3, "SELECT count(*) FROM subscriptions WHERE sender='repo2'"); n == 0 {
+			t.Fatal("repo2's subscriptions lost")
+		}
+		if err := a.Authorize("repo"); err != nil {
+			t.Fatal(err)
+		}
+	})
+	t.Run("clear by new key", func(t *testing.T) {
+		b := newTestBus(t)
+		keyed(t, b, "repo", "K1")
+		if r := keyed(t, b, "repo", "K2", func(o *RegisterOptions) { o.ClearOnNewKey = true }); r.Sender != "repo" {
+			t.Fatal(r)
+		}
+		if _, owner, e := binding(t, b, "K1"); owner != "" || e != 2 {
+			t.Fatal(owner, e)
+		}
+		if n := countRows(t, b, "SELECT count(*) FROM sessions WHERE session_key='K2'"); n != 1 {
+			t.Fatal(n)
+		}
+		// No keyed row: case 5, and the keyless row is left alone.
+		c := newTestBus(t)
+		if _, err := c.RegisterWithClient("x", "", "c", true, false, "", ""); err != nil {
+			t.Fatal(err)
+		}
+		if r := keyed(t, c, "repo", "K", func(o *RegisterOptions) { o.ClearOnNewKey = true; o.Rename = true }); r.Sender != "repo" {
+			t.Fatal(r)
+		}
+		if _, _, _, ok := sessionRowFor(t, c, "x"); !ok {
+			t.Fatal("keyless row dropped")
+		}
+	})
+	t.Run("tabs", func(t *testing.T) {
+		b := newTestBus(t)
+		got := []string{keyed(t, b, "repo-a", "T1").Sender, keyed(t, b, "repo-b", "T2").Sender, keyed(t, b, "repo-a", "T3").Sender}
+		if strings.Join(got, ",") != "repo-a,repo-b,repo-a2" {
+			t.Fatal(got)
+		}
+		for _, n := range got {
+			if err := b.Authorize(n); err != nil {
+				t.Fatal(n, err)
+			}
+		}
+	})
+	t.Run("rename", func(t *testing.T) {
+		b := newTestBus(t)
+		keyed(t, b, "repo", "K1")
+		h := putHandoff(t, b, "K1")
+		_, err := b.RegisterSession(RegisterOptions{Name: "other", Context: "c", Resume: true, SessionKey: "K1", ConsumeHandoff: h.CreatedAt})
+		if errCode(err) != "validation" || !strings.Contains(err.Error(), `registered as \"repo\"`) {
+			t.Fatal(err)
+		}
+		if handoffCount(t, b, "K1") != 1 {
+			t.Fatal("refused register consumed the handoff")
+		}
+		if r := keyed(t, b, "other", "K1", func(o *RegisterOptions) { o.Rename = true }); r.Sender != "other" {
+			t.Fatal(r)
+		}
+		if _, _, _, ok := sessionRowFor(t, b, "repo"); ok {
+			t.Fatal("old name still there")
+		}
+		if s, _, e := binding(t, b, "K1"); s != "other" || e != 2 {
+			t.Fatal(s, e)
+		}
+		if err := b.Authorize("repo"); errCode(err) != "not_registered" {
+			t.Fatal(err)
+		}
+	})
+	t.Run("consumes handoff", func(t *testing.T) {
+		b := newTestBus(t)
+		h := putHandoff(t, b, "K1")
+		keyed(t, b, "repo", "K1", func(o *RegisterOptions) { o.ConsumeHandoff = h.CreatedAt })
+		if handoffCount(t, b, "K1") != 0 {
+			t.Fatal("handoff kept")
+		}
+		old := putHandoff(t, b, "K2")
+		_ = putHandoff(t, b, "K2") // a newer SessionStart overwrote it
+		keyed(t, b, "repo2", "K2", func(o *RegisterOptions) { o.ConsumeHandoff = old.CreatedAt })
+		if handoffCount(t, b, "K2") != 1 {
+			t.Fatal("newer handoff deleted")
+		}
+	})
+	t.Run("sweep and restore keeps the key", func(t *testing.T) {
+		b := newTestBus(t)
+		keyed(t, b, "repo", "K1")
+		sleepSweep(t, b)
+		if err := b.Heartbeat(); err != nil {
+			t.Fatal(err)
+		}
+		var k string
+		var e int64
+		if err := b.db.QueryRow("SELECT session_key, binding_epoch FROM sessions WHERE sender='repo'").Scan(&k, &e); err != nil || k != "K1" || e != 1 {
+			t.Fatal(k, e, err)
+		}
+	})
+	t.Run("subagent ignores the key", func(t *testing.T) {
+		b := newTestBus(t)
+		keyed(t, b, "repo", "K1")
+		r, err := b.RegisterSession(RegisterOptions{Name: "sub", Parent: "repo", Context: "c", Resume: true, SessionKey: "K1"})
+		if err != nil || r.Sender != "repo/sub" {
+			t.Fatal(r, err)
+		}
+		var k string
+		if err := b.db.QueryRow("SELECT session_key FROM sessions WHERE sender='repo/sub'").Scan(&k); err != nil || k != "" {
+			t.Fatal(k, err)
+		}
+		if s, _, e := binding(t, b, "K1"); s != "repo" || e != 1 {
+			t.Fatal(s, e)
+		}
+	})
+	t.Run("tui row is untouched", func(t *testing.T) {
+		b := newTestBus(t)
+		tui := openOther(t, b)
+		if _, err := tui.Register("eric", "", TUIContext, true); err != nil {
+			t.Fatal(err)
+		}
+		// A binding to the TUI's name must not let a keyed register reclaim it.
+		if _, err := b.db.Exec("INSERT INTO session_bindings(session_key,sender,owner,binding_epoch,updated_at) VALUES('K1','eric',?,1,0)", tui.owner); err != nil {
+			t.Fatal(err)
+		}
+		if r := keyed(t, b, "eric", "K1"); r.Sender != "eric2" {
+			t.Fatal(r)
+		}
+		if owner, _, _, _ := sessionRowFor(t, b, "eric"); owner != tui.owner {
+			t.Fatal(owner)
+		}
+	})
+	t.Run("keyless register by a keyed process is refused", func(t *testing.T) {
+		b := newTestBus(t)
+		keyed(t, b, "repo", "K1")
+		_, err := b.RegisterWithClient("other", "", "c", true, false, "", "")
+		if errCode(err) != "validation" {
+			t.Fatal(err)
+		}
+	})
+	t.Run("restart_required", func(t *testing.T) {
+		b := newTestBus(t)
+		b.incompatible.Store(schemaVersion + 1)
+		_, err := b.RegisterSession(RegisterOptions{Name: "repo", Context: "c", SessionKey: "K1"})
+		if errCode(err) != "restart_required" {
+			t.Fatal(err)
+		}
+	})
+	t.Run("invalid key", func(t *testing.T) {
+		b := newTestBus(t)
+		_, err := b.RegisterSession(RegisterOptions{Name: "repo", Context: "c", SessionKey: "bad key"})
+		if errCode(err) != "validation" {
+			t.Fatal(err)
+		}
+	})
+}
+
+// A stale owner waking after the key moved to another process, while the new
+// owner is still alive, loses its name (auth reports not_registered).
+func TestKeyedStaleOwnerAfterTransfer(t *testing.T) {
+	a := newTestBus(t)
+	a2 := openOther(t, a)
+	keyed(t, a, "repo", "K1")
+	keyed(t, a2, "repo", "K1")
+	if errCode(a.Authorize("repo")) != "not_registered" {
+		t.Fatal("stale owner authorized")
+	}
+	if err := a2.Authorize("repo"); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestKeyedConcurrentSameKey(t *testing.T) {
+	a := newTestBus(t)
+	a2 := openOther(t, a)
+	var wg sync.WaitGroup
+	errs := make([]error, 2)
+	for i, b := range []*Bus{a, a2} {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			_, errs[i] = b.RegisterSession(RegisterOptions{Name: "repo", Context: "c", Resume: true, SessionKey: "K9"})
+		}()
+	}
+	wg.Wait()
+	for _, e := range errs {
+		if e != nil {
+			t.Fatal(e)
+		}
+	}
+	if n := countRows(t, a, "SELECT count(*) FROM sessions WHERE session_key='K9'"); n != 1 {
+		t.Fatal(n)
+	}
+	if n := countRows(t, a, "SELECT count(*) FROM session_bindings WHERE session_key='K9'"); n != 1 {
+		t.Fatal(n)
+	}
+}
+
+// Review Focus 2: a keyed register adopts this process's own keyless row.
+func TestKeyedAdoptsOwnKeylessRow(t *testing.T) {
+	b := newTestBus(t)
+	if _, err := b.RegisterWithClient("repo", "", "c", true, false, "", ""); err != nil {
+		t.Fatal(err)
+	}
+	if r := keyed(t, b, "repo", "K1"); r.Sender != "repo" {
+		t.Fatal(r)
+	}
+	if n := countRows(t, b, "SELECT count(*) FROM sessions WHERE instr(sender,'/')=0"); n != 1 {
+		t.Fatal(n)
+	}
+	var k string
+	if err := b.db.QueryRow("SELECT session_key FROM sessions WHERE sender='repo'").Scan(&k); err != nil || k != "K1" {
+		t.Fatal(k, err)
+	}
+}

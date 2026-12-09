@@ -206,16 +206,36 @@ func (b *Bus) Register(name, parent, context string, resume bool) (Registration,
 	return b.RegisterWithClient(name, parent, context, resume, true, "", "")
 }
 
+// RegisterOptions is everything a register call carries.
+type RegisterOptions struct {
+	Name, Parent, Context   string
+	Resume, Rename          bool
+	Harness, HarnessVersion string // MCP clientInfo (ADR 0015)
+	SessionKey              string // "" is keyless (case 6); ignored when Parent != "" (case 7)
+	Clear                   bool   // case 4: the handoff's source was "clear"
+	ClearOnNewKey           bool   // case 4: a single-conversation CLI that sends no source
+	ConsumeHandoff          int64  // CreatedAt of the hook_handoffs row the caller read for SessionKey; 0 for none
+}
+
 // RegisterWithClient registers like Register and records harness and
 // harnessVersion (the MCP initialize clientInfo name and version, ADR 0015)
 // on the session, replacing whatever an earlier register stored. rename
 // lets a top-level register replace the process's live top-level name; without
-// it that register is refused (ADR 0025 decision 8).
+// it that register is refused (ADR 0025 decision 8). It is keyless.
 func (b *Bus) RegisterWithClient(name, parent, context string, resume, rename bool, harness, harnessVersion string) (Registration, error) {
-	if err := b.errRestartRequired(); err != nil { // Task 4 moves this guard into RegisterSession
+	return b.RegisterSession(RegisterOptions{Name: name, Parent: parent, Context: context, Resume: resume, Rename: rename, Harness: harness, HarnessVersion: harnessVersion})
+}
+
+// RegisterSession is the registration state machine (session-key spec 3.3).
+// Keyless and subagent registers (cases 6 and 7) keep ADR 0025 behavior; a
+// top-level register with a SessionKey takes cases 2 to 5.
+func (b *Bus) RegisterSession(o RegisterOptions) (Registration, error) {
+	if err := b.errRestartRequired(); err != nil {
 		return Registration{}, err
 	}
-	harness, harnessVersion = cleanClientField(harness), cleanClientField(harnessVersion)
+	name, parent, context, resume := o.Name, o.Parent, o.Context, o.Resume
+	harness, harnessVersion := cleanClientField(o.Harness), cleanClientField(o.HarnessVersion)
+	o.Harness, o.HarnessVersion = harness, harnessVersion
 	if err := validateName(name); err != nil {
 		return Registration{}, err
 	}
@@ -224,6 +244,10 @@ func (b *Bus) RegisterWithClient(name, parent, context string, resume, rename bo
 	}
 	if err := validateContext(context); err != nil {
 		return Registration{}, err
+	}
+	keyed := parent == "" && o.SessionKey != ""
+	if keyed && !ValidSessionKey(o.SessionKey) {
+		return Registration{}, errf("validation", false, "invalid session key")
 	}
 	now := b.nowMs()
 	tx, err := b.db.Begin()
@@ -242,84 +266,19 @@ func (b *Bus) RegisterWithClient(name, parent, context string, resume, rename bo
 	if err != nil {
 		return Registration{}, err
 	}
-	base, sep := name, ""
-	if parent != "" {
-		base, sep = parent+"/"+name, "-"
+	var (
+		display string
+		reused  bool
+		dropped []string
+		epoch   int64
+	)
+	if keyed {
+		display, reused, epoch, dropped, err = b.registerKeyed(tx, o, now)
+	} else {
+		display, reused, dropped, err = b.registerKeyless(tx, o, now)
 	}
-	// Walk base, base2, base3, ... to the first name that is free or that
-	// this process already holds. Reusing our own row makes register
-	// idempotent: Claude Code keeps the MCP server across /clear, so a
-	// re-register from the same process must not mint a fresh suffix.
-	//
-	// ponytail: one SELECT per candidate suffix; fine while collisions are
-	// rare (a handful of concurrent sessions sharing a base name), would need
-	// a single batched lookup if register ever sees deep suffix chains.
-	display, reused := base, false
-	for n := 2; ; n++ {
-		var owner string
-		err := tx.QueryRow("SELECT owner FROM sessions WHERE sender=?", display).Scan(&owner)
-		if errors.Is(err, sql.ErrNoRows) {
-			break
-		}
-		if err != nil {
-			return Registration{}, internal(err)
-		}
-		if owner == b.owner {
-			reused = true
-			break
-		}
-		display = fmt.Sprintf("%s%s%d", base, sep, n)
-	}
-	// A subagent shares its parent's MCP process, so a parentless register
-	// from one would rename the parent; refuse it unless the caller says it
-	// means to rename (ADR 0025 decision 8).
-	if parent == "" && !rename {
-		var held string
-		err := tx.QueryRow("SELECT sender FROM sessions WHERE owner=? AND instr(sender,'/')=0 AND sender<>? ORDER BY registered_at DESC LIMIT 1", b.owner, display).Scan(&held)
-		if err == nil {
-			return Registration{}, errf("validation", false, "this session is already registered as %q; keep using %q. A subagent registers with parent=%q. Pass rename=true only to rename %q to %q on purpose (it ends %q)", held, held, held, held, name, held)
-		}
-		if !errors.Is(err, sql.ErrNoRows) {
-			return Registration{}, internal(err)
-		}
-	}
-	if reused {
-		// registered_at moves too: IdentityForHarness takes the most recent
-		// register from a harness, and re-registering an older name (after
-		// a /clear) makes it the current one again (ADR 0017).
-		if _, err := tx.Exec("UPDATE sessions SET context=?, heartbeat=?, registered_at=?, harness=?, harness_version=?, harness_pid=?, harness_start=? WHERE sender=?",
-			context, now, now, harness, harnessVersion, b.harness.Pid, b.harness.Start, display); err != nil {
-			return Registration{}, internal(err)
-		}
-	} else if _, err := tx.Exec("INSERT INTO sessions(sender,context,owner,heartbeat,registered_at,harness,harness_version,harness_pid,harness_start) VALUES(?,?,?,?,?,?,?,?,?)",
-		display, context, b.owner, now, now, harness, harnessVersion, b.harness.Pid, b.harness.Start); err != nil {
-		return Registration{}, internal(err)
-	}
-	// One top-level name per process (ADR 0025 decision 6): a top-level
-	// register drops this process's other top-level rows. Subagent rows
-	// (parent/name) and every subscription stay, so an old name resumes.
-	var dropped []string
-	if parent == "" {
-		old, err := tx.Query("SELECT sender FROM sessions WHERE owner=? AND instr(sender,'/')=0 AND sender<>?", b.owner, display)
-		if err != nil {
-			return Registration{}, internal(err)
-		}
-		for old.Next() {
-			var s string
-			if err := old.Scan(&s); err != nil {
-				_ = old.Close()
-				return Registration{}, internal(err)
-			}
-			dropped = append(dropped, s)
-		}
-		if err := old.Err(); err != nil {
-			_ = old.Close()
-			return Registration{}, internal(err)
-		}
-		_ = old.Close()
-		if _, err := tx.Exec("DELETE FROM sessions WHERE owner=? AND instr(sender,'/')=0 AND sender<>?", b.owner, display); err != nil {
-			return Registration{}, internal(err)
-		}
+	if err != nil {
+		return Registration{}, err
 	}
 	if !resume {
 		// resume=false means no backlog at all, inbox included (human
@@ -435,8 +394,12 @@ func (b *Bus) RegisterWithClient(name, parent, context string, resume, rename bo
 	if b.afterRegisterCommit != nil {
 		b.afterRegisterCommit()
 	}
-	b.remember(sessionRow{sender: display, context: context, harness: harness, harnessVersion: harnessVersion,
-		harnessPid: b.harness.Pid, harnessStart: b.harness.Start, registeredAt: now, generation: gen})
+	r := sessionRow{sender: display, context: context, harness: harness, harnessVersion: harnessVersion,
+		harnessPid: b.harness.Pid, harnessStart: b.harness.Start, registeredAt: now, generation: gen}
+	if keyed {
+		r.sessionKey, r.bindingEpoch = o.SessionKey, epoch
+	}
+	b.remember(r)
 	// A park left by a session that died must not outlive its name (ADR 0025
 	// decision 3). A subagent name has a '/', which cannot be parked.
 	if parent == "" {
@@ -460,6 +423,207 @@ func (b *Bus) RegisterWithClient(name, parent, context string, resume, rename bo
 	// the ceiling.
 	reg.Pending = trimToBytes(reg.Pending, pendingBytes, min(b.cfg.ResultDefaultKiB*1024, trimHardCeilingBytes))
 	return reg, nil
+}
+
+// registerKeyless is cases 6 and 7: ADR 0025 behavior, unchanged.
+func (b *Bus) registerKeyless(tx *sql.Tx, o RegisterOptions, now int64) (display string, reused bool, dropped []string, err error) {
+	name, parent, context, rename, harness, harnessVersion := o.Name, o.Parent, o.Context, o.Rename, o.Harness, o.HarnessVersion
+	base, sep := name, ""
+	if parent != "" {
+		base, sep = parent+"/"+name, "-"
+	}
+	// Walk base, base2, base3, ... to the first name that is free or that
+	// this process already holds. Reusing our own row makes register
+	// idempotent: Claude Code keeps the MCP server across /clear, so a
+	// re-register from the same process must not mint a fresh suffix.
+	//
+	// ponytail: one SELECT per candidate suffix; fine while collisions are
+	// rare (a handful of concurrent sessions sharing a base name), would need
+	// a single batched lookup if register ever sees deep suffix chains.
+	display, reused = base, false
+	for n := 2; ; n++ {
+		var owner string
+		err := tx.QueryRow("SELECT owner FROM sessions WHERE sender=?", display).Scan(&owner)
+		if errors.Is(err, sql.ErrNoRows) {
+			break
+		}
+		if err != nil {
+			return "", false, nil, internal(err)
+		}
+		if owner == b.owner {
+			reused = true
+			break
+		}
+		display = fmt.Sprintf("%s%s%d", base, sep, n)
+	}
+	// A subagent shares its parent's MCP process, so a parentless register
+	// from one would rename the parent; refuse it unless the caller says it
+	// means to rename (ADR 0025 decision 8).
+	if parent == "" && !rename {
+		var held string
+		err := tx.QueryRow("SELECT sender FROM sessions WHERE owner=? AND instr(sender,'/')=0 AND sender<>? ORDER BY registered_at DESC LIMIT 1", b.owner, display).Scan(&held)
+		if err == nil {
+			return "", false, nil, errf("validation", false, "this session is already registered as %q; keep using %q. A subagent registers with parent=%q. Pass rename=true only to rename %q to %q on purpose (it ends %q)", held, held, held, held, name, held)
+		}
+		if !errors.Is(err, sql.ErrNoRows) {
+			return "", false, nil, internal(err)
+		}
+	}
+	if reused {
+		// registered_at moves too: IdentityForHarness takes the most recent
+		// register from a harness, and re-registering an older name (after
+		// a /clear) makes it the current one again (ADR 0017).
+		if _, err := tx.Exec("UPDATE sessions SET context=?, heartbeat=?, registered_at=?, harness=?, harness_version=?, harness_pid=?, harness_start=? WHERE sender=?",
+			context, now, now, harness, harnessVersion, b.harness.Pid, b.harness.Start, display); err != nil {
+			return "", false, nil, internal(err)
+		}
+	} else if _, err := tx.Exec("INSERT INTO sessions(sender,context,owner,heartbeat,registered_at,harness,harness_version,harness_pid,harness_start) VALUES(?,?,?,?,?,?,?,?,?)",
+		display, context, b.owner, now, now, harness, harnessVersion, b.harness.Pid, b.harness.Start); err != nil {
+		return "", false, nil, internal(err)
+	}
+	// One top-level name per process (ADR 0025 decision 6): a top-level
+	// register drops this process's other top-level rows. Subagent rows
+	// (parent/name) and every subscription stay, so an old name resumes.
+	if parent == "" {
+		old, err := tx.Query("SELECT sender FROM sessions WHERE owner=? AND instr(sender,'/')=0 AND sender<>?", b.owner, display)
+		if err != nil {
+			return "", false, nil, internal(err)
+		}
+		for old.Next() {
+			var s string
+			if err := old.Scan(&s); err != nil {
+				_ = old.Close()
+				return "", false, nil, internal(err)
+			}
+			dropped = append(dropped, s)
+		}
+		if err := old.Err(); err != nil {
+			_ = old.Close()
+			return "", false, nil, internal(err)
+		}
+		_ = old.Close()
+		if _, err := tx.Exec("DELETE FROM sessions WHERE owner=? AND instr(sender,'/')=0 AND sender<>?", b.owner, display); err != nil {
+			return "", false, nil, internal(err)
+		}
+	}
+	return display, reused, dropped, nil
+}
+
+// registerKeyed is cases 2 to 5 (session-key spec 3.3) for a top-level
+// register with a session key. It runs in the registration transaction,
+// writes the session row and session_bindings, and consumes the handoff.
+func (b *Bus) registerKeyed(tx *sql.Tx, o RegisterOptions, now int64) (display string, reused bool, epoch int64, dropped []string, err error) {
+	key := o.SessionKey
+	type held struct {
+		sender, owner, key string
+		epoch              int64
+	}
+	scan := func(q string, args ...any) (held, bool, error) {
+		var h held
+		err := tx.QueryRow(q, args...).Scan(&h.sender, &h.owner, &h.key, &h.epoch)
+		if errors.Is(err, sql.ErrNoRows) {
+			return held{}, false, nil
+		}
+		if err != nil {
+			return held{}, false, internal(err)
+		}
+		return h, true, nil
+	}
+	const cols = "SELECT sender, owner, session_key, binding_epoch FROM sessions WHERE instr(sender,'/')=0 AND context<>?"
+	var prevEpoch int64
+	if e := tx.QueryRow("SELECT binding_epoch FROM session_bindings WHERE session_key=?", key).Scan(&prevEpoch); e != nil && !errors.Is(e, sql.ErrNoRows) {
+		return "", false, 0, nil, internal(e)
+	}
+	row, hasRow, err := scan(cols+" AND session_key=?", TUIContext, key)
+	if err != nil {
+		return "", false, 0, nil, err
+	}
+	rowEpoch := int64(0)
+	if hasRow { // case 2
+		rowEpoch = row.epoch
+		if o.Name != row.sender {
+			if !o.Rename {
+				return "", false, 0, nil, errf("validation", false, "this session is already registered as %q; keep using %q. A subagent registers with parent=%q. Pass rename=true only to rename %q to %q on purpose (it ends %q)", row.sender, row.sender, row.sender, row.sender, o.Name, row.sender)
+			}
+			if _, err := tx.Exec("DELETE FROM sessions WHERE sender=?", row.sender); err != nil {
+				return "", false, 0, nil, internal(err)
+			}
+			dropped = append(dropped, row.sender)
+		} else {
+			display, reused = row.sender, true
+		}
+	} else if o.Clear || o.ClearOnNewKey { // case 4
+		q := cols + " AND owner=?"
+		if !o.Clear {
+			q += " AND session_key<>''"
+		}
+		pred, ok, err := scan(q+" ORDER BY registered_at DESC, sender LIMIT 1", TUIContext, b.owner)
+		if err != nil {
+			return "", false, 0, nil, err
+		}
+		if ok {
+			if pred.key != "" {
+				// The predecessor key is retired: no owner, a fresh epoch.
+				if _, err := tx.Exec("UPDATE session_bindings SET owner='', binding_epoch=binding_epoch+1, updated_at=? WHERE session_key=?", now, pred.key); err != nil {
+					return "", false, 0, nil, internal(err)
+				}
+			}
+			if o.Rename && o.Name != pred.sender {
+				if _, err := tx.Exec("DELETE FROM sessions WHERE sender=?", pred.sender); err != nil {
+					return "", false, 0, nil, internal(err)
+				}
+				dropped = append(dropped, pred.sender)
+			} else {
+				// The key swap below must not meet the unique index on the
+				// old row: it is rewritten in place.
+				display, reused = pred.sender, true
+			}
+		}
+	}
+	if display == "" { // cases 3 and 5 (and a rename): walk to a free name
+		display = o.Name
+		for n := 2; ; n++ {
+			var owner, k, ctx string
+			err := tx.QueryRow("SELECT owner, session_key, context FROM sessions WHERE sender=?", display).Scan(&owner, &k, &ctx)
+			if errors.Is(err, sql.ErrNoRows) {
+				break
+			}
+			if err != nil {
+				return "", false, 0, nil, internal(err)
+			}
+			if owner == b.owner && k == "" && ctx != TUIContext {
+				reused = true // this process's own keyless row: adopt it
+				break
+			}
+			display = fmt.Sprintf("%s%d", o.Name, n)
+		}
+	}
+	epoch = max(rowEpoch, prevEpoch) + 1
+	if reused {
+		if _, err := tx.Exec("UPDATE sessions SET context=?, owner=?, heartbeat=?, registered_at=?, harness=?, harness_version=?, harness_pid=?, harness_start=?, session_key=?, binding_epoch=? WHERE sender=?",
+			o.Context, b.owner, now, now, o.Harness, o.HarnessVersion, b.harness.Pid, b.harness.Start, key, epoch, display); err != nil {
+			return "", false, 0, nil, internal(err)
+		}
+	} else if _, err := tx.Exec("INSERT INTO sessions(sender,context,owner,heartbeat,registered_at,harness,harness_version,harness_pid,harness_start,session_key,binding_epoch) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+		display, o.Context, b.owner, now, now, o.Harness, o.HarnessVersion, b.harness.Pid, b.harness.Start, key, epoch); err != nil {
+		return "", false, 0, nil, internal(err)
+	}
+	// One row per key, one binding per key: a second register of the key
+	// bumps the epoch on the same binding row, and of two owners registering
+	// at once the later transaction owns it.
+	if _, err := tx.Exec(`INSERT INTO session_bindings(session_key,sender,owner,binding_epoch,updated_at) VALUES(?,?,?,?,?)
+ON CONFLICT(session_key) DO UPDATE SET sender=excluded.sender, owner=excluded.owner, binding_epoch=excluded.binding_epoch, updated_at=excluded.updated_at`,
+		key, display, b.owner, epoch, now); err != nil {
+		return "", false, 0, nil, internal(err)
+	}
+	if o.ConsumeHandoff != 0 {
+		// Tied to created_at so a SessionStart that overwrote the row after
+		// the caller read it keeps its newer row for the next register.
+		if _, err := tx.Exec("DELETE FROM hook_handoffs WHERE session_key=? AND created_at=?", key, o.ConsumeHandoff); err != nil {
+			return "", false, 0, nil, internal(err)
+		}
+	}
+	return display, reused, epoch, dropped, nil
 }
 
 // pendingBytes measures the serialized size of a PendingChannel; it holds
@@ -515,6 +679,11 @@ type sessionRow struct {
 	harnessStart, registeredAt               int64
 	// generation is the reset generation the row was registered under.
 	generation int64
+	// sessionKey and bindingEpoch are set for a keyed top-level row; restore
+	// puts it back only while session_bindings still names this process at
+	// this epoch.
+	sessionKey   string
+	bindingEpoch int64
 }
 
 // resetGeneration is the number Reset bumps; a missing row reads as 0.
@@ -563,9 +732,23 @@ func (b *Bus) rememberedRow(name string) (sessionRow, bool) {
 // overwritten (ADR 0022). It reports whether this process owns the row after.
 func (b *Bus) restore(q execQuerier, r sessionRow) (bool, error) {
 	// The generation check is part of the INSERT, so a Reset cannot commit
-	// between the check and the write and leave a row that outlives it.
-	res, err := q.Exec("INSERT INTO sessions(sender,context,owner,heartbeat,registered_at,harness,harness_version,harness_pid,harness_start) SELECT ?,?,?,?,?,?,?,?,? WHERE coalesce((SELECT value FROM meta WHERE key='reset_generation'),0)=? ON CONFLICT(sender) DO NOTHING",
-		r.sender, r.context, b.owner, b.nowMs(), r.registeredAt, r.harness, r.harnessVersion, r.harnessPid, r.harnessStart, r.generation)
+	// between the check and the write and leave a row that outlives it. A
+	// keyed row also needs its binding to still name this process at this
+	// epoch (session-key spec 3.3), which fences a stale owner out.
+	var res sql.Result
+	var err error
+	if r.sessionKey == "" {
+		res, err = q.Exec("INSERT INTO sessions(sender,context,owner,heartbeat,registered_at,harness,harness_version,harness_pid,harness_start) SELECT ?,?,?,?,?,?,?,?,? WHERE coalesce((SELECT value FROM meta WHERE key='reset_generation'),0)=? ON CONFLICT(sender) DO NOTHING",
+			r.sender, r.context, b.owner, b.nowMs(), r.registeredAt, r.harness, r.harnessVersion, r.harnessPid, r.harnessStart, r.generation)
+	} else {
+		res, err = q.Exec(`INSERT INTO sessions(sender,context,owner,heartbeat,registered_at,harness,harness_version,harness_pid,harness_start,session_key,binding_epoch)
+SELECT ?,?,?,?,?,?,?,?,?,?,?
+WHERE coalesce((SELECT value FROM meta WHERE key='reset_generation'),0) = ?
+  AND EXISTS (SELECT 1 FROM session_bindings WHERE session_key = ? AND owner = ? AND binding_epoch = ?)
+ON CONFLICT(sender) DO NOTHING`,
+			r.sender, r.context, b.owner, b.nowMs(), r.registeredAt, r.harness, r.harnessVersion, r.harnessPid, r.harnessStart, r.sessionKey, r.bindingEpoch,
+			r.generation, r.sessionKey, b.owner, r.bindingEpoch)
+	}
 	if err != nil {
 		return false, internal(err)
 	}
@@ -590,6 +773,19 @@ func (b *Bus) restore(q execQuerier, r sessionRow) (bool, error) {
 	var owner string
 	if err := q.QueryRow("SELECT owner FROM sessions WHERE sender=?", r.sender).Scan(&owner); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
+			if r.sessionKey != "" {
+				// The binding moved on (a newer register of the key, or a
+				// retired key): this process must not bring the name back.
+				// A binding pruned while the row was swept lands here too;
+				// the agent then re-registers (accepted).
+				var n int
+				if err := q.QueryRow("SELECT count(*) FROM session_bindings WHERE session_key=? AND owner=? AND binding_epoch=?", r.sessionKey, b.owner, r.bindingEpoch).Scan(&n); err != nil {
+					return false, internal(err)
+				}
+				if n == 0 {
+					b.forget(r.sender)
+				}
+			}
 			return false, nil
 		}
 		return false, internal(err)

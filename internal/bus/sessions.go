@@ -839,7 +839,14 @@ func (b *Bus) Heartbeat() error {
 	if err := b.noteClock(b.db); err != nil {
 		b.warnLimited("record wake:"+normText(err.Error()), "record wake", "err", err)
 	}
-	if _, err := b.db.Exec("UPDATE sessions SET heartbeat=? WHERE owner=?", b.nowMs(), b.owner); err != nil {
+	now := b.nowMs()
+	if _, err := b.db.Exec("UPDATE sessions SET heartbeat=? WHERE owner=?", now, b.owner); err != nil {
+		return internal(err)
+	}
+	// A binding this live process holds must outlive the tick that sweeps its
+	// row after a long sleep, or restore could not bring the name back. Only
+	// rows older than an hour are rewritten, to keep this off the hot path.
+	if _, err := b.db.Exec("UPDATE session_bindings SET updated_at=? WHERE owner=? AND updated_at < ?", now, b.owner, now-3_600_000); err != nil {
 		return internal(err)
 	}
 	b.rememberedMu.Lock()

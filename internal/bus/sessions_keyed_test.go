@@ -1,6 +1,7 @@
 package bus
 
 import (
+	"context"
 	"strings"
 	"sync"
 	"testing"
@@ -370,5 +371,34 @@ func TestKeylessRegisterOverKeyedRowClearsKey(t *testing.T) {
 	}
 	if n := countRows(t, b, "SELECT count(*) FROM session_bindings WHERE session_key='K1'"); n != 0 {
 		t.Fatalf("restore re-created the binding: %d", n)
+	}
+}
+
+// A binding held by a live, heartbeating owner is refreshed, so the tick that
+// sweeps its row after a long sleep does not also prune it and restore still
+// works (ADR 0022 held for this case in 1.23).
+func TestHeartbeatKeepsBindingOfLiveOwner(t *testing.T) {
+	b := newTestBus(t)
+	keyed(t, b, "repo", "K1")
+	old := b.nowMs() - int64(b.cfg.CursorIdleHours+1)*3_600_000
+	if _, err := b.db.Exec("UPDATE session_bindings SET updated_at=? WHERE session_key='K1'", old); err != nil {
+		t.Fatal(err)
+	}
+	if err := b.Heartbeat(); err != nil {
+		t.Fatal(err)
+	}
+	sleepSweep(t, b)
+	b.Tick(context.Background())
+	if n := countRows(t, b, "SELECT count(*) FROM session_bindings WHERE session_key='K1'"); n != 1 {
+		t.Fatalf("binding of a live owner was pruned: %d", n)
+	}
+	if err := b.Heartbeat(); err != nil {
+		t.Fatal(err)
+	}
+	if name, _ := b.IdentityForSessionKey("K1"); name != "repo" {
+		t.Fatalf("restore failed, key resolves to %q", name)
+	}
+	if err := b.Authorize("repo"); err != nil {
+		t.Fatal(err)
 	}
 }

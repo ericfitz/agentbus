@@ -45,6 +45,9 @@ func (b *Bus) SetStatus(as, tag, text, problem string) (AgentStatus, error) {
 // SetStatusFor records a status for name from the CLI, which holds no
 // session: name needs a live session row (the SessionLive rule).
 func (b *Bus) SetStatusFor(name, tag, text, problem string) (AgentStatus, error) {
+	if err := b.errRestartRequired(); err != nil {
+		return AgentStatus{}, err
+	}
 	return b.writeStatus(name, false, tag, text, problem)
 }
 

@@ -3,7 +3,9 @@ package cli
 import (
 	"bytes"
 	"context"
+	"database/sql"
 	"encoding/json"
+	"errors"
 	"io"
 	"log/slog"
 	"strings"
@@ -166,4 +168,61 @@ func TestWaitWakesOnTagMatchDespiteFilter(t *testing.T) {
 	if !strings.Contains(out.String(), `"matched_tags":["release"]`) {
 		t.Fatalf("%q", out.String())
 	}
+}
+
+// raiseFloor raises min_compatible_schema above any build, as a newer
+// binary's migration would.
+func raiseFloor(t *testing.T, cfg config.Config) {
+	t.Helper()
+	dsn, err := bus.SQLiteDSN(cfg.DataDirectory)
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := sql.Open("sqlite", dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = raw.Close() }()
+	if _, err := raw.Exec("UPDATE meta SET value='9999' WHERE key='min_compatible_schema'"); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestWaitReturnsRestart(t *testing.T) {
+	fastWatch(t)
+	cfg := config.Default()
+	cfg.DataDirectory = t.TempDir()
+	b, err := bus.Open(cfg, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = b.Close() }()
+	if _, err := b.Register("Pat", "", "", false); err != nil {
+		t.Fatal(err)
+	}
+	t.Run("Wait", func(t *testing.T) {
+		done := startWaitWith(t, WaitOptions{Config: cfg, As: "Pat", IdentitySource: SourceAs, NoHarnessWatch: true}, io.Discard)
+		stillRunning(t, done, 50*time.Millisecond)
+		raiseFloor(t, cfg)
+		if err := result(t, done); !errors.Is(err, ErrWaitRestart) {
+			t.Fatalf("Wait = %v, want ErrWaitRestart", err)
+		}
+	})
+	t.Run("Watch", func(t *testing.T) {
+		raw := make(chan error, 1)
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		go func() {
+			raw <- Watch(ctx, WatchOptions{Config: cfg, As: "Pat", IdentitySource: SourceAs, NoHarnessWatch: true}, io.Discard)
+		}()
+		select {
+		case err := <-raw:
+			// The floor is already raised by the Wait subtest.
+			if !errors.Is(err, ErrWaitRestart) {
+				t.Fatalf("Watch = %v, want ErrWaitRestart", err)
+			}
+		case <-time.After(3 * time.Second):
+			t.Fatal("Watch did not end")
+		}
+	})
 }

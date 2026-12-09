@@ -57,6 +57,9 @@ func Watch(ctx context.Context, o WatchOptions, out io.Writer) error {
 	}
 	defer done()
 	b, err := bus.Open(o.Config, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	if errors.Is(err, bus.ErrRestartRequired) {
+		return ErrWaitRestart
+	}
 	if err != nil {
 		return err
 	}
@@ -72,6 +75,9 @@ func Watch(ctx context.Context, o WatchOptions, out io.Writer) error {
 		}
 		if errors.Is(err, bus.ErrSessionTaken) {
 			return ErrWaitReplaced
+		}
+		if errors.Is(err, bus.ErrRestartRequired) {
+			return ErrWaitRestart
 		}
 		if errors.Is(err, bus.ErrSessionMissing) {
 			_, werr := fmt.Fprintln(out, sessionWakeLine(o.As))

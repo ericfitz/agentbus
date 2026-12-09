@@ -447,6 +447,9 @@ func (b *Bus) tombstoneMemoryRow(tx *sql.Tx, memoryID, seq int64) (ok bool, err 
 // the TUI and CLI, which call Search and GetMemory directly on the bus,
 // never touch it; history and receive never call it either.
 func (b *Bus) TouchMemoryAccess(ids []int64) error {
+	if err := b.errRestartRequired(); err != nil {
+		return err
+	}
 	seen := make(map[int64]bool, len(ids))
 	args := make([]any, 0, len(ids)+1)
 	args = append(args, b.nowMs())

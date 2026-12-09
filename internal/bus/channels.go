@@ -121,6 +121,9 @@ func (b *Bus) ChannelKind(name string) (string, error) {
 // (it is the CLI's, for `agentbus config`). A same-named channel of another
 // kind is left alone, like ensureDefaults.
 func (b *Bus) EnsureChannel(name, kind string) error {
+	if err := b.errRestartRequired(); err != nil {
+		return err
+	}
 	if err := validateChannelName(name); err != nil {
 		return err
 	}
@@ -221,6 +224,9 @@ func isDefaultChannel(name string) bool {
 // subscriptions are dropped with the channel. Confirmation is the caller's
 // job; the returned Channel reports what was destroyed.
 func (b *Bus) DeleteChannel(name, except string) (Channel, error) {
+	if err := b.errRestartRequired(); err != nil {
+		return Channel{}, err
+	}
 	c, _, err := b.deleteChannel(name, except, 0)
 	return c, err
 }
@@ -347,6 +353,9 @@ func (b *Bus) reapEmptyChannels() error {
 // memory channel, or vice versa). Cursors keep their seqs, so subscribers
 // resume where they were.
 func (b *Bus) RenameChannel(from, to string) error {
+	if err := b.errRestartRequired(); err != nil {
+		return err
+	}
 	if err := validateChannelName(to); err != nil {
 		return err
 	}

@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"io"
@@ -413,5 +414,51 @@ func TestAntigravityHooksRejectMalformedStdin(t *testing.T) {
 				t.Errorf("%s with %q: %+v, want exit 0 and empty stdout", cmd, in, r)
 			}
 		}
+	}
+}
+
+// TestWaitExitsFiveOnRestartRequired: a wait started against a database whose
+// floor is above this build exits 5 with the restart line on stderr.
+func TestWaitExitsFiveOnRestartRequired(t *testing.T) {
+	dataDir := t.TempDir()
+	cfg := config.Default()
+	cfg.DataDirectory = dataDir
+	b, err := bus.Open(cfg, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := b.Close(); err != nil {
+		t.Fatal(err)
+	}
+	dsn, err := bus.SQLiteDSN(dataDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := sql.Open("sqlite", dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, q := range []string{"UPDATE meta SET value='9999' WHERE key='min_compatible_schema'", "PRAGMA user_version = 9999"} {
+		if _, err := raw.Exec(q); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := raw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	home := t.TempDir()
+	cmd := exec.Command(testBinary(t), "wait", "-as", "Pat", "-no-harness-watch", "-timeout", "30s")
+	cmd.Dir = home
+	cmd.Env = append(os.Environ(), "HOME="+home, "USERPROFILE="+home, "AGENTBUS_DATA_DIR="+dataDir)
+	var se bytes.Buffer
+	cmd.Stderr = &se
+	err = cmd.Run()
+	var ee *exec.ExitError
+	if !errors.As(err, &ee) || ee.ExitCode() != 5 {
+		t.Fatalf("exit = %v, want 5 (stderr %q)", err, se.String())
+	}
+	want := "agentbus: upgrade in progress or this build is too old; restart or reconnect your agentbus session, register again, then start a new wait\n"
+	if se.String() != want {
+		t.Fatalf("stderr = %q, want %q", se.String(), want)
 	}
 }

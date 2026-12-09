@@ -31,6 +31,9 @@ func splitTags(v string) []string {
 
 // usage is the top-level usage line, printed to stdout for help and when no
 // command is given.
+// waitRestartLine is what a wait prints on stderr before exiting 5.
+const waitRestartLine = "agentbus: upgrade in progress or this build is too old; restart or reconnect your agentbus session, register again, then start a new wait"
+
 const usage = "usage: agentbus <install|config|uninstall|mcp|tui|status|reset|delete-channel|identity|subscribe|unsubscribe|wait|watch (deprecated)|park|unpark|set-status|statuses|export-memories|stop-hook|subagent-hook|version> [flags]"
 
 func main() {
@@ -239,6 +242,9 @@ func run(cmd string, args []string) int {
 			return 3 // replaced by a newer wait for this identity: silent, no wake-up
 		case errors.Is(err, cli.ErrHarnessGone):
 			return 4 // the harness that started this wait exited: silent
+		case errors.Is(err, cli.ErrWaitRestart):
+			fmt.Fprintln(os.Stderr, waitRestartLine)
+			return 5
 		case err != nil:
 			fmt.Fprintln(os.Stderr, "agentbus:", err)
 			return 2
@@ -287,6 +293,9 @@ func run(cmd string, args []string) int {
 			return 3 // replaced by a newer wait or watch for this identity: silent, no wake-up
 		case errors.Is(err, cli.ErrHarnessGone):
 			return 4 // the harness that started this watch exited: silent
+		case errors.Is(err, cli.ErrWaitRestart):
+			fmt.Fprintln(os.Stderr, waitRestartLine)
+			return 5
 		case err != nil:
 			fmt.Fprintln(os.Stderr, "agentbus:", err)
 			return 2

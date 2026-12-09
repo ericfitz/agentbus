@@ -870,6 +870,9 @@ func (b *Bus) Heartbeat() error {
 // the attachment expiry. Subscriptions stay: the identity resumes later. It
 // also forgets them, so a later Heartbeat does not restore them.
 func (b *Bus) EndSessions() error {
+	if err := b.errRestartRequired(); err != nil {
+		return err
+	}
 	b.rememberedMu.Lock()
 	b.remembered = nil
 	b.rememberedMu.Unlock()

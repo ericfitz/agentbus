@@ -120,6 +120,9 @@ func (b *Bus) Wait(ctx context.Context, as string, channels []string, includeOwn
 		if !deadline.IsZero() && time.Now().After(deadline) {
 			return nil, nil
 		}
+		if err := b.restartRefusal(); err != nil {
+			return nil, err
+		}
 		if err := b.guardMiss(missing); err != nil {
 			return nil, err
 		}
@@ -170,6 +173,9 @@ func (b *Bus) WaitAbove(ctx context.Context, as string, channels []string, inclu
 		}
 		if len(msgs) > 0 {
 			continue // everything rejected: look past it at once
+		}
+		if err := b.restartRefusal(); err != nil {
+			return nil, floor, err
 		}
 		if err := b.guardMiss(missing); err != nil {
 			return nil, floor, err

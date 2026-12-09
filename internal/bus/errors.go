@@ -20,6 +20,27 @@ func (e *Error) Error() string {
 	return string(j)
 }
 
+// ErrRestartRequired matches, through errors.Is, any restart_required *Error
+// and the refusal Open returns for a database whose floor is above this
+// build.
+var ErrRestartRequired = &Error{Code: "restart_required"}
+
+// Is makes errors.Is(err, ErrRestartRequired) true for every *Error with the
+// same code (and so for any other *Error used as a target).
+func (e *Error) Is(target error) bool {
+	t, ok := target.(*Error)
+	return ok && t.Code == e.Code
+}
+
+// restartOpenError is Open's refusal of a database whose floor is above this
+// build. Its text is the plain message callers have always seen; it matches
+// ErrRestartRequired.
+type restartOpenError struct{ msg string }
+
+func (e *restartOpenError) Error() string { return e.msg }
+
+func (e *restartOpenError) Is(target error) bool { return target == ErrRestartRequired }
+
 // MaxErrorMessageBytes bounds a rendered error message so an oversized
 // caller-controlled string (a cursor, channel name, key, ...) interpolated
 // into the message cannot bypass result budgets. Exported so the MCP layer

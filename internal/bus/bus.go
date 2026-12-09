@@ -7,6 +7,7 @@ import (
 	"crypto/rand"
 	"database/sql"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/url"
@@ -110,26 +111,49 @@ type Bus struct {
 	incompatible atomic.Int64
 }
 
-// minCompatible reads the min_compatible_schema floor from meta. ok is false
-// when the table or the row is missing or unreadable.
-func minCompatible(db *sql.DB) (v int, ok bool) {
+// minCompatible reads the min_compatible_schema floor from meta. found is
+// false when the table or the row is missing; any other read failure, an
+// unparsable value included, is err.
+func minCompatible(db *sql.DB) (v int, found bool, err error) {
 	var s string
 	if err := db.QueryRow("SELECT value FROM meta WHERE key='min_compatible_schema'").Scan(&s); err != nil {
-		return 0, false
+		if errors.Is(err, sql.ErrNoRows) || strings.Contains(err.Error(), "no such table") {
+			return 0, false, nil
+		}
+		return 0, false, err
 	}
 	n, err := strconv.Atoi(s)
 	if err != nil {
-		return 0, false
+		return 0, false, fmt.Errorf("min_compatible_schema value %q is not an integer", s)
 	}
-	return n, true
+	return n, true, nil
 }
 
 // checkCompatible records the floor in incompatible when a newer binary has
-// raised it past this binary's schema. The flag is never cleared.
+// raised it past this binary's schema. The flag is never cleared. It logs one
+// warning on the transition and a rate-limited one when the floor cannot be
+// read.
 func (b *Bus) checkCompatible() {
-	if v, ok := minCompatible(b.db); ok && v > schemaVersion {
-		b.incompatible.Store(int64(v))
+	v, found, err := minCompatible(b.db)
+	if err != nil {
+		b.warnLimited("floor:"+normText(err.Error()), "read min_compatible_schema", "err", err)
+		return
 	}
+	if !found || v <= schemaVersion {
+		return
+	}
+	if b.incompatible.CompareAndSwap(0, int64(v)) {
+		b.log.Warn(fmt.Sprintf("restart required: database needs schema %d, this process has %d", v, schemaVersion))
+		return
+	}
+	b.incompatible.Store(int64(v))
+}
+
+// restartRefusal re-reads the floor and returns the restart_required refusal
+// once it exceeds this build's schema; a wait calls it on every pass.
+func (b *Bus) restartRefusal() error {
+	b.checkCompatible()
+	return b.errRestartRequired()
 }
 
 // errRestartRequired is the refusal returned while incompatible is set.
@@ -224,12 +248,21 @@ func Open(cfg config.Config, log *slog.Logger) (*Bus, error) {
 	}
 	switch {
 	case uv > schemaVersion:
-		if v, ok := minCompatible(db); ok && v <= schemaVersion {
+		v, found, err := minCompatible(db)
+		if err != nil {
+			_ = db.Close()
+			return nil, fmt.Errorf("reading min_compatible_schema: %w", err)
+		}
+		if found && v <= schemaVersion {
 			newer = true
 			break
 		}
 		_ = db.Close()
-		return nil, fmt.Errorf("database schema version %d is newer than this binary supports (schema version %d)", uv, schemaVersion)
+		msg := fmt.Sprintf("database schema version %d is newer than this binary supports (schema version %d)", uv, schemaVersion)
+		if found {
+			return nil, &restartOpenError{msg: msg}
+		}
+		return nil, errors.New(msg)
 	case uv == 0:
 		if _, err := db.Exec(fmt.Sprintf("PRAGMA user_version = %d", schemaVersion)); err != nil {
 			_ = db.Close()

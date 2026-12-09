@@ -2,6 +2,7 @@ package bus
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"testing"
 	"time"
@@ -208,4 +209,54 @@ func TestWriteTransactionsStartSerialized(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("second transaction never began after the first committed")
 	}
+}
+
+// raiseFloor is a raw statement, as a newer binary's migration would run.
+func raiseFloor(t *testing.T, b *Bus) {
+	t.Helper()
+	if _, err := b.db.Exec("UPDATE meta SET value=? WHERE key='min_compatible_schema'", schemaVersion+1); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestWaitEndsWhenFloorRises(t *testing.T) {
+	old := WaitPollInterval
+	WaitPollInterval = 5 * time.Millisecond
+	t.Cleanup(func() { WaitPollInterval = old })
+	b, _, kim := setupTwo(t)
+	t.Run("Wait", func(t *testing.T) {
+		done := make(chan error, 1)
+		go func() {
+			_, err := b.Wait(context.Background(), kim, nil, false, nil, 0)
+			done <- err
+		}()
+		time.Sleep(30 * time.Millisecond)
+		raiseFloor(t, b)
+		select {
+		case err := <-done:
+			if !errors.Is(err, ErrRestartRequired) {
+				t.Fatalf("Wait = %v", err)
+			}
+		case <-time.After(3 * time.Second):
+			t.Fatal("Wait did not end")
+		}
+	})
+	t.Run("WaitAbove", func(t *testing.T) {
+		b, _, kim := setupTwo(t)
+		done := make(chan error, 1)
+		go func() {
+			_, _, err := b.WaitAbove(context.Background(), kim, nil, false, nil, 0)
+			done <- err
+		}()
+		time.Sleep(30 * time.Millisecond)
+		raiseFloor(t, b)
+		select {
+		case err := <-done:
+			if !errors.Is(err, ErrRestartRequired) {
+				t.Fatalf("WaitAbove = %v", err)
+			}
+		case <-time.After(3 * time.Second):
+			t.Fatal("WaitAbove did not end")
+		}
+	})
 }

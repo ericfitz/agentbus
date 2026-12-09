@@ -43,6 +43,10 @@ var ErrWaitTimeout = fmt.Errorf("timed out waiting for messages")
 // or the process was interrupted. Nothing is written to out.
 var ErrWaitReplaced = fmt.Errorf("wait replaced")
 
+// ErrWaitRestart is returned by Wait and Watch when the database needs a newer
+// build than this one (restart_required): the process must be restarted.
+var ErrWaitRestart = errors.New("agentbus is upgrading or this build is too old")
+
 // Wait blocks until at least one undelivered message is available for the
 // identity, writes each as one JSON line to out, and returns. It never
 // registers, acks, or advances a cursor: a following MCP receive returns the
@@ -74,6 +78,9 @@ func Wait(ctx context.Context, o WaitOptions, out io.Writer) error {
 	}
 	defer done()
 	b, err := bus.Open(o.Config, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	if errors.Is(err, bus.ErrRestartRequired) {
+		return ErrWaitRestart
+	}
 	if err != nil {
 		return err
 	}
@@ -87,6 +94,9 @@ func Wait(ctx context.Context, o WaitOptions, out io.Writer) error {
 	}
 	if errors.Is(err, bus.ErrSessionTaken) {
 		return ErrWaitReplaced
+	}
+	if errors.Is(err, bus.ErrRestartRequired) {
+		return ErrWaitRestart
 	}
 	if errors.Is(err, bus.ErrSessionMissing) {
 		if ctx.Err() != nil {

@@ -1,9 +1,11 @@
 package bus
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"path/filepath"
@@ -274,16 +276,25 @@ func TestOpenNewerSchemaByMinCompatible(t *testing.T) {
 
 // TestRunningProcessStopsWhenFloorRises: once the floor passes this binary's
 // schema, the next heartbeat flags the process; it refuses to authorize or
-// register and never takes the maintenance lease.
+// register and never takes the maintenance lease. The log holds one line.
 func TestRunningProcessStopsWhenFloorRises(t *testing.T) {
 	b := newTestBus(t)
+	var logs bytes.Buffer
+	b.log = slog.New(slog.NewTextHandler(&logs, nil))
 	if _, err := b.Register("repo", "", "", false); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := b.db.Exec("UPDATE meta SET value=? WHERE key='min_compatible_schema'", schemaVersion+1); err != nil {
 		t.Fatal(err)
 	}
-	_ = b.Heartbeat()
+	for i := 0; i < 3; i++ {
+		if err := b.Heartbeat(); err != nil {
+			t.Fatalf("Heartbeat %d = %v, want nil", i, err)
+		}
+	}
+	if n := strings.Count(logs.String(), "restart required"); n != 1 {
+		t.Fatalf("log holds %d restart required lines, want 1:\n%s", n, logs.String())
+	}
 	if got := errCode(b.Authorize("repo")); got != "restart_required" {
 		t.Fatalf("Authorize code = %q", got)
 	}
@@ -294,5 +305,109 @@ func TestRunningProcessStopsWhenFloorRises(t *testing.T) {
 	var n int
 	if err := b.db.QueryRow("SELECT count(*) FROM leases WHERE owner=?", b.owner).Scan(&n); err != nil || n != 0 {
 		t.Fatalf("leases for owner = %d, %v", n, err)
+	}
+}
+
+// A floor equal to this build's schema is still compatible.
+func TestFloorEqualToSchemaStaysCompatible(t *testing.T) {
+	b, sam, _ := setupTwo(t)
+	if _, err := b.db.Exec("UPDATE meta SET value=? WHERE key='min_compatible_schema'", schemaVersion); err != nil {
+		t.Fatal(err)
+	}
+	if err := b.Heartbeat(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := b.Send(sam, SendInput{Channel: "dev", Content: "still works"}); err != nil {
+		t.Fatalf("Send with floor == schemaVersion: %v", err)
+	}
+}
+
+// TestOpenReportsFloorReadError: an unreadable floor is reported as such, not
+// as a newer schema.
+func TestOpenReportsFloorReadError(t *testing.T) {
+	b := newTestBus(t)
+	for _, q := range []string{
+		fmt.Sprintf("PRAGMA user_version = %d", schemaVersion+1),
+		"UPDATE meta SET value='x' WHERE key='min_compatible_schema'",
+	} {
+		if _, err := b.db.Exec(q); err != nil {
+			t.Fatal(err)
+		}
+	}
+	cfg := b.cfg
+	if err := b.Close(); err != nil {
+		t.Fatal(err)
+	}
+	_, err := openSynced(cfg, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	if err == nil {
+		t.Fatal("Open must fail")
+	}
+	if !strings.Contains(err.Error(), "min_compatible_schema") || strings.Contains(err.Error(), "newer than this binary supports") {
+		t.Fatalf("error = %v", err)
+	}
+}
+
+// Open's refusal of a floor above this build matches ErrRestartRequired and
+// keeps its text.
+func TestOpenRefusalWrapsRestartRequired(t *testing.T) {
+	b := newTestBus(t)
+	for _, q := range []string{
+		fmt.Sprintf("PRAGMA user_version = %d", schemaVersion+1),
+		fmt.Sprintf("UPDATE meta SET value=%d WHERE key='min_compatible_schema'", schemaVersion+1),
+	} {
+		if _, err := b.db.Exec(q); err != nil {
+			t.Fatal(err)
+		}
+	}
+	cfg := b.cfg
+	if err := b.Close(); err != nil {
+		t.Fatal(err)
+	}
+	_, err := openSynced(cfg, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	if !errors.Is(err, ErrRestartRequired) {
+		t.Fatalf("Open error %v does not match ErrRestartRequired", err)
+	}
+	want := fmt.Sprintf("database schema version %d is newer than this binary supports (schema version %d)", schemaVersion+1, schemaVersion)
+	if err.Error() != want {
+		t.Fatalf("text = %q, want %q", err.Error(), want)
+	}
+}
+
+func TestWritersRefuseWhenIncompatible(t *testing.T) {
+	b := newTestBus(t)
+	sam := reg(t, b, "Sam")
+	if _, err := b.CreateChannel(sam, "dev", "ordinary"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := b.db.Exec("UPDATE meta SET value=? WHERE key='min_compatible_schema'", schemaVersion+1); err != nil {
+		t.Fatal(err)
+	}
+	if err := b.Heartbeat(); err != nil {
+		t.Fatal(err)
+	}
+	count := func() string {
+		var s string
+		q := "SELECT (SELECT count(*) FROM channels)||','||(SELECT count(*) FROM sessions)||','||(SELECT count(*) FROM statuses)||','||(SELECT coalesce(sum(served_count),0) FROM memory_access)||','||(SELECT group_concat(name) FROM channels)"
+		if err := b.db.QueryRow(q).Scan(&s); err != nil {
+			t.Fatal(err)
+		}
+		return s
+	}
+	before := count()
+	calls := map[string]func() error{
+		"EnsureChannel":     func() error { return b.EnsureChannel("fresh", "ordinary") },
+		"DeleteChannel":     func() error { _, err := b.DeleteChannel("dev", ""); return err },
+		"RenameChannel":     func() error { return b.RenameChannel("dev", "dev2") },
+		"SetStatusFor":      func() error { _, err := b.SetStatusFor("Sam", "t", "text", ""); return err },
+		"TouchMemoryAccess": func() error { return b.TouchMemoryAccess([]int64{1, 2}) },
+		"EndSessions":       func() error { return b.EndSessions() },
+	}
+	for name, call := range calls {
+		if err := call(); !errors.Is(err, ErrRestartRequired) {
+			t.Errorf("%s = %v, want restart_required", name, err)
+		}
+		if after := count(); after != before {
+			t.Errorf("%s changed rows: %q -> %q", name, before, after)
+		}
 	}
 }

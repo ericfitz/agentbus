@@ -176,6 +176,10 @@ func (b *Bus) Wait(ctx context.Context, as string, channels []string, includeOwn
 	}
 	skipBelow := map[string]int64{} // channel -> highest seq already rejected by match
 	for {
+		// Read the drain before peeking: the flip to final commits the final
+		// DMs and the phase together, so a stop seen here means the peek below
+		// already sees the final DM (peeking first lost it to a flip in between).
+		stop := b.upgradeStop(as)
 		msgs, err := b.peek(as, channels, includeOwn, skipBelow, 0)
 		if err != nil {
 			return nil, err
@@ -201,7 +205,7 @@ func (b *Bus) Wait(ctx context.Context, as string, channels []string, includeOwn
 		if err := b.restartRefusal(); err != nil {
 			return nil, err
 		}
-		if b.upgradeStop(as) {
+		if stop {
 			return nil, ErrUpgradeInProgress
 		}
 		if err := b.guardMiss(missing); err != nil {
@@ -232,6 +236,7 @@ func (b *Bus) WaitAbove(ctx context.Context, as string, channels []string, inclu
 		return nil, floor, errf("validation", false, "as is required")
 	}
 	for {
+		stop := b.upgradeStop(as) // before the peek, as in Wait
 		msgs, err := b.peek(as, channels, includeOwn, nil, floor)
 		if err != nil {
 			return nil, floor, err
@@ -258,7 +263,7 @@ func (b *Bus) WaitAbove(ctx context.Context, as string, channels []string, inclu
 		if err := b.restartRefusal(); err != nil {
 			return nil, floor, err
 		}
-		if b.upgradeStop(as) {
+		if stop {
 			return nil, floor, ErrUpgradeInProgress
 		}
 		if err := b.guardMiss(missing); err != nil {

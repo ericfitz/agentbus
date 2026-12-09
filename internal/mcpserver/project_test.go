@@ -613,3 +613,29 @@ func TestRegisterZeroHarnessNeverClears(t *testing.T) {
 		t.Fatalf("as = %v, want repo2 (the predecessor stays)", reg["as"])
 	}
 }
+
+// persistent=true with tags writes and removes the tag set in the repository
+// file; the bus call and the file stay in step.
+func TestPersistentTagSetSubscribeUnsubscribe(t *testing.T) {
+	repo := repoDir(t, "tagrepo", `{"identity":"tagrepo","channels":["general/tagrepo"]}`)
+	t.Chdir(repo)
+	e := newProjEnv(t)
+	reg, res := call(t, e.cs, "register", map[string]any{"name": "Sam"})
+	mustOK(t, reg, res)
+	out, res := call(t, e.cs, "subscribe", map[string]any{"as": "Sam", "tags": []string{"deploy", "env:*"}, "persistent": true})
+	mustOK(t, out, res)
+	if out["persistent"] != true {
+		t.Fatalf("subscribe result %v", out)
+	}
+	if got := fileBytes(t, repo); !strings.Contains(got, `"tag_subscriptions"`) || !strings.Contains(got, `"deploy"`) || !strings.Contains(got, `"env:*"`) {
+		t.Fatalf("file lacks the tag set: %s", got)
+	}
+	out, res = call(t, e.cs, "unsubscribe", map[string]any{"as": "Sam", "tags": []string{"deploy", "env:*"}, "persistent": true})
+	mustOK(t, out, res)
+	if out["persistent"] != true {
+		t.Fatalf("unsubscribe result %v", out)
+	}
+	if got := fileBytes(t, repo); strings.Contains(got, `"deploy"`) || strings.Contains(got, `"env:*"`) {
+		t.Fatalf("file still holds the tag set: %s", got)
+	}
+}

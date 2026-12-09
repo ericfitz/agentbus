@@ -4,12 +4,14 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/ericfitz/agentbus/internal/bus"
 	"github.com/ericfitz/agentbus/internal/config"
+	"github.com/ericfitz/agentbus/internal/procs"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
@@ -206,5 +208,16 @@ func TestDrainedServerExitsWhileReceiveWaits(t *testing.T) {
 	case <-exited:
 	case <-time.After(25 * time.Second):
 		t.Fatal("the drained server was still running 25 s after its final DM was read, with a receive wait in flight")
+	}
+}
+
+func TestHarnessMismatchMessage(t *testing.T) {
+	a := procs.Ref{Pid: 10, Start: 111}
+	if got := harnessMismatchMessage(a, procs.Ref{Pid: 20, Start: 111}); strings.Contains(got, "started") || !strings.Contains(got, "10") || !strings.Contains(got, "20") {
+		t.Fatalf("different pids: %q", got)
+	}
+	got := harnessMismatchMessage(a, procs.Ref{Pid: 10, Start: 222})
+	if !strings.Contains(got, "started 111") || !strings.Contains(got, "started 222") {
+		t.Fatalf("equal pids must name the start times: %q", got)
 	}
 }

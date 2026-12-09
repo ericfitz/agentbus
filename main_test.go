@@ -265,6 +265,11 @@ func TestExtraArgumentsRejected(t *testing.T) {
 		{[]string{"--version", "extra"}, 2, `agentbus --version: unexpected argument "extra"`},
 		{[]string{"help", "status"}, 2, `agentbus help: unexpected argument "status"`},
 		{[]string{"-h", "status"}, 2, `agentbus -h: unexpected argument "status"`},
+		// A stray word must never start a drain: that orders every agent to restart.
+		{[]string{"upgrade", "extra"}, 2, `agentbus upgrade: unexpected argument "extra"`},
+		{[]string{"upgrade", "-status", "-cancel"}, 2, `at most one`},
+		{[]string{"upgrade", "-force", "-cancel"}, 2, `at most one`},
+		{[]string{"upgrade", "-force", "-status"}, 2, `at most one`},
 	} {
 		t.Run(strings.Join(c.args, " "), func(t *testing.T) {
 			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
@@ -443,9 +448,10 @@ func TestHookFormatFlag(t *testing.T) {
 	if r.code != 2 || !strings.Contains(r.stderr, "antigravity") || r.stdout != "" {
 		t.Errorf("identity -format bogus: %+v, want exit 2, stderr naming antigravity, empty stdout", r)
 	}
-	// A hook never fails its harness: exit 0, nothing on stdout, one stderr
-	// line, even with a live session and an unread message, which the Claude
-	// format would have reported.
+	// A hook never fails its harness: exit 0 and nothing on stdout. The exact
+	// stderr line is the proof that the unknown format was rejected rather
+	// than ignored: a session with an unread message is live here, and the
+	// default (Claude) format would have reported it on stdout instead.
 	dataDir := agyDataDir(t)
 	wantAgyStop(t, execBinData(t, dataDir, agyStopInput, 30*time.Second, "stop-hook", "-format", "antigravity"))
 	for _, cmd := range []string{"stop-hook", "unpark"} {

@@ -120,7 +120,10 @@ const (
 	finalDMSubject = "Agentbus upgrade: restart now"
 	finalDMUnix    = "Agentbus is restarting now for the upgrade. Restart your session or reload the agentbus MCP server: in Claude Code, /mcp reconnect keeps the conversation, and --resume also keeps your name and inbox. Then register again with the same name and session_key. If you cannot do that yourself, tell the user. "
 	finalDMWindows = "Your agentbus server is shutting down for the upgrade. Stop using agentbus and tell the user to install the new version; agentbus upgrade prints the install command once every old process has exited. Then reconnect or resume your session and register again with the same name and session_key. "
-	finalDMTail    = "Do not start agentbus wait again until you have registered (it exits 5 until then). If your agentbus tools already work (discover returns a result, not restart_required or a connection error), you have restarted since this was sent: ignore it."
+	finalDMTail    = "Do not start agentbus wait again until you have registered (a wait started before then may exit 5). If your agentbus tools already work (discover returns a result, not restart_required or a connection error), you have restarted since this was sent: ignore it."
+
+	finishedSubject = "Agentbus upgrade finished"
+	finishedContent = "The agentbus upgrade is over. Ignore the earlier drain message. If your agentbus tools do not work, restart your session or reconnect the agentbus server and register again with the same name and session_key."
 
 	cancelSubject = "Agentbus upgrade canceled"
 	cancelContent = "The agentbus upgrade was canceled. Carry on with your work and ignore the earlier drain message. If your agentbus server already stopped, reconnect it and register again."
@@ -379,15 +382,10 @@ func (b *Bus) flipFinal(id int64) error {
 	if err != nil {
 		return err
 	}
-	live, err := b.liveRows(tx)
-	if err != nil {
-		return err
-	}
+	// Every participant gets the order, live row or not: one that left during
+	// the drain reads it when it returns.
 	content := finalDMContent(runtime.GOOS)
 	for _, p := range parts {
-		if _, ok := live[p]; !ok {
-			continue
-		}
 		seq, err := b.coordinatorSend(tx, DMChannel(p), finalDMSubject, content, []string{"maintenance", "upgrade", "needs-human"})
 		if err != nil {
 			return err
@@ -412,9 +410,27 @@ func (b *Bus) readParticipantsTx(tx *sql.Tx) ([]string, error) {
 }
 
 // endFinal returns final to none once no old participant row remains.
+// The caller whose update affects the row posts the closing line on general,
+// so an agent that reads the stale drain notice later is released.
 func (b *Bus) endFinal(id int64) error {
-	_, err := b.db.Exec("UPDATE upgrade_drain SET phase='none', ended_at=? WHERE id=1 AND phase='final' AND drain_id=?", b.nowMs(), id)
-	return internal(err)
+	tx, err := b.db.Begin()
+	if err != nil {
+		return internal(err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	res, err := tx.Exec("UPDATE upgrade_drain SET phase='none', ended_at=? WHERE id=1 AND phase='final' AND drain_id=?", b.nowMs(), id)
+	if err != nil {
+		return internal(err)
+	}
+	if n, err := res.RowsAffected(); err != nil {
+		return internal(err)
+	} else if n == 0 {
+		return nil
+	}
+	if _, err := b.coordinatorSend(tx, "general", finishedSubject, finishedContent, upgradeTags); err != nil {
+		return err
+	}
+	return internal(tx.Commit())
 }
 
 // StartDrain starts a drain for build, or attaches to the one running
@@ -523,8 +539,8 @@ func (b *Bus) ForceDrain() (DrainStatus, error) {
 }
 
 // CancelDrain returns any phase to none and clears FinalAt, so no process
-// counts as drained. A notice goes to general and a DM to each participant
-// with a live row.
+// counts as drained. A notice goes to general and a DM to every participant,
+// live or not: one that left during the drain reads it when it returns.
 func (b *Bus) CancelDrain() (st DrainStatus, canceled bool, err error) {
 	canceled, err = b.cancelDrain()
 	if err != nil {
@@ -553,17 +569,10 @@ func (b *Bus) cancelDrain() (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	live, err := b.liveRows(tx)
-	if err != nil {
-		return false, err
-	}
 	if _, err := b.coordinatorSend(tx, "general", cancelSubject, cancelContent, upgradeTags); err != nil {
 		return false, err
 	}
 	for _, p := range parts {
-		if _, ok := live[p]; !ok {
-			continue
-		}
 		if _, err := b.coordinatorSend(tx, DMChannel(p), cancelSubject, cancelContent, upgradeTags); err != nil {
 			return false, err
 		}

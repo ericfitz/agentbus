@@ -330,11 +330,13 @@ func TestAdvanceWhenAllReadyOrGone(t *testing.T) {
 	if st.Phase != DrainFinal || st.FinalAt == 0 {
 		t.Fatalf("status %+v", st)
 	}
-	if n := len(channelMsgs(t, b, "dm/gone")); n != 1 {
-		t.Fatalf("gone has %d messages", n)
-	}
-	if n := len(channelMsgs(t, b, "dm/stale")); n != 1 {
-		t.Fatalf("stale has %d messages", n)
+	// A participant with no live row still gets the final DM: it reads it
+	// when it returns.
+	for _, name := range []string{"gone", "stale"} {
+		ms := upgradeMsgs(t, b, "dm/"+name)
+		if len(ms) != 2 || ms[1].Subject != finalDMSubject {
+			t.Fatalf("%s has %+v, want the drain DM then the final DM", name, ms)
+		}
 	}
 	ms := upgradeMsgs(t, b, "dm/ready")
 	if len(ms) != 2 {
@@ -472,8 +474,9 @@ func TestForceAndCancel(t *testing.T) {
 			t.Fatalf("cancel DM %+v", c)
 		}
 		cancelIDs = append(cancelIDs, st.ID)
-		if n := len(upgradeMsgs(t, b, "dm/gone")); n != goneDMs {
-			t.Fatalf("cancel from %s: a gone participant got a DM", phase)
+		gdms := upgradeMsgs(t, b, "dm/gone")
+		if len(gdms) != goneDMs+1 || gdms[len(gdms)-1].Subject != cancelSubject {
+			t.Fatalf("cancel from %s: a participant with no live row did not get the cancel DM: %+v", phase, gdms)
 		}
 		if _, err := gone.Register("gone", "", "repo", true); err != nil {
 			t.Fatal(err)
@@ -1432,5 +1435,68 @@ func TestWaitFlipBetweenPeekAndStopDeliversFinalDM(t *testing.T) {
 				t.Fatalf("want the final DM, got %v %v", msgs, err)
 			}
 		})
+	}
+}
+
+// After a completed drain, the wait of a process that opened after the flip
+// (a restarted participant, whose row may since have lapsed) behaves like any
+// other wait: it is not told an upgrade is in progress.
+func TestWaitAfterCompletedDrainNewProcessNotStopped(t *testing.T) {
+	fastPoll(t)
+	b := newTestBus(t)
+	repo := agentOn(t, b.cfg, "repo", "K1")
+	if _, _, err := b.StartDrain("1"); err != nil {
+		t.Fatal(err)
+	}
+	sendTo(t, repo, "repo", DMChannel(CoordinatorName), "ready", nil)
+	st, err := b.ForceDrain()
+	if err != nil || st.Phase != DrainFinal {
+		t.Fatalf("%+v %v", st, err)
+	}
+	if _, err := repo.Receive("repo", ReceiveInput{}); err != nil { // the drain and final DMs
+		t.Fatal(err)
+	}
+	if _, err := b.db.Exec("DELETE FROM sessions WHERE sender='repo'"); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := b.DrainStatus(); err != nil || got.Phase != DrainNone {
+		t.Fatalf("%+v %v", got, err)
+	}
+	re := otherBus(t, b.cfg)
+	re.openedAt = st.FinalAt + 1
+	re.GuardUpgrade()
+	ctx, cancel := context.WithTimeout(context.Background(), 150*time.Millisecond)
+	defer cancel()
+	if m, err := re.Wait(ctx, "repo", nil, false, nil, 0); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("Wait: %v %v", m, err)
+	}
+	if _, _, err := re.WaitAbove(ctx, "repo", nil, false, nil, 1<<40); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("WaitAbove: %v", err)
+	}
+}
+
+// Completion posts one closing line on general, once, so an agent that reads
+// the stale drain notice later is released.
+func TestFinishPostsClosingLine(t *testing.T) {
+	b := newTestBus(t)
+	first := agentOn(t, b.cfg, "first", "k1")
+	if _, _, err := b.StartDrain("1"); err != nil {
+		t.Fatal(err)
+	}
+	before := len(upgradeMsgs(t, b, "general"))
+	if _, err := b.ForceDrain(); err != nil {
+		t.Fatal(err)
+	}
+	if err := first.EndSessions(); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 { // the second reader finds nothing left to do
+		if st, err := otherBus(t, b.cfg).DrainStatus(); err != nil || st.Phase != DrainNone {
+			t.Fatalf("%+v %v", st, err)
+		}
+	}
+	ms := upgradeMsgs(t, b, "general")
+	if len(ms) != before+1 || ms[len(ms)-1].Subject != finishedSubject || ms[len(ms)-1].Content != finishedContent {
+		t.Fatalf("general after completion: %+v", ms)
 	}
 }

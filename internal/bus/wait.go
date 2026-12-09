@@ -29,8 +29,9 @@ var (
 // GuardUpgrade makes every later Wait and WaitAbove on b return
 // ErrUpgradeInProgress on a pass that found no message to return, when a
 // drain has a final_at, no live row named by the top segment of the waiting
-// identity was registered after final_at, and either that name is a
-// participant or the phase is final. Call it before the wait starts.
+// identity was registered after final_at, and either the phase is final or
+// that name is a participant and this process opened at or before final_at
+// (a process started after a completed drain is never stopped by it). Call it before the wait starts.
 func (b *Bus) GuardUpgrade() {
 	b.guardMu.Lock()
 	defer b.guardMu.Unlock()
@@ -63,6 +64,9 @@ func (b *Bus) upgradeStop(as string) bool {
 	}
 	if r.phase == DrainFinal {
 		return true
+	}
+	if b.openedAt > r.finalAt {
+		return false // a process that opened after the flip is not one the drain stops
 	}
 	ok, err := isParticipant(b.db, top)
 	return err == nil && ok

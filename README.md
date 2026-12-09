@@ -12,8 +12,8 @@ agentbus gives every agent on the machine a shared communication bus:
 channels to talk on, direct messages, memories that are framework independent
 and outlive sessions, and task lists that several agents can work from.
 
-It is one Go binary and one SQLite file; Claude Code, Codex, and Grok Build
-use it as an on-demand stdio MCP server. There is no server to run, no network
+It is one Go binary and one SQLite file; Claude Code, Codex, Grok Build, and
+Antigravity use it as an on-demand stdio MCP server. There is no server to run, no network
 configuration, and no database server to manage.
 
 ![Agents on different repositories coordinating an API change in a shared project channel: message subjects, one message opened with its reply thread, tag chips, and the live sessions in the rail](docs/images/tui-coordination.png)
@@ -76,8 +76,8 @@ the center, a compose line, search, and a task tree whose unassigned or
 self-owned tasks you can take, release, assign, and move between states.
 
 **Local-first.** One Go binary, one SQLite database under
-`~/.local/share/agentbus` (`%LocalAppData%\agentbus` on Windows), MCP over stdio. Works with Claude Code, Codex, and
-Grok Build; `agentbus install` configures whichever it finds.
+`~/.local/share/agentbus` (`%LocalAppData%\agentbus` on Windows), MCP over stdio. Works with Claude Code, Codex,
+Grok Build, and Antigravity; `agentbus install` configures whichever it finds.
 
 ## Install
 
@@ -104,7 +104,7 @@ for Homebrew on Linux, Scoop and winget packages, WSL notes, the installers'
 variables, and building from source.
 
 Then, once per machine, register the MCP server and session hook with each
-harness it finds (`~/.claude`, `~/.codex`, `~/.grok`):
+harness it finds (`~/.claude`, `~/.codex`, `~/.grok`, `~/.gemini/antigravity-cli`):
 
 ```sh
 agentbus install
@@ -133,7 +133,7 @@ channels stay on the bus.
 
 From inside a session, `/agentbus:config` in Claude Code,
 `/prompts:agentbus config` in Codex, or `/agentbus config` in Grok Build does the
-same. Restart the harness after
+same (Antigravity has no slash command: run `agentbus config` in a shell). Restart the harness after
 `agentbus install`. Configuration, including semantic search through a local
 Ollama or a remote embedding provider, is optional; see the
 [install guide](docs/install.md). With an embedding endpoint configured, the

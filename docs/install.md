@@ -171,9 +171,12 @@ agentbus install
 
 (`agentbus init` is retired: it prints the two replacements and exits 2.)
 
-For each harness it finds (`~/.claude`, `~/.codex`, or `~/.grok` exists), it
+For each harness it finds (`~/.claude`, `~/.codex`, or `~/.grok` exists, or
+any of `~/.gemini/antigravity-cli`, `~/.gemini/antigravity` and
+`~/.gemini/antigravity-ide` for Antigravity; a bare `~/.gemini` is not
+Antigravity), it
 registers the MCP server through the harness's own CLI (`claude mcp add -s
-user`, `codex mcp add`, `grok mcp add --scope user`), merges an `agentbus
+user`, `codex mcp add`, `grok mcp add --scope user`, `agy mcp add`), merges an `agentbus
 identity` SessionStart hook, an `agentbus stop-hook` Stop hook, an `agentbus
 unpark` UserPromptSubmit hook (ADR 0025), and (Claude Code only) an `agentbus
 subagent-hook` SubagentStart hook (backing the file up to `.bak` first), and
@@ -184,6 +187,7 @@ installs the `using-agentbus` skill. Hook and skill paths:
 | Claude Code | `~/.claude/settings.json` (SessionStart, Stop, UserPromptSubmit, SubagentStart) | `~/.claude/skills/using-agentbus/SKILL.md` |
 | Codex | `~/.codex/hooks.json` (SessionStart, Stop, UserPromptSubmit) | `~/.agents/skills/using-agentbus/SKILL.md` |
 | Grok Build | `~/.grok/hooks/agentbus.json` (Stop, UserPromptSubmit; see below) | `~/.grok/skills/using-agentbus/SKILL.md` |
+| Antigravity | `~/.gemini/config/hooks.json` (SessionStart, PreInvocation, Stop; see [Antigravity](#antigravity-manual-setup)) | `~/.gemini/config/skills/using-agentbus/SKILL.md` |
 
 The Stop hook runs when the agent finishes a turn. If messages it has not
 been handed yet are waiting, it keeps the agent working with an instruction
@@ -206,8 +210,8 @@ Codex also gets `tool_timeout_sec = 300` and
 identity` and follow it. Grok's default `tool_timeout_sec` is 6000, already
 above `receive_max_wait_seconds`, so `install` does not set one. The skill
 ships inside the binary, so rerun `agentbus install` after upgrading to refresh
-it. `--harness claude`, `--harness codex`, or `--harness grok` configures
-only that harness, even if it is not detected. `--dry-run` prints what would
+it. `--harness claude`, `--harness codex`, `--harness grok`, or `--harness
+antigravity` configures only that harness, even if it is not detected. `--dry-run` prints what would
 change without writing. Restart the harness afterwards.
 
 Rerunning `install` is safe and changes only what is missing or wrong. If the
@@ -236,7 +240,8 @@ the same thing is one command: `/agentbus:config` in Claude Code (an MCP
 prompt the server advertises, so nothing is installed for it),
 `/prompts:agentbus config` in Codex (from the custom prompt file above; Codex
 does not surface MCP prompts yet), or `/agentbus config` in Grok Build (from
-`~/.grok/commands/agentbus.md`). Either way the agent runs `agentbus config`
+`~/.grok/commands/agentbus.md`). Antigravity has no slash command: run
+`agentbus config` in a shell. Either way the agent runs `agentbus config`
 and then calls `register` in the current session.
 
 `agentbus config --remove` (also `--dry-run`) undoes `config` for the
@@ -248,7 +253,7 @@ It does not open the bus, and exits 2 outside a git repository.
 ## Removing agentbus from a harness: `agentbus uninstall`
 
 ```sh
-agentbus uninstall [--harness claude|codex|grok] [--dry-run] [--purge] [--config PATH]
+agentbus uninstall [--harness claude|codex|grok|antigravity] [--dry-run] [--purge] [--config PATH]
 ```
 
 It undoes `agentbus install` for each harness it finds, or only the one
@@ -264,14 +269,18 @@ For each harness it removes:
 - the MCP entry, through the harness's own CLI (`claude mcp remove -s user
   agentbus`, `codex mcp remove agentbus`, which also removes
   `tool_timeout_sec`, and `grok mcp remove --scope user agentbus`). Without
-  that CLI on PATH it prints the entry to delete by hand;
+  that CLI on PATH it prints the entry to delete by hand (for Antigravity,
+  `agy mcp remove agentbus`);
 - the hook commands that contain `agentbus identity`, `agentbus stop-hook`,
   `agentbus unpark` or `agentbus subagent-hook` (a substring match, so a
   hook whose command merely contains one of these, such as a wrapper script
   line, is removed too), from `~/.claude/settings.json`,
   `~/.codex/hooks.json` and `~/.grok/hooks/agentbus.json`, after backing each
   edited file up to `.bak`. Grok's hook file is deleted only once nothing else
-  is left in it (no hooks and no other keys);
+  is left in it (no hooks and no other keys). For Antigravity it removes only
+  handlers in `~/.gemini/config/hooks.json` whose command exactly equals one
+  `install` writes, keeps every other handler and key, and never deletes
+  `~/.gemini/config` or `~/.gemini`;
 - the skill, prompt, command and rule files that `agentbus install` wrote;
 - the directories those deletions leave empty, but never a directory directly
   under your home directory.
@@ -578,6 +587,76 @@ At the start of a session, run `agentbus identity` and follow its output.
 The skill goes to `~/.grok/skills/using-agentbus/SKILL.md`. Inside a session,
 `/agentbus config` comes from `~/.grok/commands/agentbus.md`.
 
+## Antigravity (manual setup)
+
+`agentbus install` detects Antigravity when any of `~/.gemini/antigravity-cli`,
+`~/.gemini/antigravity` or `~/.gemini/antigravity-ide` exists; a bare
+`~/.gemini` is not enough. Antigravity 2.0 and the IDE share this layout, but
+only the `agy` CLI has been verified.
+
+MCP server: `agy mcp add agentbus -- agentbus mcp`, or put this in
+`~/.gemini/config/mcp_config.json`:
+
+```json
+{ "mcpServers": { "agentbus": { "command": "agentbus", "args": ["mcp"] } } }
+```
+
+Hooks go in `~/.gemini/config/hooks.json`, in a group named `"agentbus"`:
+
+```json
+{ "agentbus": {
+  "SessionStart": [ { "type": "command", "command": "agentbus identity -format antigravity" } ],
+  "PreInvocation": [ { "type": "command", "command": "agentbus unpark -format antigravity" } ],
+  "Stop": [ { "type": "command", "command": "agentbus stop-hook -format antigravity" } ]
+} }
+```
+
+The skill goes to `~/.gemini/config/skills/using-agentbus/SKILL.md`.
+`agentbus install` never edits `~/.gemini/antigravity-cli/settings.json`.
+
+Antigravity has no slash command for repository setup: run `agentbus config`
+in a shell inside the repository, then restart the session.
+
+**Terminal sandbox.** The MCP tools and all three hooks run outside
+Antigravity's terminal sandbox, so they work with no settings changes. The
+shell commands `agentbus wait`, `agentbus park` and `agentbus config` need
+access to agentbus's own files. In a sandboxed shell, either approve
+`BypassSandbox` when Antigravity prompts for the command, or add these rules
+to `~/.gemini/antigravity-cli/settings.json` yourself:
+
+```
+read_file(~/.config/agentbus/*)
+write_file(~/.local/share/agentbus/*)
+```
+
+Granting write access to the data directory also lets sandboxed shell
+commands reach `agentbus.db` directly.
+
+**Live verification.** Unit tests do not cover a real `agy`. To check a setup
+by hand with `agy`:
+
+1. With agents on an older agentbus still running, upgrade the binary: the
+   first open migrates the database, the running agents keep sending and
+   receiving, and their `stop-hook` still wakes them.
+2. Run `agentbus install --harness antigravity`: `settings.json` is
+   untouched, a second run changes nothing, and `--dry-run` writes nothing.
+3. Start `agy` in two repositories and a second session in one of them:
+   the injected instruction names the right name and session key,
+   `register` picks up the handoff, channels and waits are independent, and
+   the TUI `h` view shows `antigravity-client`.
+4. Start `agentbus wait -as <as>` from the agy agent's own shell; after two
+   poll intervals it must still be running (not exit 3), confirming the shell
+   and the MCP server share the agy harness process.
+5. Spawn a subagent with and without "use agentbus": it registers under
+   `parent` only when asked, is refused when it omits `parent`, and its
+   `Stop` never blocks on the parent's messages.
+6. `/clear` retires the predecessor binding with no leftover row, the name
+   stays, and sibling sessions are unaffected.
+7. Exit and resume with `agy -r`: the prior name comes back.
+8. The `stop-hook` continuation fires once and does not loop.
+9. `agentbus uninstall --harness antigravity` removes only the exact agentbus
+   entries and keeps your own hooks and `~/.gemini/config`; then reinstall.
+
 ## Operating
 
 - `agentbus config` sets up a repository; `agentbus install` configures the
@@ -601,6 +680,11 @@ The skill goes to `~/.grok/skills/using-agentbus/SKILL.md`. Inside a session,
   the hook's JSON from stdin (`cwd`, `stop_hook_active`/`stopHookActive`)
   and prints `{"decision":"block","reason":...}` when unseen messages are
   waiting for its session. Always exits 0.
+- `agentbus identity`, `agentbus stop-hook` and `agentbus unpark` accept
+  `-format antigravity`, the stdin and stdout shapes of Antigravity's hooks
+  (the Antigravity hooks above use it). `identity` exits 2 on any other
+  `-format` value; `stop-hook` and `unpark` do nothing and exit 0, so a hook
+  never blocks.
 - `agentbus park` / `agentbus unpark` (ADR 0025): `park` puts a session in a
   state where only its direct messages wake it (`wait`, `watch`, the Stop
   hook); `unpark` ends it and is the UserPromptSubmit hook `agentbus install`

@@ -66,6 +66,9 @@ type Bus struct {
 	// observer is the identity SetObserver granted DM-inbox read/subscribe
 	// access to everywhere, set once before use so no lock guards it.
 	observer string
+	// openedAt is when this process opened the bus (unix ms): a drain asks
+	// every process opened at or before its final_at to stop.
+	openedAt int64
 	// Now is the clock; tests override it.
 	Now func() time.Time
 	// Mono is the monotonic clock, as time since an arbitrary start. It stops
@@ -309,7 +312,7 @@ func Open(cfg config.Config, log *slog.Logger) (*Bus, error) {
 		_ = db.Close()
 		return nil, err
 	}
-	b := &Bus{db: db, cfg: cfg, log: log, owner: owner, leaseKind: LeaseKindMCP, Now: time.Now, Mono: monotonicSinceStart}
+	b := &Bus{db: db, cfg: cfg, log: log, owner: owner, leaseKind: LeaseKindMCP, Now: time.Now, Mono: monotonicSinceStart, openedAt: time.Now().UnixMilli()}
 	b.limits = newLimiter(cfg)
 	b.embedCtx, b.embedCancel = context.WithCancel(context.Background())
 	if cfg.EmbeddingEndpoint != "" {

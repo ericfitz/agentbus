@@ -1,0 +1,671 @@
+package bus
+
+import (
+	"io"
+	"log/slog"
+	"reflect"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/ericfitz/agentbus/internal/config"
+)
+
+// agentOn opens a second Bus on cfg (another process) and registers name on
+// it, keyed when key != "".
+func agentOn(t *testing.T, cfg config.Config, name, key string) *Bus {
+	return agentCtxOn(t, cfg, name, key, "repo")
+}
+
+func agentCtxOn(t *testing.T, cfg config.Config, name, key, context string) *Bus {
+	t.Helper()
+	b := otherBus(t, cfg)
+	if _, err := b.RegisterSession(RegisterOptions{Name: name, Context: context, Resume: true, SessionKey: key}); err != nil {
+		t.Fatal(err)
+	}
+	return b
+}
+
+// otherBus opens a second Bus on cfg with no session.
+func otherBus(t *testing.T, cfg config.Config) *Bus {
+	t.Helper()
+	b, err := openSynced(cfg, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = b.Close() })
+	return b
+}
+
+type stored struct {
+	Seq                               int64
+	Sender, Context, Subject, Content string
+	Tags                              []string
+}
+
+func channelMsgs(t *testing.T, b *Bus, channel string) []stored {
+	t.Helper()
+	rows, err := b.db.Query("SELECT seq, sender, context, subject, content FROM messages WHERE channel=? ORDER BY seq", channel)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out []stored
+	for rows.Next() {
+		var m stored
+		if err := rows.Scan(&m.Seq, &m.Sender, &m.Context, &m.Subject, &m.Content); err != nil {
+			t.Fatal(err)
+		}
+		out = append(out, m)
+	}
+	_ = rows.Close()
+	for i := range out {
+		tags, err := tagsOf(b.db, out[i].Seq)
+		if err != nil {
+			t.Fatal(err)
+		}
+		out[i].Tags = tags
+	}
+	return out
+}
+
+func upgradeMsgs(t *testing.T, b *Bus, channel string) []stored {
+	t.Helper()
+	var out []stored
+	for _, m := range channelMsgs(t, b, channel) {
+		if m.Sender == CoordinatorName {
+			out = append(out, m)
+		}
+	}
+	return out
+}
+
+func senders(st DrainStatus) []string {
+	out := []string{}
+	for _, p := range st.Participants {
+		out = append(out, p.Sender)
+	}
+	return out
+}
+
+func participant(t *testing.T, st DrainStatus, name string) DrainParticipant {
+	t.Helper()
+	for _, p := range st.Participants {
+		if p.Sender == name {
+			return p
+		}
+	}
+	t.Fatalf("no participant %q in %v", name, senders(st))
+	return DrainParticipant{}
+}
+
+func sendTo(t *testing.T, b *Bus, as, channel, content string, replyTo *int64) {
+	t.Helper()
+	if _, err := b.Send(as, SendInput{Channel: channel, Content: content, ReplyTo: replyTo}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func dmSeq(t *testing.T, b *Bus, name string) int64 {
+	t.Helper()
+	var s int64
+	if err := b.db.QueryRow("SELECT drain_dm_seq FROM upgrade_participants WHERE sender=?", name).Scan(&s); err != nil {
+		t.Fatal(err)
+	}
+	return s
+}
+
+func TestStartDrainNotifies(t *testing.T) {
+	b := newTestBus(t)
+	repo := agentOn(t, b.cfg, "repo", "")
+	api := agentOn(t, b.cfg, "api", "")
+	_ = api
+	agentCtxOn(t, b.cfg, "eric", "", TUIContext)
+	if _, err := repo.Register("impl", "repo", "repo", true); err != nil {
+		t.Fatal(err)
+	}
+	st, started, err := b.StartDrain("1.24.0")
+	if err != nil || !started {
+		t.Fatalf("started=%v err=%v", started, err)
+	}
+	if got := senders(st); !reflect.DeepEqual(got, []string{"api", "repo"}) {
+		t.Fatalf("participants %v", got)
+	}
+	if st.Phase != DrainDraining || st.StartedBuild != "1.24.0" || st.ID != 1 {
+		t.Fatalf("status %+v", st)
+	}
+	if got := st.DeadlineAt - st.StartedAt; got != int64(30*time.Minute/time.Millisecond) {
+		t.Fatalf("deadline - start = %d", got)
+	}
+	if st.LiveSessions != 4 {
+		t.Fatalf("live sessions %d", st.LiveSessions)
+	}
+	for _, ch := range []string{"general", "dm/repo", "dm/api"} {
+		ms := upgradeMsgs(t, b, ch)
+		if len(ms) != 1 {
+			t.Fatalf("%s has %d coordinator messages", ch, len(ms))
+		}
+		if ms[0].Context != "upgrade" || !reflect.DeepEqual(ms[0].Tags, []string{"maintenance", "upgrade"}) {
+			t.Fatalf("%s: %+v", ch, ms[0])
+		}
+	}
+	if ms := channelMsgs(t, b, "dm/eric"); len(ms) != 0 {
+		t.Fatalf("TUI got %v", ms)
+	}
+	if ms := channelMsgs(t, b, "dm/repo/impl"); len(ms) != 0 {
+		t.Fatalf("subagent got %v", ms)
+	}
+	kind, err := b.ChannelKind("dm/agentbus-upgrade")
+	if err != nil || kind == "" {
+		t.Fatalf("coordinator inbox kind=%q err=%v", kind, err)
+	}
+	if g := upgradeMsgs(t, b, "general")[0]; g.Subject != noticeSubject || g.Content != noticeContent {
+		t.Fatalf("notice %+v", g)
+	}
+	if d := upgradeMsgs(t, b, "dm/repo")[0]; d.Subject != drainDMSubject || d.Content != drainDMContent(30) || d.Seq != dmSeq(t, b, "repo") {
+		t.Fatalf("drain DM %+v", d)
+	}
+}
+
+func TestStartDrainTwice(t *testing.T) {
+	b := newTestBus(t)
+	agentOn(t, b.cfg, "repo", "")
+	st1, started, err := b.StartDrain("1")
+	if err != nil || !started {
+		t.Fatal(started, err)
+	}
+	st2, started, err := b.StartDrain("2")
+	if err != nil || started || st2.ID != st1.ID || st2.StartedBuild != "1" {
+		t.Fatalf("attach: started=%v err=%v %+v", started, err, st2)
+	}
+	if n := len(upgradeMsgs(t, b, "general")); n != 1 {
+		t.Fatalf("general has %d", n)
+	}
+}
+
+func TestStartDrainConcurrent(t *testing.T) {
+	b := newTestBus(t)
+	agentOn(t, b.cfg, "repo", "")
+	var wg sync.WaitGroup
+	res := make([]bool, 2)
+	for i := range res {
+		o := otherBus(t, b.cfg)
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			_, started, err := o.StartDrain("1")
+			if err != nil {
+				t.Error(err)
+			}
+			res[i] = started
+		}()
+	}
+	wg.Wait()
+	if res[0] == res[1] {
+		t.Fatalf("started=%v", res)
+	}
+	if n := len(upgradeMsgs(t, b, "general")); n != 1 {
+		t.Fatalf("general has %d", n)
+	}
+	if n := len(upgradeMsgs(t, b, "dm/repo")); n != 1 {
+		t.Fatalf("dm/repo has %d", n)
+	}
+}
+
+func TestReadyFromAnySendToCoordinator(t *testing.T) {
+	b := newTestBus(t)
+	repo := agentOn(t, b.cfg, "repo", "")
+	api := agentOn(t, b.cfg, "api", "")
+	third := agentOn(t, b.cfg, "third", "")
+	agentOn(t, b.cfg, "fourth", "") // never replies, keeps the drain open
+	outsider := agentCtxOn(t, b.cfg, "eric", "", TUIContext)
+	if _, err := repo.Register("impl", "repo", "repo", true); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := b.StartDrain("1"); err != nil {
+		t.Fatal(err)
+	}
+	inbox := DMChannel(CoordinatorName)
+	seq := dmSeq(t, b, "repo")
+	if _, err := repo.Send("repo", SendInput{Channel: inbox, Content: "checkpointed\nmore", ReplyTo: &seq}); err != nil {
+		t.Fatal(err)
+	}
+	sendTo(t, api, "api", inbox, "ok", nil)
+	general := upgradeMsgs(t, b, "general")[0].Seq
+	sendTo(t, third, "third", inbox, "fine", &general)
+	st, err := b.DrainStatus()
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := participant(t, st, "repo")
+	if !r.Ready || r.Reply != "checkpointed" || r.ReadyAt == 0 {
+		t.Fatalf("repo %+v", r)
+	}
+	for _, n := range []string{"api", "third"} {
+		if p := participant(t, st, n); !p.Ready {
+			t.Fatalf("%s not ready", n)
+		}
+	}
+	if participant(t, st, "fourth").Ready {
+		t.Fatal("fourth is ready")
+	}
+	// A second send changes nothing.
+	sendTo(t, repo, "repo", inbox, "again", nil)
+	st, _ = b.DrainStatus()
+	if r2 := participant(t, st, "repo"); r2.ReadyAt != r.ReadyAt || r2.Reply != "checkpointed" {
+		t.Fatalf("second send changed %+v", r2)
+	}
+	// Non-participants and subagents are stored and mark nobody.
+	sendTo(t, outsider, "eric", inbox, "hello", nil)
+	sendTo(t, repo, "repo/impl", inbox, "done", nil)
+	st, _ = b.DrainStatus()
+	if got := senders(st); !reflect.DeepEqual(got, []string{"api", "fourth", "repo", "third"}) {
+		t.Fatalf("participants %v", got)
+	}
+	if n := len(channelMsgs(t, b, inbox)); n != 6 {
+		t.Fatalf("%d messages stored in the coordinator inbox", n)
+	}
+	if p := participant(t, st, "fourth"); p.Ready {
+		t.Fatal("a non-participant send marked someone")
+	}
+}
+
+func TestReplyIsCleaned(t *testing.T) {
+	long := strings.Repeat("é", 300)
+	for in, want := range map[string]string{
+		"first\nsecond": "first",
+		"  padded  ":    "padded",
+		"a\u202eb":      "ab",
+		"\n\nlate line": "late line",
+		long:            strings.Repeat("é", 200),
+		"bad\xffutf":    "badutf",
+	} {
+		if got := replyLine(in); got != want {
+			t.Errorf("replyLine(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
+func TestReplyAfterFinalChangesNothing(t *testing.T) {
+	b := newTestBus(t)
+	repo := agentOn(t, b.cfg, "repo", "")
+	agentOn(t, b.cfg, "api", "")
+	if _, _, err := b.StartDrain("1"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := b.ForceDrain(); err != nil {
+		t.Fatal(err)
+	}
+	sendTo(t, repo, "repo", DMChannel(CoordinatorName), "late", nil)
+	st, _ := b.DrainStatus()
+	if participant(t, st, "repo").Ready {
+		t.Fatal("a reply after final marked the participant")
+	}
+}
+
+func TestAdvanceWhenAllReadyOrGone(t *testing.T) {
+	b := newTestBus(t)
+	ready := agentOn(t, b.cfg, "ready", "")
+	gone := agentOn(t, b.cfg, "gone", "")
+	stale := agentOn(t, b.cfg, "stale", "")
+	if _, _, err := b.StartDrain("1"); err != nil {
+		t.Fatal(err)
+	}
+	sendTo(t, ready, "ready", DMChannel(CoordinatorName), "ok", nil)
+	if st, _ := b.DrainStatus(); st.Phase != DrainDraining {
+		t.Fatalf("phase %s with a pending participant", st.Phase)
+	}
+	if err := gone.EndSessions(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := stale.db.Exec("UPDATE sessions SET heartbeat=heartbeat-?, registered_at=registered_at WHERE sender='stale'", int64(time.Hour/time.Millisecond)); err != nil {
+		t.Fatal(err)
+	}
+	st, err := otherBus(t, b.cfg).DrainStatus()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if st.Phase != DrainFinal || st.FinalAt == 0 {
+		t.Fatalf("status %+v", st)
+	}
+	if n := len(channelMsgs(t, b, "dm/gone")); n != 1 {
+		t.Fatalf("gone has %d messages", n)
+	}
+	if n := len(channelMsgs(t, b, "dm/stale")); n != 1 {
+		t.Fatalf("stale has %d messages", n)
+	}
+	ms := upgradeMsgs(t, b, "dm/ready")
+	if len(ms) != 2 {
+		t.Fatalf("ready has %d coordinator messages", len(ms))
+	}
+	fin := ms[1]
+	if fin.Subject != finalDMSubject || !reflect.DeepEqual(fin.Tags, []string{"maintenance", "needs-human", "upgrade"}) {
+		t.Fatalf("final DM %+v", fin)
+	}
+	var seq int64
+	if err := b.db.QueryRow("SELECT final_dm_seq FROM upgrade_participants WHERE sender='ready'").Scan(&seq); err != nil || seq != fin.Seq {
+		t.Fatalf("final_dm_seq=%d err=%v want %d", seq, err, fin.Seq)
+	}
+	before := len(channelMsgs(t, b, "dm/ready"))
+	if _, err := b.DrainStatus(); err != nil {
+		t.Fatal(err)
+	}
+	if n := len(channelMsgs(t, b, "dm/ready")); n != before {
+		t.Fatalf("second DrainStatus added messages: %d to %d", before, n)
+	}
+}
+
+func TestFlipSendsOneFinalDMPerRecipient(t *testing.T) {
+	b := newTestBus(t)
+	agentOn(t, b.cfg, "a", "")
+	agentOn(t, b.cfg, "b", "")
+	if _, _, err := b.StartDrain("1"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := b.db.Exec("UPDATE upgrade_drain SET deadline_at=1"); err != nil {
+		t.Fatal(err)
+	}
+	var wg sync.WaitGroup
+	start := make(chan struct{})
+	for range 8 {
+		o := otherBus(t, b.cfg)
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			<-start
+			if _, err := o.DrainStatus(); err != nil {
+				t.Error(err)
+			}
+		}()
+	}
+	close(start)
+	wg.Wait()
+	for _, ch := range []string{"dm/a", "dm/b"} {
+		var n int
+		if err := b.db.QueryRow("SELECT count(*) FROM messages WHERE channel=? AND subject=?", ch, finalDMSubject).Scan(&n); err != nil || n != 1 {
+			t.Fatalf("%s: %d final DMs, err=%v", ch, n, err)
+		}
+	}
+}
+
+func TestDeadlineAutoForces(t *testing.T) {
+	b := newTestBus(t)
+	agentOn(t, b.cfg, "repo", "")
+	agentOn(t, b.cfg, "api", "")
+	st, _, err := b.StartDrain("1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	late := time.UnixMilli(st.DeadlineAt + 1)
+	// The participants keep heartbeating.
+	if _, err := b.db.Exec("UPDATE sessions SET heartbeat=?", late.UnixMilli()); err != nil {
+		t.Fatal(err)
+	}
+	fresh := otherBus(t, b.cfg)
+	fresh.Now = func() time.Time { return late }
+	got, err := fresh.DrainStatus()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Phase != DrainFinal || got.FinalAt != late.UnixMilli() {
+		t.Fatalf("status %+v", got)
+	}
+	for _, n := range []string{"dm/repo", "dm/api"} {
+		var c int
+		if err := b.db.QueryRow("SELECT count(*) FROM messages WHERE channel=? AND subject=?", n, finalDMSubject).Scan(&c); err != nil || c != 1 {
+			t.Fatalf("%s: %d final DMs err=%v", n, c, err)
+		}
+	}
+}
+
+func TestForceAndCancel(t *testing.T) {
+	b := newTestBus(t)
+	agentOn(t, b.cfg, "repo", "")
+	gone := agentOn(t, b.cfg, "gone", "")
+	if _, err := b.ForceDrain(); err == nil || !strings.Contains(err.Error(), "no upgrade drain") {
+		t.Fatalf("force from none: %v", err)
+	}
+	if _, canceled, err := b.CancelDrain(); err != nil || canceled {
+		t.Fatalf("cancel from none: %v %v", canceled, err)
+	}
+	if n := len(upgradeMsgs(t, b, "general")); n != 0 {
+		t.Fatalf("cancel from none sent %d", n)
+	}
+	for _, phase := range []DrainPhase{DrainDraining, DrainFinal} {
+		if _, _, err := b.StartDrain("1"); err != nil {
+			t.Fatal(err)
+		}
+		if err := gone.EndSessions(); err != nil && phase == DrainDraining {
+			t.Fatal(err)
+		}
+		if phase == DrainFinal {
+			st, err := b.ForceDrain()
+			if err != nil || st.Phase != DrainFinal || st.FinalAt == 0 {
+				t.Fatalf("force from draining: %+v %v", st, err)
+			}
+			again, err := b.ForceDrain()
+			if err != nil || again.FinalAt != st.FinalAt || again.Phase != DrainFinal {
+				t.Fatalf("force from final changed: %+v %v", again, err)
+			}
+		}
+		general := len(upgradeMsgs(t, b, "general"))
+		repoDMs := len(upgradeMsgs(t, b, "dm/repo"))
+		goneDMs := len(upgradeMsgs(t, b, "dm/gone"))
+		st, canceled, err := b.CancelDrain()
+		if err != nil || !canceled || st.Phase != DrainNone || st.FinalAt != 0 {
+			t.Fatalf("cancel from %s: %+v %v %v", phase, st, canceled, err)
+		}
+		if n := len(upgradeMsgs(t, b, "general")); n != general+1 {
+			t.Fatalf("cancel from %s: general %d to %d", phase, general, n)
+		}
+		if n := len(upgradeMsgs(t, b, "dm/repo")); n != repoDMs+1 {
+			t.Fatalf("cancel from %s: dm/repo %d to %d", phase, repoDMs, n)
+		}
+		if n := len(upgradeMsgs(t, b, "dm/gone")); n != goneDMs {
+			t.Fatalf("cancel from %s: a gone participant got a DM", phase)
+		}
+		if _, err := gone.Register("gone", "", "repo", true); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func TestFinalReturnsToNone(t *testing.T) {
+	b := newTestBus(t)
+	first := agentOn(t, b.cfg, "first", "k1")
+	agentOn(t, b.cfg, "second", "k2")
+	if _, _, err := b.StartDrain("1"); err != nil {
+		t.Fatal(err)
+	}
+	st, err := b.ForceDrain()
+	if err != nil || st.Phase != DrainFinal {
+		t.Fatalf("%+v %v", st, err)
+	}
+	if p := participant(t, st, "first"); p.State(st.Phase) != "stopping" {
+		t.Fatalf("state %s", p.State(st.Phase))
+	}
+	// The first participant restarts: its process ends, a new one registers
+	// later.
+	if err := first.EndSessions(); err != nil {
+		t.Fatal(err)
+	}
+	later := time.UnixMilli(st.FinalAt + 5000)
+	re := otherBus(t, b.cfg)
+	re.Now = func() time.Time { return later }
+	if _, err := re.RegisterSession(RegisterOptions{Name: "first", Context: "repo", Resume: true, SessionKey: "k1"}); err != nil {
+		t.Fatal(err)
+	}
+	// The second's row keeps its heartbeat current.
+	if _, err := b.db.Exec("UPDATE sessions SET heartbeat=? WHERE sender='second'", later.UnixMilli()); err != nil {
+		t.Fatal(err)
+	}
+	re.Now = func() time.Time { return later }
+	got, err := re.DrainStatus()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Phase != DrainFinal {
+		t.Fatalf("phase %s while an old row lives", got.Phase)
+	}
+	if p := participant(t, got, "first"); p.State(got.Phase) != "restarted" || p.Old {
+		t.Fatalf("first %+v state %s", p, p.State(got.Phase))
+	}
+	if _, err := b.db.Exec("DELETE FROM sessions WHERE sender='second'"); err != nil {
+		t.Fatal(err)
+	}
+	got, err = re.DrainStatus()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Phase != DrainNone || got.EndedAt == 0 || got.FinalAt != st.FinalAt {
+		t.Fatalf("status %+v", got)
+	}
+	if p := participant(t, got, "second"); p.State(got.Phase) != "exited" {
+		t.Fatalf("second state %s", p.State(got.Phase))
+	}
+}
+
+func TestDrainWithNoAgents(t *testing.T) {
+	b := newTestBus(t)
+	tui := agentCtxOn(t, b.cfg, "eric", "", TUIContext)
+	st, started, err := tui.StartDrain("1")
+	if err != nil || !started {
+		t.Fatal(started, err)
+	}
+	if st.Phase != DrainNone || st.FinalAt == 0 || st.EndedAt == 0 {
+		t.Fatalf("status %+v", st)
+	}
+	if !tui.Drained() {
+		t.Fatal("the TUI's process is not drained")
+	}
+	newer := otherBus(t, b.cfg)
+	newer.openedAt = st.FinalAt + 1
+	if newer.Drained() {
+		t.Fatal("a process opened after final_at is drained")
+	}
+}
+
+func TestDrainedPredicate(t *testing.T) {
+	b := newTestBus(t)
+	agentOn(t, b.cfg, "repo", "")
+	if b.Drained() {
+		t.Fatal("drained with no drain")
+	}
+	if _, _, err := b.StartDrain("1"); err != nil {
+		t.Fatal(err)
+	}
+	if b.Drained() {
+		t.Fatal("drained while draining")
+	}
+	st, err := b.ForceDrain()
+	if err != nil {
+		t.Fatal(err)
+	}
+	b.openedAt = st.FinalAt - 1
+	if !b.Drained() {
+		t.Fatal("not drained after final")
+	}
+	if _, _, err := b.CancelDrain(); err != nil {
+		t.Fatal(err)
+	}
+	if b.Drained() {
+		t.Fatal("drained after cancel")
+	}
+	if _, _, err := b.StartDrain("2"); err != nil {
+		t.Fatal(err)
+	}
+	if b.Drained() {
+		t.Fatal("drained after the next start")
+	}
+}
+
+func TestUpgradeMessageTexts(t *testing.T) {
+	d, l, w := finalDMContent("darwin"), finalDMContent("linux"), finalDMContent("windows")
+	if d != l {
+		t.Fatal("darwin and linux differ")
+	}
+	for _, s := range []string{"/mcp", "--resume", "register again"} {
+		if !strings.Contains(d, s) {
+			t.Errorf("unix final DM lacks %q", s)
+		}
+	}
+	if !strings.Contains(w, "install the new version") {
+		t.Error("windows final DM lacks the install text")
+	}
+	const stale = "you have restarted since this was sent: ignore it"
+	for _, s := range []string{d, l, w} {
+		if !strings.Contains(s, stale) {
+			t.Errorf("final DM lacks %q", stale)
+		}
+	}
+	dm := drainDMContent(30)
+	if strings.Contains(dm, stale) || strings.Contains(dm, "ignore it") {
+		t.Error("the drain DM must not tell the reader to ignore it")
+	}
+	for _, s := range []string{"reply_to", "dm/agentbus-upgrade", "subagents", "except receive", "30 minutes"} {
+		if !strings.Contains(dm, s) {
+			t.Errorf("drain DM lacks %q", s)
+		}
+	}
+	if strings.Count(d, "Do not start agentbus wait again") != 1 || strings.Count(w, "Do not start agentbus wait again") != 1 {
+		t.Error("the shared tail is not in each final DM exactly once")
+	}
+}
+
+func TestCoordinatorNameReserved(t *testing.T) {
+	b := newTestBus(t)
+	for _, o := range []RegisterOptions{
+		{Name: CoordinatorName, Context: "c"},
+		{Name: "x", Parent: CoordinatorName, Context: "c"},
+		{Name: "x", Parent: CoordinatorName + "/x", Context: "c"},
+	} {
+		_, err := b.RegisterSession(o)
+		if err == nil || !strings.Contains(err.Error(), "reserved") {
+			t.Errorf("%+v: %v", o, err)
+		}
+	}
+	if _, err := b.Register("agentbus-upgrade2", "", "c", true); err != nil {
+		t.Fatalf("a longer name is not reserved: %v", err)
+	}
+}
+
+func TestStatusReportCarriesDrain(t *testing.T) {
+	b := newTestBus(t)
+	agentOn(t, b.cfg, "repo", "")
+	st, err := b.StatusReport()
+	if err != nil || st.Upgrade.Phase != DrainNone {
+		t.Fatalf("%v %+v", err, st.Upgrade)
+	}
+	if _, _, err := b.StartDrain("1"); err != nil {
+		t.Fatal(err)
+	}
+	if st, _ = b.StatusReport(); st.Upgrade.Phase != DrainDraining {
+		t.Fatalf("phase %s", st.Upgrade.Phase)
+	}
+	if _, err := b.ForceDrain(); err != nil {
+		t.Fatal(err)
+	}
+	if st, _ = b.StatusReport(); st.Upgrade.Phase != DrainFinal {
+		t.Fatalf("phase %s", st.Upgrade.Phase)
+	}
+}
+
+func TestParticipantState(t *testing.T) {
+	for _, c := range []struct {
+		p     DrainParticipant
+		phase DrainPhase
+		want  string
+	}{
+		{DrainParticipant{Ready: true, Live: true}, DrainDraining, "ready"},
+		{DrainParticipant{Ready: true}, DrainDraining, "ready"},
+		{DrainParticipant{}, DrainDraining, "gone"},
+		{DrainParticipant{Live: true}, DrainDraining, "pending"},
+		{DrainParticipant{Live: true, Old: true}, DrainFinal, "stopping"},
+		{DrainParticipant{Live: true}, DrainFinal, "restarted"},
+		{DrainParticipant{}, DrainNone, "exited"},
+	} {
+		if got := c.p.State(c.phase); got != c.want {
+			t.Errorf("%+v in %s: %s, want %s", c.p, c.phase, got, c.want)
+		}
+	}
+}

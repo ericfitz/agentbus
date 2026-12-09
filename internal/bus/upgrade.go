@@ -1,0 +1,529 @@
+package bus
+
+import (
+	"database/sql"
+	"fmt"
+	"runtime"
+	"strings"
+	"time"
+)
+
+// CoordinatorName is the identity a coordinated upgrade speaks as. It is
+// reserved: no session may register it, as a name or as the top of a parent.
+// Its messages are written by the bus itself, with no session row.
+const CoordinatorName = "agentbus-upgrade"
+
+// coordinatorContext is the context stamped on the coordinator's messages.
+const coordinatorContext = "upgrade"
+
+// DrainPhase is where a coordinated upgrade stands.
+type DrainPhase string
+
+const (
+	DrainNone     DrainPhase = "none"
+	DrainDraining DrainPhase = "draining"
+	DrainFinal    DrainPhase = "final"
+)
+
+// maxReplyRunes bounds DrainParticipant.Reply.
+const maxReplyRunes = 200
+
+// DrainParticipant is one agent a drain waits on.
+type DrainParticipant struct {
+	Sender  string `json:"sender"`
+	Ready   bool   `json:"ready"`
+	ReadyAt int64  `json:"ready_at,omitempty"`
+	Reply   string `json:"reply,omitempty"` // first line of the ready message, at most 200 runes, unsafe runes dropped
+	Live    bool   `json:"live"`            // a live session row holds the name
+	Old     bool   `json:"old"`             // that row was registered at or before FinalAt (false while FinalAt is 0)
+}
+
+// State is "ready" while draining for a participant that replied, else "gone"
+// (not Live), else "pending". In any other phase it is "stopping" (Old), else
+// "restarted" (Live), else "exited".
+func (p DrainParticipant) State(phase DrainPhase) string {
+	if phase == DrainDraining {
+		switch {
+		case p.Ready:
+			return "ready"
+		case !p.Live:
+			return "gone"
+		default:
+			return "pending"
+		}
+	}
+	switch {
+	case p.Old:
+		return "stopping"
+	case p.Live:
+		return "restarted"
+	default:
+		return "exited"
+	}
+}
+
+// DrainStatus is the drain as a reader sees it.
+type DrainStatus struct {
+	ID           int64              `json:"id"` // 0: no drain has run
+	Phase        DrainPhase         `json:"phase"`
+	StartedAt    int64              `json:"started_at,omitempty"`
+	DeadlineAt   int64              `json:"deadline_at,omitempty"`
+	FinalAt      int64              `json:"final_at,omitempty"`
+	EndedAt      int64              `json:"ended_at,omitempty"`
+	StartedBuild string             `json:"started_build,omitempty"`
+	Participants []DrainParticipant `json:"participants"`
+	LiveSessions int                `json:"live_sessions"` // live session rows of any kind, the TUI's included
+}
+
+// drainRow is the upgrade_drain row.
+type drainRow struct {
+	id, startedAt, deadlineAt, finalAt, endedAt int64
+	phase                                       DrainPhase
+	build                                       string
+}
+
+func readDrainRow(q queryRower) (drainRow, error) {
+	var r drainRow
+	var phase string
+	err := q.QueryRow("SELECT drain_id, phase, started_at, deadline_at, final_at, ended_at, started_build FROM upgrade_drain WHERE id=1").
+		Scan(&r.id, &phase, &r.startedAt, &r.deadlineAt, &r.finalAt, &r.endedAt, &r.build)
+	if err != nil {
+		return drainRow{}, internal(err)
+	}
+	r.phase = DrainPhase(phase)
+	return r, nil
+}
+
+// Message texts. The two final DMs share their tail.
+const (
+	noticeSubject = "Agentbus upgrade: drain started"
+	noticeContent = "Agentbus is shutting down for an upgrade. Every agent: reach a pause point and reply to the direct message agentbus-upgrade sent you. New sessions cannot register until the upgrade finishes."
+
+	drainDMSubject = "Agentbus upgrade: pause and reply"
+
+	finalDMSubject = "Agentbus upgrade: restart now"
+	finalDMUnix    = "Agentbus is restarting now for the upgrade. Restart your session or reload the agentbus MCP server: in Claude Code, /mcp reconnect keeps the conversation, and --resume also keeps your name and inbox. Then register again with the same name and session_key. If you cannot do that yourself, tell the user. "
+	finalDMWindows = "Your agentbus server is shutting down for the upgrade. Stop using agentbus and tell the user to install the new version; agentbus upgrade prints the install command once every old process has exited. Then reconnect or resume your session and register again with the same name and session_key. "
+	finalDMTail    = "Do not start agentbus wait again until you have registered (it exits 5 until then). If your agentbus tools already work (discover returns a result, not restart_required or a connection error), you have restarted since this was sent: ignore it."
+
+	cancelSubject = "Agentbus upgrade canceled"
+	cancelContent = "The agentbus upgrade was canceled. Carry on with your work and ignore the earlier drain message. If your agentbus server already stopped, reconnect it and register again."
+)
+
+// drainDMContent is the first direct message each participant gets. It does
+// not tell the reader to ignore it: a participant that runs /clear or
+// compacts during the drain registers again and must still reply.
+func drainDMContent(minutes int) string {
+	return fmt.Sprintf("Agentbus is shutting down for an upgrade. As soon as you can: finish or checkpoint your current step and write anything you need to keep (handoff, memory, task updates). If you run subagents, bring each one to a pause point and stop its agentbus use first. Then reply to this message: send to %s with reply_to set to this message's seq; any text is fine and the user sees it. After replying, make no agentbus calls except receive, and keep your background agentbus wait running: a final message will tell you when to restart. In %d minutes agentbus restarts whether or not you have replied.",
+		DMChannel(CoordinatorName), minutes)
+}
+
+// finalDMContent is the restart order, chosen by the flipping process's OS.
+func finalDMContent(goos string) string {
+	if goos == "windows" {
+		return finalDMWindows + finalDMTail
+	}
+	return finalDMUnix + finalDMTail
+}
+
+var upgradeTags = []string{"maintenance", "upgrade"}
+
+// coordinatorSend writes one coordinator message inside tx. It skips the
+// inspection hook, rate limit, capacity check and receipt: the bus is the
+// sender and there is no session.
+func (b *Bus) coordinatorSend(tx *sql.Tx, channel, subject, content string, tags []string) (int64, error) {
+	seq, err := b.insertMessage(tx, CoordinatorName, coordinatorContext, SendInput{
+		Channel: channel, Subject: subject, Content: content, Tags: tags,
+	}, "ordinary")
+	if err != nil {
+		return 0, internal(err)
+	}
+	return seq, nil
+}
+
+// OpenedAt is the unix millisecond time this process opened the bus.
+func (b *Bus) OpenedAt() int64 { return b.openedAt }
+
+// Drained reports whether a drain has reached final since this process
+// opened the bus: this process is one the drain asked to stop. False on a
+// read error.
+func (b *Bus) Drained() bool {
+	r, err := readDrainRow(b.db)
+	if err != nil {
+		return false
+	}
+	return r.finalAt > 0 && b.OpenedAt() <= r.finalAt
+}
+
+// DrainStatus advances the drain when a transition is due, then reports it.
+// It needs no registration.
+func (b *Bus) DrainStatus() (DrainStatus, error) {
+	if err := b.advanceDrain(); err != nil {
+		return DrainStatus{}, err
+	}
+	return b.readDrainStatus()
+}
+
+type partRow struct {
+	sender  string
+	readyAt int64
+	reply   string
+}
+
+func (b *Bus) readParticipants(q interface {
+	Query(query string, args ...any) (*sql.Rows, error)
+}) ([]partRow, error) {
+	rows, err := q.Query("SELECT sender, ready_at, ready_text FROM upgrade_participants ORDER BY sender")
+	if err != nil {
+		return nil, internal(err)
+	}
+	defer func() { _ = rows.Close() }()
+	var out []partRow
+	for rows.Next() {
+		var p partRow
+		if err := rows.Scan(&p.sender, &p.readyAt, &p.reply); err != nil {
+			return nil, internal(err)
+		}
+		out = append(out, p)
+	}
+	return out, internal(rows.Err())
+}
+
+// liveRows maps every live session row's sender to its registered_at.
+func (b *Bus) liveRows(q dbOrTx) (map[string]int64, error) {
+	cutoff, err := b.liveCutoff(q)
+	if err != nil {
+		return nil, err
+	}
+	rows, err := q.Query("SELECT sender, registered_at FROM sessions WHERE heartbeat >= ?", cutoff)
+	if err != nil {
+		return nil, internal(err)
+	}
+	defer func() { _ = rows.Close() }()
+	out := map[string]int64{}
+	for rows.Next() {
+		var s string
+		var at int64
+		if err := rows.Scan(&s, &at); err != nil {
+			return nil, internal(err)
+		}
+		out[s] = at
+	}
+	return out, internal(rows.Err())
+}
+
+func (b *Bus) readDrainStatus() (DrainStatus, error) {
+	r, err := readDrainRow(b.db)
+	if err != nil {
+		return DrainStatus{}, err
+	}
+	parts, err := b.readParticipants(b.db)
+	if err != nil {
+		return DrainStatus{}, err
+	}
+	live, err := b.liveRows(b.db)
+	if err != nil {
+		return DrainStatus{}, err
+	}
+	st := DrainStatus{
+		ID: r.id, Phase: r.phase, StartedAt: r.startedAt, DeadlineAt: r.deadlineAt,
+		FinalAt: r.finalAt, EndedAt: r.endedAt, StartedBuild: r.build,
+		Participants: []DrainParticipant{}, LiveSessions: len(live),
+	}
+	for _, p := range parts {
+		at, isLive := live[p.sender]
+		st.Participants = append(st.Participants, DrainParticipant{
+			Sender: p.sender, Ready: p.readyAt > 0, ReadyAt: p.readyAt, Reply: p.reply,
+			Live: isLive, Old: isLive && r.finalAt > 0 && at <= r.finalAt,
+		})
+	}
+	return st, nil
+}
+
+// advanceDrain applies every transition that is due. It reads without a
+// transaction (every Begin takes the write lock) and opens one only when a
+// transition is due; a transition another process makes first is a no-op.
+func (b *Bus) advanceDrain() error {
+	// Each pass either moves the phase on or returns; the bound only guards
+	// against a bug looping forever.
+	for range 4 {
+		r, err := readDrainRow(b.db)
+		if err != nil {
+			return err
+		}
+		switch r.phase {
+		case DrainDraining:
+			due := b.nowMs() >= r.deadlineAt
+			if !due {
+				st, err := b.readDrainStatus()
+				if err != nil {
+					return err
+				}
+				due = true
+				for _, p := range st.Participants {
+					if p.State(DrainDraining) == "pending" {
+						due = false
+						break
+					}
+				}
+			}
+			if !due {
+				return nil
+			}
+			if err := b.flipFinal(r.id); err != nil {
+				return err
+			}
+		case DrainFinal:
+			st, err := b.readDrainStatus()
+			if err != nil {
+				return err
+			}
+			for _, p := range st.Participants {
+				if p.Old {
+					return nil
+				}
+			}
+			if err := b.endFinal(r.id); err != nil {
+				return err
+			}
+		default:
+			return nil
+		}
+	}
+	return nil
+}
+
+// flipFinal moves draining to final for drain id. The one caller whose update
+// affects a row sends the final DMs, in the same transaction.
+func (b *Bus) flipFinal(id int64) error {
+	tx, err := b.db.Begin()
+	if err != nil {
+		return internal(err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	res, err := tx.Exec("UPDATE upgrade_drain SET phase='final', final_at=? WHERE id=1 AND phase='draining' AND drain_id=?", b.nowMs(), id)
+	if err != nil {
+		return internal(err)
+	}
+	if n, err := res.RowsAffected(); err != nil {
+		return internal(err)
+	} else if n == 0 {
+		return nil
+	}
+	parts, err := b.readParticipantsTx(tx)
+	if err != nil {
+		return err
+	}
+	live, err := b.liveRows(tx)
+	if err != nil {
+		return err
+	}
+	content := finalDMContent(runtime.GOOS)
+	for _, p := range parts {
+		if _, ok := live[p]; !ok {
+			continue
+		}
+		seq, err := b.coordinatorSend(tx, DMChannel(p), finalDMSubject, content, []string{"maintenance", "upgrade", "needs-human"})
+		if err != nil {
+			return err
+		}
+		if _, err := tx.Exec("UPDATE upgrade_participants SET final_dm_seq=? WHERE sender=?", seq, p); err != nil {
+			return internal(err)
+		}
+	}
+	return internal(tx.Commit())
+}
+
+func (b *Bus) readParticipantsTx(tx *sql.Tx) ([]string, error) {
+	rows, err := b.readParticipants(tx)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]string, len(rows))
+	for i, r := range rows {
+		out[i] = r.sender
+	}
+	return out, nil
+}
+
+// endFinal returns final to none once no old participant row remains.
+func (b *Bus) endFinal(id int64) error {
+	_, err := b.db.Exec("UPDATE upgrade_drain SET phase='none', ended_at=? WHERE id=1 AND phase='final' AND drain_id=?", b.nowMs(), id)
+	return internal(err)
+}
+
+// StartDrain starts a drain for build, or attaches to the one running
+// (started is false). Two callers at once: one starts, one attaches.
+func (b *Bus) StartDrain(build string) (DrainStatus, bool, error) {
+	started, err := b.startDrain(build)
+	if err != nil {
+		return DrainStatus{}, false, err
+	}
+	st, err := b.DrainStatus()
+	return st, started, err
+}
+
+func (b *Bus) startDrain(build string) (bool, error) {
+	tx, err := b.db.Begin()
+	if err != nil {
+		return false, internal(err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	now := b.nowMs()
+	minutes := b.cfg.UpgradeDrainMinutes
+	res, err := tx.Exec(`INSERT INTO upgrade_drain(id, drain_id, phase, started_at, deadline_at, final_at, ended_at, started_build)
+VALUES (1, 1, 'draining', ?, ?, 0, 0, ?)
+ON CONFLICT(id) DO UPDATE SET drain_id = drain_id + 1, phase = 'draining', started_at = excluded.started_at,
+  deadline_at = excluded.deadline_at, final_at = 0, ended_at = 0, started_build = excluded.started_build
+WHERE upgrade_drain.phase = 'none'`, now, now+int64(minutes)*int64(time.Minute/time.Millisecond), build)
+	if err != nil {
+		return false, internal(err)
+	}
+	if n, err := res.RowsAffected(); err != nil {
+		return false, internal(err)
+	} else if n == 0 {
+		return false, nil
+	}
+	cutoff, err := b.liveCutoff(tx)
+	if err != nil {
+		return false, err
+	}
+	rows, err := tx.Query("SELECT sender FROM sessions WHERE heartbeat >= ? AND instr(sender, '/') = 0 AND context <> ? ORDER BY sender", cutoff, TUIContext)
+	if err != nil {
+		return false, internal(err)
+	}
+	var senders []string
+	for rows.Next() {
+		var s string
+		if err := rows.Scan(&s); err != nil {
+			_ = rows.Close()
+			return false, internal(err)
+		}
+		senders = append(senders, s)
+	}
+	if err := rows.Err(); err != nil {
+		_ = rows.Close()
+		return false, internal(err)
+	}
+	_ = rows.Close()
+	if _, err := tx.Exec("DELETE FROM upgrade_participants"); err != nil {
+		return false, internal(err)
+	}
+	if _, err := tx.Exec("INSERT OR IGNORE INTO channels(name,kind,created_seq,evicted_before_seq) VALUES(?,'ordinary',(SELECT coalesce(max(seq),0) FROM messages),0)", DMChannel(CoordinatorName)); err != nil {
+		return false, internal(err)
+	}
+	if _, err := b.coordinatorSend(tx, "general", noticeSubject, noticeContent, upgradeTags); err != nil {
+		return false, err
+	}
+	dm := drainDMContent(minutes)
+	for _, s := range senders {
+		seq, err := b.coordinatorSend(tx, DMChannel(s), drainDMSubject, dm, upgradeTags)
+		if err != nil {
+			return false, err
+		}
+		if _, err := tx.Exec("INSERT INTO upgrade_participants(sender, drain_dm_seq) VALUES(?,?)", s, seq); err != nil {
+			return false, internal(err)
+		}
+	}
+	return true, internal(tx.Commit())
+}
+
+// ForceDrain ends the wait now: draining becomes final. It is a validation
+// error when no drain is running and changes nothing in final.
+func (b *Bus) ForceDrain() (DrainStatus, error) {
+	if err := b.advanceDrain(); err != nil {
+		return DrainStatus{}, err
+	}
+	r, err := readDrainRow(b.db)
+	if err != nil {
+		return DrainStatus{}, err
+	}
+	switch r.phase {
+	case DrainNone:
+		return DrainStatus{}, errf("validation", false, "no upgrade drain is running")
+	case DrainDraining:
+		if err := b.flipFinal(r.id); err != nil {
+			return DrainStatus{}, err
+		}
+	}
+	return b.DrainStatus()
+}
+
+// CancelDrain returns any phase to none and clears FinalAt, so no process
+// counts as drained. A notice goes to general and a DM to each participant
+// with a live row.
+func (b *Bus) CancelDrain() (st DrainStatus, canceled bool, err error) {
+	canceled, err = b.cancelDrain()
+	if err != nil {
+		return DrainStatus{}, false, err
+	}
+	st, err = b.DrainStatus()
+	return st, canceled, err
+}
+
+func (b *Bus) cancelDrain() (bool, error) {
+	tx, err := b.db.Begin()
+	if err != nil {
+		return false, internal(err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	res, err := tx.Exec("UPDATE upgrade_drain SET phase='none', final_at=0 WHERE id=1 AND phase <> 'none'")
+	if err != nil {
+		return false, internal(err)
+	}
+	if n, err := res.RowsAffected(); err != nil {
+		return false, internal(err)
+	} else if n == 0 {
+		return false, nil
+	}
+	parts, err := b.readParticipantsTx(tx)
+	if err != nil {
+		return false, err
+	}
+	live, err := b.liveRows(tx)
+	if err != nil {
+		return false, err
+	}
+	if _, err := b.coordinatorSend(tx, "general", cancelSubject, cancelContent, upgradeTags); err != nil {
+		return false, err
+	}
+	for _, p := range parts {
+		if _, ok := live[p]; !ok {
+			continue
+		}
+		if _, err := b.coordinatorSend(tx, DMChannel(p), cancelSubject, cancelContent, upgradeTags); err != nil {
+			return false, err
+		}
+	}
+	return true, internal(tx.Commit())
+}
+
+// noteDrainReply marks a participant ready when it sends to the coordinator's
+// inbox while the drain is draining. The first send wins; a send after final,
+// a second send and a send by a non-participant change nothing. It runs in
+// Send's transaction, after the message is stored.
+func (b *Bus) noteDrainReply(tx *sql.Tx, as string, in SendInput, seq int64) error {
+	if in.Channel != DMChannel(CoordinatorName) {
+		return nil
+	}
+	_, err := tx.Exec("UPDATE upgrade_participants SET ready_at=?, ready_seq=?, ready_text=? WHERE sender=? AND ready_at=0 AND (SELECT phase FROM upgrade_drain WHERE id=1)='draining'",
+		b.nowMs(), seq, replyLine(in.Content), as)
+	return internal(err)
+}
+
+// replyLine is the first non-blank line of s, unsafe runes dropped, at most
+// maxReplyRunes runes.
+func replyLine(s string) string {
+	s = strings.TrimSpace(strings.ToValidUTF8(s, ""))
+	line, _, _ := strings.Cut(s, "\n")
+	line = strings.Map(func(r rune) rune {
+		if unsafeLineRune(r) {
+			return -1
+		}
+		return r
+	}, line)
+	if rs := []rune(line); len(rs) > maxReplyRunes {
+		line = string(rs[:maxReplyRunes])
+	}
+	return strings.TrimSpace(line)
+}

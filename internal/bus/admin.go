@@ -29,6 +29,8 @@ type Status struct {
 	DataDirectory    string `json:"data_directory"`
 	// Maintenance describes the maintenance lease and its recorded holder.
 	Maintenance Maintenance `json:"maintenance"`
+	// Upgrade is the coordinated-upgrade drain (ADR 0037).
+	Upgrade DrainStatus `json:"upgrade"`
 }
 
 // Maintenance is the state of the maintenance lease. The holder fields are
@@ -199,6 +201,9 @@ func (b *Bus) StatusReport() (Status, error) {
 		}
 	}
 	if st.Maintenance, err = b.maintenanceStatus(); err != nil {
+		return st, err
+	}
+	if st.Upgrade, err = b.DrainStatus(); err != nil {
 		return st, err
 	}
 	return st, nil

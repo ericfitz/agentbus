@@ -424,6 +424,9 @@ func (b *Bus) Send(as string, in SendInput) (SendResult, error) {
 	if err != nil {
 		return SendResult{}, internal(err)
 	}
+	if err := b.noteDrainReply(tx, as, in, seq); err != nil {
+		return SendResult{}, err
+	}
 	res := SendResult{Seq: seq}
 	if kind == "memory" {
 		res.MemoryID = &seq

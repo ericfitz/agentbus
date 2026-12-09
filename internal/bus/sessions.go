@@ -254,6 +254,9 @@ func (b *Bus) RegisterSession(o RegisterOptions) (Registration, error) {
 	if err := validateContext(context); err != nil {
 		return Registration{}, err
 	}
+	if name == CoordinatorName || parent == CoordinatorName || strings.HasPrefix(parent, CoordinatorName+"/") {
+		return Registration{}, errf("validation", false, "the name %q is reserved for the agentbus upgrade coordinator", CoordinatorName)
+	}
 	keyed := parent == "" && o.SessionKey != ""
 	if keyed && !ValidSessionKey(o.SessionKey) {
 		return Registration{}, errf("validation", false, "invalid session key")

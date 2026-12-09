@@ -160,7 +160,7 @@ If nothing is inserted because the binding moved on, `restore()` calls `b.forget
 
 - `acquireWaitLock` stops scanning other identities' `*.pid` files by `rec.Harness == harness`, so two conversations sharing a harness process no longer kill each other's waits.
 - Same-identity replacement (`waitPidfile(dataDir, as)`, exit 3) and `watchHarness` orphan cleanup (exit 4) stay.
-- **Orphaned waits (replaces the issue #39 same-harness scan; Eric, 2026-12-08):** on its existing poll, a wait checks that its identity still has a live session row; when the row is gone, or its `harness_pid` / `harness_start` no longer match the wait's harness (renamed, forgotten, taken over), the wait exits 3 (replaced). This works per conversation, so tabs sharing one process are unaffected.
+- **Orphaned waits (replaces the issue #39 same-harness scan; Eric, 2026-12-08):** on its existing poll, a wait checks its identity's session row. When the row is held by a different harness (`harness_pid` / `harness_start` known on both sides and not matching), the wait exits 3 (replaced). When the row is missing on two consecutive polls (lapsed during sleep, renamed, forgotten), the wait exits 0 with a wake line (Eric, 2026-12-09), so the agent calls `receive`, which restores a lapsed row, and re-arms under its current name; a renamed identity's old wait is thereby gone. This works per conversation, so tabs sharing one process are unaffected.
 - Protocol and skill text tell agents to pass `-as <your as>` to `agentbus wait` and `agentbus park` (matching `stop-hook`). Both keep working without `-as` (today's resolution), because agents started before the upgrade still follow the old protocol text.
 
 ---

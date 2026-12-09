@@ -31,7 +31,7 @@ The full design is in [2026-12-08-session-key-and-antigravity-design.md](../supe
 6. **Drop the security machinery the revised review withdrew:** no `os.OpenRoot` confinement for workspace files, no special bounded stdin reader (hooks keep the existing reader and 500ms deadline), and no fixed-prose rule beyond keeping repository paths out of instructions. Exact handler matching and validate-before-mutate stay as correctness properties.
 7. **Pre-upgrade servers:** `SessionStart` emits today's keyless instruction when the live row for its harness process is keyless, because 1.23.x MCP servers reject `session_key` on `register`.
 8. **Handoff lifetime:** `register` deletes a `hook_handoffs` row when it consumes it; unconsumed rows expire after 24 hours.
-9. **Orphaned waits:** a wait exits 3 when its identity no longer has a live session row from its own harness process, replacing the issue #39 scan that killed every other wait from the same harness process.
+9. **Orphaned waits:** a wait exits 3 when its identity's session row is held by a different harness process, and wakes the agent (exit 0) when the row is missing on two consecutive polls, so a lapsed row is restored by `receive` and the agent re-arms (amended 2026-12-09). This replaces the issue #39 scan that killed every other wait from the same harness process.
 
 ### Proposed implementation rulings
 
@@ -60,7 +60,7 @@ The full design is in [2026-12-08-session-key-and-antigravity-design.md](../supe
 
 5. **Hook resolution and waits:**
    - Claude Code and Codex hooks resolve by `session_key`, falling back to the harness-PID lookup only when the row found that way is keyless, so agents running before the upgrade keep their `stop-hook` and `unpark`. Antigravity hooks resolve only by key. Grok Build and manual shell use keep the PID / `cwd` lookup.
-   - `acquireWaitLock` stops killing other identities' waits by harness PID; a wait whose identity loses its live session row exits 3. Protocol and skill text tell agents to pass `-as <your as>` to `agentbus wait` and `agentbus park`; both still work without it.
+   - `acquireWaitLock` stops killing other identities' waits by harness PID; a wait exits 3 when another harness holds its identity's row and wakes the agent when the row is missing. Protocol and skill text tell agents to pass `-as <your as>` to `agentbus wait` and `agentbus park`; both still work without it.
 
 ## Consequences
 

@@ -395,6 +395,11 @@ func finishedWindowsDrain(t *testing.T) config.Config {
 
 func TestUpgradeWindowsStatusFinishedDrainNotWaiting(t *testing.T) {
 	cfg := finishedWindowsDrain(t)
+	// final_at and registered_at are unix ms and "old" means registered at or
+	// before final_at, so a restart in the same ms as the flip is old by
+	// design (a real restart takes far longer). Step past it, as the other
+	// tests do.
+	time.Sleep(2 * time.Millisecond)
 	peerBus(t, cfg, "repo") // restarted after final_at, on the new build
 	got := windowsStatus(t, cfg)
 	if got != "no upgrade drain in progress\n" {

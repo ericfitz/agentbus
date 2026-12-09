@@ -27,8 +27,11 @@ The full design is in [2026-12-08-session-key-and-antigravity-design.md](../supe
 2. **Keep `harness_pid` / `harness_start` as the fallback for Grok Build** (and other keyless callers), because Grok ignores `SessionStart` hook output and registers through a shell rule without a key.
 3. **Keep `watchHarness` and per-identity `waitPidfile` supervision** in `agentbus wait` (exit 4 when the parent dies, exit 3 on same-identity replacement), and remove cross-identity wait killing by harness PID.
 4. **Models learn their conversation ID from `SessionStart`:** the hook injects the validated `session_key` and the identity name (both restricted character sets) into the instruction, and the model passes `session_key` to `register`. The workspace path stays out of the instruction and travels through `hook_handoffs`, now keyed by `session_key` so tabs sharing one process get separate handoffs.
-5. **Upgrade in place:** the schema 17 migration is additive and runs on first open with no drain check and no `reset_generation` bump; running schema 16 agents keep working as keyless sessions until restarted. A `min_compatible_schema` meta value lets later breaking changes tell running processes to restart. A coordinated drain-and-restart protocol is deferred to a GitHub issue.
+5. **Upgrade in place:** the schema 17 migration is additive and runs on first open with no drain check and no `reset_generation` bump; running schema 16 agents keep working as keyless sessions until restarted. A `min_compatible_schema` meta value lets later breaking changes tell running processes to restart. A coordinated drain-and-restart protocol is deferred to issue #66.
 6. **Drop the security machinery the revised review withdrew:** no `os.OpenRoot` confinement for workspace files, no special bounded stdin reader (hooks keep the existing reader and 500ms deadline), and no fixed-prose rule beyond keeping repository paths out of instructions. Exact handler matching and validate-before-mutate stay as correctness properties.
+7. **Pre-upgrade servers:** `SessionStart` emits today's keyless instruction when the live row for its harness process is keyless, because 1.23.x MCP servers reject `session_key` on `register`.
+8. **Handoff lifetime:** `register` deletes a `hook_handoffs` row when it consumes it; unconsumed rows expire after 24 hours.
+9. **Orphaned waits:** a wait exits 3 when its identity no longer has a live session row from its own harness process, replacing the issue #39 scan that killed every other wait from the same harness process.
 
 ### Proposed implementation rulings
 
@@ -39,8 +42,8 @@ The full design is in [2026-12-08-session-key-and-antigravity-design.md](../supe
        ON sessions(session_key)
        WHERE session_key <> '' AND instr(sender, '/') = 0;
      ```
-   - `session_bindings(session_key PRIMARY KEY, sender, owner, binding_epoch, updated_at)` remembers the latest top-level identity and epoch per key across clean exits (pruned after `cursor_idle_hours`; cleared by `ResetAll`).
-   - `hook_handoffs(session_key PRIMARY KEY, harness_pid, harness_start, authorized_root, rel_cwd, suggested_name, source, created_at, expires_at)` carries `SessionStart` metadata to `register` (5-minute TTL). `harness_pid` / `harness_start` are plain columns used to recognize `/clear` on single-conversation CLIs.
+   - `session_bindings(session_key PRIMARY KEY, sender, owner, binding_epoch, updated_at)` remembers the latest top-level identity and epoch per key across clean exits (pruned after `cursor_idle_hours`; cleared by `Reset`).
+   - `hook_handoffs(session_key PRIMARY KEY, harness_pid, harness_start, authorized_root, rel_cwd, suggested_name, source, created_at, expires_at)` carries `SessionStart` metadata to `register`; `register` deletes the row it consumes, and unconsumed rows expire after 24 hours. `harness_pid` / `harness_start` are plain columns used to recognize `/clear` on single-conversation CLIs.
    - `meta.min_compatible_schema = 16`. From schema 17 on, `Open()` accepts a newer database when `min_compatible_schema` is at or below the binary's schema, and a running process whose schema falls below it stops serving and asks for a restart.
 
 2. **`register` parameters:** `register` accepts optional `session_key` and `cwd`; `subscribe` / `unsubscribe` accept optional `cwd`, defaulting to the directory recorded at `register`. With `session_key` and a handoff row, `register` takes the root and (when `name` is omitted) the name from the row; an explicit `cwd` overrides the root. Without a key, `register` behaves as today. `.local/agentbus.json` is found with the existing `repoconfig.Find` from the session's directory; persistent subscribe/unsubscribe validate before changing the bus or the file.
@@ -57,7 +60,7 @@ The full design is in [2026-12-08-session-key-and-antigravity-design.md](../supe
 
 5. **Hook resolution and waits:**
    - Claude Code and Codex hooks resolve by `session_key`, falling back to the harness-PID lookup only when the row found that way is keyless, so agents running before the upgrade keep their `stop-hook` and `unpark`. Antigravity hooks resolve only by key. Grok Build and manual shell use keep the PID / `cwd` lookup.
-   - `acquireWaitLock` stops killing other identities' waits by harness PID. Protocol and skill text tell agents to pass `-as <your as>` to `agentbus wait` and `agentbus park`; both still work without it.
+   - `acquireWaitLock` stops killing other identities' waits by harness PID; a wait whose identity loses its live session row exits 3. Protocol and skill text tell agents to pass `-as <your as>` to `agentbus wait` and `agentbus park`; both still work without it.
 
 ## Consequences
 

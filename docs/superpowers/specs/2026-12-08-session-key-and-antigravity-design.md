@@ -89,9 +89,9 @@ Bump `schemaVersion` from `16` to `17`. Every change is additive, so binaries on
      - A schema 16 process already running keeps its row and its heartbeat. Its `Register()` and `restore()` INSERTs omit the new columns, which default to `session_key = ''` and `binding_epoch = 0`; keyless rows cannot collide with `sessions_live_session_key`.
      - A schema 16 binary *started* after the migration is refused at `Open()` (`internal/bus/bus.go:183`), because 1.23.x rejects any newer `user_version`. In practice, `brew upgrade` / `scoop update` replace the binary on disk, so new processes are schema 17.
    - **Deferred:** a coordinated upgrade (drain queues, pause database access, one participant migrates, the rest verify and restart themselves) is tracked as a GitHub issue. It can only apply from the schema change after 17, since 1.23.x has no coordination code.
-6. **`ResetAll`, maintenance, and `sessionRow`:**
-   - `ResetAll` clears `session_bindings` and `hook_handoffs`.
-   - `maintenance.go` prunes `hook_handoffs` where `expires_at < now`, and `session_bindings` where `updated_at < now - cursor_idle_hours` and no live `sessions` row holds that `session_key`.
+6. **`Reset`, maintenance, and `sessionRow`:**
+   - `(*Bus).Reset` (`internal/bus/admin.go:214`) clears `session_bindings` and `hook_handoffs`.
+   - `maintenance.go` prunes `hook_handoffs` where `expires_at < now` (rows `register` never consumed), and `session_bindings` where `updated_at < now - cursor_idle_hours` and no live `sessions` row holds that `session_key`.
    - `sessionRow` (`internal/bus/sessions.go:503`) gains `sessionKey` and `bindingEpoch`.
 
 ### 3.2 `SessionStart` injection, hook handoff, and MCP parameters
@@ -100,7 +100,8 @@ Bump `schemaVersion` from `16` to `17`. Every change is additive, so binaries on
   - Validates `session_key`: 1–128 bytes of `[A-Za-z0-9_-]`. A key that fails produces today's keyless output (Claude Code, Codex) or nothing (Antigravity).
   - Resolves `authorized_root` from hook stdin: `workspacePaths[0]` when it is an ancestor of `cwd`, else the nearest enclosing `.git` root, else `cwd` (`filepath.EvalSymlinks`, must be a directory).
   - Resolves `suggested_name`: the identity bound to `session_key` (live row, or a free `session_bindings` entry); otherwise `repoconfig.Find(cwd)`'s `"identity"`, falling back to `homeAware(authorizedRoot)`. The name must pass the agentbus name rules; otherwise the hook falls back to the directory-derived default.
-  - Upserts `hook_handoffs` for `session_key` (5-minute TTL), recording the current `(harness_pid, harness_start)`.
+  - Upserts `hook_handoffs` for `session_key` with a 24-hour expiry, recording the current `(harness_pid, harness_start)`. A later `SessionStart` for the same key overwrites the row; `register` deletes the row when it consumes it, in the registration transaction (Eric, 2026-12-08: the model's first turn can come long after `SessionStart`).
+  - **Pre-upgrade servers (Eric, 2026-12-08):** before injecting, the hook looks up the live row for its `(harness_pid, harness_start)`. If that row is keyless, the MCP server is a pre-upgrade 1.23.x process (which rejects `session_key` as an unknown property; schema 17 servers registering through a hook are keyed), so the hook emits today's keyless instruction and writes no handoff.
   - Injects the instruction with the name and key, built with `json.Marshal` where the harness wants JSON:
     > `Agentbus: call the register tool now with name "<suggested_name>" and session_key "<session_key>", and pass the "as" value it returns on every later Agentbus call. ...`
 - **MCP `register` / `subscribe` / `unsubscribe` (`internal/mcpserver/server.go`):**
@@ -108,7 +109,7 @@ Bump `schemaVersion` from `16` to `17`. Every change is additive, so binaries on
     - `Cwd string` (`json:"cwd,omitempty"`): explicit project directory, for callers without a hook handoff (validated as an existing absolute directory).
     - `SessionKey string` (`json:"session_key,omitempty"`): the conversation ID the hook injected (same validation as the hook).
   - Resolution order on a top-level `register` (`in.Parent == ""`):
-    1. `in.SessionKey` set and a live `hook_handoffs` row exists for it: take `authorized_root`, `rel_cwd`, `source`, and (when `in.Name == ""`) the name from the row. `in.Cwd`, when set, overrides the root.
+    1. `in.SessionKey` set and an unexpired `hook_handoffs` row exists for it: consume (delete) the row and take `authorized_root`, `rel_cwd`, `source`, and (when `in.Name == ""`) the name from the row. `in.Cwd`, when set, overrides the root.
     2. `in.SessionKey` set without a handoff row: keyed registration with `in.Cwd`, else the server's startup `os.Getwd()`.
     3. No key (Grok Build, tests, TUI, manual callers, agents started before the upgrade): keyless mode, as today.
   - `subscribeIn` / `unsubscribeIn` accept optional `Cwd string`, defaulting to the project root recorded at `register` for `in.As` (falling back to `os.Getwd()`).
@@ -159,6 +160,7 @@ If nothing is inserted because the binding moved on, `restore()` calls `b.forget
 
 - `acquireWaitLock` stops scanning other identities' `*.pid` files by `rec.Harness == harness`, so two conversations sharing a harness process no longer kill each other's waits.
 - Same-identity replacement (`waitPidfile(dataDir, as)`, exit 3) and `watchHarness` orphan cleanup (exit 4) stay.
+- **Orphaned waits (replaces the issue #39 same-harness scan; Eric, 2026-12-08):** on its existing poll, a wait checks that its identity still has a live session row; when the row is gone, or its `harness_pid` / `harness_start` no longer match the wait's harness (renamed, forgotten, taken over), the wait exits 3 (replaced). This works per conversation, so tabs sharing one process are unaffected.
 - Protocol and skill text tell agents to pass `-as <your as>` to `agentbus wait` and `agentbus park` (matching `stop-hook`). Both keep working without `-as` (today's resolution), because agents started before the upgrade still follow the old protocol text.
 
 ---

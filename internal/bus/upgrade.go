@@ -171,6 +171,55 @@ func (b *Bus) Drained() bool {
 	return r.finalAt > 0 && b.OpenedAt() <= r.finalAt
 }
 
+// FinalExitGrace is how long after final_at a drained server stays up even
+// if its final DM was never handed out.
+var FinalExitGrace = 60 * time.Second
+
+// DrainExit tells a drained MCP server whether it may exit. It advances the
+// drain first, so the deadline forces final even when only MCP servers run.
+// drained is false for a process the drain did not ask to stop. delivered is
+// true when this process owns at least one participant row and, for every
+// one it owns, the final DM has been handed out by receive: the dm/<sender>
+// subscription's cursor or pending batch end is at or past a nonzero
+// final_dm_seq. graceLeft is FinalExitGrace minus the time since final_at.
+func (b *Bus) DrainExit() (drained, delivered bool, graceLeft time.Duration, err error) {
+	if err := b.advanceDrain(); err != nil {
+		return false, false, 0, err
+	}
+	r, err := readDrainRow(b.db)
+	if err != nil {
+		return false, false, 0, err
+	}
+	if r.finalAt == 0 || b.OpenedAt() > r.finalAt {
+		return false, false, 0, nil
+	}
+	graceLeft = FinalExitGrace - time.Duration(b.nowMs()-r.finalAt)*time.Millisecond
+	rows, err := b.db.Query(`SELECT p.final_dm_seq, coalesce(max(sub.cursor_seq, sub.pending_end_seq), 0)
+FROM sessions s JOIN upgrade_participants p ON p.sender = s.sender
+LEFT JOIN subscriptions sub ON sub.sender = s.sender AND sub.channel = 'dm/' || s.sender
+WHERE s.owner = ?`, b.owner)
+	if err != nil {
+		return false, false, 0, internal(err)
+	}
+	defer func() { _ = rows.Close() }()
+	owned := 0
+	delivered = true
+	for rows.Next() {
+		var final, handed int64
+		if err := rows.Scan(&final, &handed); err != nil {
+			return false, false, 0, internal(err)
+		}
+		owned++
+		if final == 0 || handed < final {
+			delivered = false
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return false, false, 0, internal(err)
+	}
+	return true, owned > 0 && delivered, graceLeft, nil
+}
+
 // DrainStatus advances the drain when a transition is due, then reports it.
 // It needs no registration.
 func (b *Bus) DrainStatus() (DrainStatus, error) {

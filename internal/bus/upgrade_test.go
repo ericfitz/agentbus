@@ -1035,3 +1035,101 @@ func TestRegisterGateClearOverNonParticipantKey(t *testing.T) {
 	_, err := repo.RegisterSession(RegisterOptions{Name: "repo", Context: "repo", Resume: true, SessionKey: "KG", Clear: true})
 	wantUpgradeRefusal(t, err, DrainDraining)
 }
+
+func TestDrainExit(t *testing.T) {
+	b := newTestBus(t)
+	repo := agentOn(t, b.cfg, "repo", "")
+	api := agentOn(t, b.cfg, "api", "")
+	sub := otherBus(t, b.cfg)
+	if _, err := sub.Register("impl", "repo", "repo", true); err != nil {
+		t.Fatal(err)
+	}
+	if d, dl, _, err := repo.DrainExit(); err != nil || d || dl {
+		t.Fatalf("no drain: drained=%v delivered=%v err=%v", d, dl, err)
+	}
+	if _, _, err := b.StartDrain("1"); err != nil {
+		t.Fatal(err)
+	}
+	if d, dl, _, err := repo.DrainExit(); err != nil || d || dl {
+		t.Fatalf("draining: drained=%v delivered=%v err=%v", d, dl, err)
+	}
+	st, err := b.ForceDrain()
+	if err != nil {
+		t.Fatal(err)
+	}
+	d, dl, left, err := repo.DrainExit()
+	if err != nil || !d || dl {
+		t.Fatalf("final, not handed out: drained=%v delivered=%v err=%v", d, dl, err)
+	}
+	if left > FinalExitGrace || left < FinalExitGrace-10*time.Second {
+		t.Fatalf("graceLeft %v", left)
+	}
+	// Receive hands out the drain DM and the final DM in one batch, not acked.
+	res, err := repo.Receive("repo", ReceiveInput{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var sawFinal bool
+	for _, m := range res.Messages {
+		sawFinal = sawFinal || m.Subject == finalDMSubject
+	}
+	if !sawFinal {
+		t.Fatalf("batch lacks the final DM: %+v", res.Messages)
+	}
+	if d, dl, _, err := repo.DrainExit(); err != nil || !d || !dl {
+		t.Fatalf("after receive: drained=%v delivered=%v err=%v", d, dl, err)
+	}
+	// api has not received: its own process is not delivered.
+	if d, dl, _, err := api.DrainExit(); err != nil || !d || dl {
+		t.Fatalf("api: drained=%v delivered=%v err=%v", d, dl, err)
+	}
+	// A process that owns only a subagent row never reports delivered.
+	if d, dl, _, err := sub.DrainExit(); err != nil || !d || dl {
+		t.Fatalf("subagent only: drained=%v delivered=%v err=%v", d, dl, err)
+	}
+	// A process opened after final_at is not drained.
+	time.Sleep(5 * time.Millisecond)
+	later := otherBus(t, b.cfg)
+	if d, _, _, err := later.DrainExit(); err != nil || d {
+		t.Fatalf("new process: drained=%v err=%v", d, err)
+	}
+	// Grace runs out 60 s after final_at.
+	api.Now = func() time.Time { return time.UnixMilli(st.FinalAt).Add(FinalExitGrace + time.Second) }
+	if _, _, left, err := api.DrainExit(); err != nil || left > 0 {
+		t.Fatalf("graceLeft %v err=%v", left, err)
+	}
+}
+
+// With no coordinator, TUI or hook running, only an MCP server's DrainExit
+// moves an overdue drain to final.
+func TestDrainExitAdvancesAfterDeadline(t *testing.T) {
+	b := newTestBus(t)
+	repo := agentOn(t, b.cfg, "repo", "")
+	st, _, err := b.StartDrain("1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	late := time.UnixMilli(st.DeadlineAt + 1)
+	if _, err := b.db.Exec("UPDATE sessions SET heartbeat=?", late.UnixMilli()); err != nil {
+		t.Fatal(err)
+	}
+	repo.Now = func() time.Time { return late }
+	d, dl, left, err := repo.DrainExit()
+	if err != nil || !d || dl || left <= 0 {
+		t.Fatalf("drained=%v delivered=%v left=%v err=%v", d, dl, left, err)
+	}
+	var phase string
+	if err := b.db.QueryRow("SELECT phase FROM upgrade_drain WHERE id=1").Scan(&phase); err != nil || phase != string(DrainFinal) {
+		t.Fatalf("phase %q err=%v", phase, err)
+	}
+	var n int
+	if err := b.db.QueryRow("SELECT count(*) FROM messages WHERE channel='dm/repo' AND subject=?", finalDMSubject).Scan(&n); err != nil || n != 1 {
+		t.Fatalf("final DMs %d err=%v", n, err)
+	}
+	if _, err := repo.Receive("repo", ReceiveInput{}); err != nil {
+		t.Fatal(err)
+	}
+	if d, dl, _, err := repo.DrainExit(); err != nil || !d || !dl {
+		t.Fatalf("after receive: drained=%v delivered=%v err=%v", d, dl, err)
+	}
+}

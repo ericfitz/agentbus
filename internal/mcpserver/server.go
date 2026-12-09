@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -380,7 +381,7 @@ func newServer(b *bus.Bus, cfg config.Config, log *slog.Logger) *mcp.Server {
 		func(context.Context, *mcp.GetPromptRequest) (*mcp.GetPromptResult, error) {
 			return &mcp.GetPromptResult{Messages: []*mcp.PromptMessage{{Role: "user", Content: &mcp.TextContent{Text: cli.ConfigPrompt}}}}, nil
 		})
-	s.AddReceivingMiddleware(wrapSchemaErrorsInEnvelope, unparkOnToolCall(b, log))
+	s.AddReceivingMiddleware(refuseWhenDrained(b), wrapSchemaErrorsInEnvelope, unparkOnToolCall(b, log))
 	cwd, err := os.Getwd()
 	defaultContext := defaultContextFor(cwd, err, log)
 	dirs := &projectDirs{}
@@ -746,11 +747,24 @@ func Run(ctx context.Context, cfg config.Config) error {
 	// b.Close deferred above.
 	wg := StartBackgroundLoops(ctx, b, cfg, log, 10*time.Second, true)
 	defer wg.Wait()
+	var drainExited atomic.Bool
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		watchDrain(ctx, 2*time.Second, 3*time.Second, b.DrainExit, func() {
+			log.Info("upgrade drain: exiting so the old binary is unloaded")
+			drainExited.Store(true)
+			cancel()
+		})
+	}()
 	defer cancel()
 	log.Info("agentbus mcp started", "version", Version, "config", cfg.Path, "data", cfg.DataDirectory)
 	err = newServer(b, cfg, log).Run(ctx, &mcp.StdioTransport{})
 	if eerr := b.EndSessions(); eerr != nil {
 		log.Warn("end sessions failed", "err", eerr)
+	}
+	if drainExited.Load() {
+		return nil // an upgrade drain ended the server on purpose
 	}
 	if err != nil && ctx.Err() == nil {
 		log.Error("server run failed", "err", err)

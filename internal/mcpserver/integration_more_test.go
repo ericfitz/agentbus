@@ -56,6 +56,7 @@ import (
 	"time"
 
 	"github.com/ericfitz/agentbus/internal/bus"
+	"github.com/ericfitz/agentbus/internal/config"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	_ "modernc.org/sqlite"
 )
@@ -1301,4 +1302,131 @@ func TestTaskClaimContentionAcrossProcesses(t *testing.T) {
 	if decodeErr(t, e).Code != "validation" {
 		t.Fatalf("send to a task list must fail with validation: %q", e)
 	}
+}
+
+// ---- Coordinated upgrade: a drained server serves only receive and exits ----
+
+// drainWorld spawns an agentbus mcp process that registers "repo" with a
+// session key, and opens a test-owned Bus plus a raw handle on the same
+// temporary data directory. It never touches the real bus.
+func drainWorld(t *testing.T) (dir string, a *proc, tb *bus.Bus, raw *sql.DB) {
+	t.Helper()
+	dir = t.TempDir()
+	writeConfig(t, dir, `{}`)
+	a = spawn(t, dir)
+	if _, e := a.call(t, "register", map[string]any{"name": "repo", "session_key": "K1"}); e != "" {
+		t.Fatal(e)
+	}
+	cfg := config.Default()
+	cfg.DataDirectory = dir
+	var err error
+	tb, err = bus.Open(cfg, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = tb.Close() })
+	return dir, a, tb, openDirectDB(t, dir)
+}
+
+// receiveFinal calls receive as repo until a needs-human message from the
+// coordinator arrives.
+func receiveFinal(t *testing.T, a *proc) {
+	t.Helper()
+	got, e := a.call(t, "receive", map[string]any{"as": "repo"})
+	if e != "" {
+		t.Fatal(e)
+	}
+	for _, m := range messagesOf(t, got) {
+		mm := m.(map[string]any)
+		if mm["sender"] != bus.CoordinatorName {
+			continue
+		}
+		for _, tag := range mm["tags"].([]any) {
+			if tag == "needs-human" {
+				return
+			}
+		}
+	}
+	t.Fatalf("no needs-human message from the coordinator: %v", got)
+}
+
+// waitExit fails unless the server process ends by itself within 15 s with
+// exit status 0.
+func waitExit(t *testing.T, a *proc) {
+	t.Helper()
+	done := make(chan struct{})
+	go func() { _ = a.cs.Wait(); close(done) }()
+	select {
+	case <-done:
+	case <-time.After(15 * time.Second):
+		t.Fatal("drained server did not exit within 15s")
+	}
+	a.close(t) // fails on a nonzero exit status
+}
+
+func TestDrainedServerExitsAfterFinalDM(t *testing.T) {
+	dir, a, tb, raw := drainWorld(t)
+	if _, _, err := tb.StartDrain("1"); err != nil {
+		t.Fatal(err)
+	}
+	if _, e := a.call(t, "send", map[string]any{"as": "repo", "channel": "dm/agentbus-upgrade", "content": "ready"}); e != "" {
+		t.Fatal(e)
+	}
+	st, err := tb.DrainStatus()
+	if err != nil || st.Phase != bus.DrainFinal {
+		t.Fatalf("status %+v err=%v", st, err)
+	}
+	receiveFinal(t, a)
+	if _, e := a.call(t, "discover", map[string]any{"as": "repo"}); decodeErr(t, e).Code != "restart_required" {
+		t.Fatalf("discover: %q", e)
+	}
+	waitExit(t, a)
+	var n int
+	if err := raw.QueryRow("SELECT count(*) FROM sessions WHERE sender='repo'").Scan(&n); err != nil || n != 0 {
+		t.Fatalf("session rows %d err=%v", n, err)
+	}
+	if st, err := tb.DrainStatus(); err != nil || st.Phase != bus.DrainNone {
+		t.Fatalf("status %+v err=%v", st, err)
+	}
+	// The restarted agent: a new process, same name and key.
+	b := spawn(t, dir)
+	if _, e := b.call(t, "register", map[string]any{"name": "repo", "session_key": "K1"}); e != "" {
+		t.Fatalf("register after the drain: %s", e)
+	}
+	if _, e := b.call(t, "receive", map[string]any{"as": "repo"}); e != "" {
+		t.Fatalf("receive: %s", e)
+	}
+	if _, res := call(t, b.cs, "discover", map[string]any{"as": "repo"}); res.IsError {
+		t.Fatalf("discover: %+v", res.Content[0])
+	}
+}
+
+// With nobody but MCP servers running, the drain deadline forces final on its
+// own: the test never calls DrainStatus, so only the server's watcher can
+// advance it. (The real minimum deadline is minutes; the test rewrites the
+// stored deadline.)
+func TestDrainedServerAdvancesOverdueDrainItself(t *testing.T) {
+	_, a, tb, raw := drainWorld(t)
+	if _, _, err := tb.StartDrain("1"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := raw.Exec("UPDATE upgrade_drain SET deadline_at=1 WHERE id=1"); err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		var phase string
+		if err := raw.QueryRow("SELECT phase FROM upgrade_drain WHERE id=1").Scan(&phase); err != nil {
+			t.Fatal(err)
+		}
+		if phase == "final" {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("phase still %q: the server did not advance the overdue drain", phase)
+		}
+		time.Sleep(200 * time.Millisecond)
+	}
+	receiveFinal(t, a)
+	waitExit(t, a)
 }

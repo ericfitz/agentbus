@@ -1,0 +1,159 @@
+package mcpserver
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/ericfitz/agentbus/internal/bus"
+	"github.com/ericfitz/agentbus/internal/config"
+	"github.com/modelcontextprotocol/go-sdk/mcp"
+)
+
+func wantRestartRequired(t *testing.T, res *mcp.CallToolResult, tool string) {
+	t.Helper()
+	tc, ok := res.Content[0].(*mcp.TextContent)
+	if !res.IsError || !ok {
+		t.Fatalf("%s: want a refusal, got %+v", tool, res)
+	}
+	var env struct {
+		Code      string `json:"code"`
+		Message   string `json:"message"`
+		Retryable bool   `json:"retryable"`
+	}
+	if err := json.Unmarshal([]byte(tc.Text), &env); err != nil {
+		t.Fatalf("%s: %q: %v", tool, tc.Text, err)
+	}
+	if env.Code != "restart_required" || env.Retryable || env.Message != restartRequiredMessage {
+		t.Fatalf("%s: envelope %+v", tool, env)
+	}
+}
+
+func TestRefuseWhenDrained(t *testing.T) {
+	cfg := config.Default()
+	cfg.DataDirectory = t.TempDir()
+	e := sessionAndBus(t, cfg)
+	reg, res := call(t, e.cs, "register", map[string]any{"name": "Sam"})
+	mustOK(t, reg, res)
+	if _, _, err := e.hb.StartDrain("1"); err != nil {
+		t.Fatal(err)
+	}
+	// While draining nothing is refused.
+	if _, res := call(t, e.cs, "list_channels", map[string]any{"as": "Sam"}); res.IsError {
+		t.Fatalf("list_channels refused while draining: %+v", res.Content[0])
+	}
+	if _, err := e.hb.ForceDrain(); err != nil {
+		t.Fatal(err)
+	}
+	for _, tool := range []string{"list_channels", "send", "register", "set_status", "discover"} {
+		_, res := call(t, e.cs, tool, map[string]any{"as": "Sam", "name": "Sam", "channel": "general", "content": "x", "text": "x"})
+		wantRestartRequired(t, res, tool)
+	}
+	out, res := call(t, e.cs, "receive", map[string]any{"as": "Sam"})
+	mustOK(t, out, res)
+	var sawFinal bool
+	for _, m := range out["messages"].([]any) {
+		if m.(map[string]any)["sender"] == bus.CoordinatorName && m.(map[string]any)["subject"] != "Agentbus upgrade: pause and reply" {
+			sawFinal = true
+		}
+	}
+	if !sawFinal {
+		t.Fatalf("receive lacks the final DM: %v", out)
+	}
+	// A process opened after final_at is refused nothing.
+	time.Sleep(5 * time.Millisecond)
+	e2 := sessionAndBus(t, cfg)
+	reg, res = call(t, e2.cs, "register", map[string]any{"name": "Pat"})
+	if res.IsError {
+		// The register gate may refuse a new name during final; that is a
+		// different envelope, never restart_required.
+		if tc := res.Content[0].(*mcp.TextContent).Text; json.Valid([]byte(tc)) {
+			var env struct{ Code string }
+			_ = json.Unmarshal([]byte(tc), &env)
+			if env.Code == "restart_required" {
+				t.Fatalf("new process refused: %s", tc)
+			}
+		}
+	} else if reg["as"] == nil {
+		t.Fatalf("register: %v", reg)
+	}
+	if _, res := call(t, e2.cs, "list_channels", map[string]any{}); res.IsError {
+		if tc := res.Content[0].(*mcp.TextContent).Text; json.Valid([]byte(tc)) {
+			var env struct{ Code string }
+			_ = json.Unmarshal([]byte(tc), &env)
+			if env.Code == "restart_required" {
+				t.Fatalf("new process refused: %s", tc)
+			}
+		}
+	}
+}
+
+func TestWatchDrain(t *testing.T) {
+	type st struct {
+		drained, delivered bool
+		left               time.Duration
+		err                error
+	}
+	run := func(t *testing.T, state func() st, wait time.Duration) (exits int32) {
+		t.Helper()
+		var n atomic.Int32
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			watchDrain(ctx, time.Millisecond, 20*time.Millisecond, func() (bool, bool, time.Duration, error) {
+				s := state()
+				return s.drained, s.delivered, s.left, s.err
+			}, func() { n.Add(1) })
+		}()
+		select {
+		case <-done:
+		case <-time.After(wait):
+			cancel()
+			<-done
+		}
+		return n.Load()
+	}
+	t.Run("exits once after delivered holds for linger", func(t *testing.T) {
+		start := time.Now()
+		var calls atomic.Int32
+		n := run(t, func() st { calls.Add(1); return st{true, true, time.Hour, nil} }, 2*time.Second)
+		if n != 1 {
+			t.Fatalf("exit called %d times", n)
+		}
+		if time.Since(start) < 20*time.Millisecond {
+			t.Fatal("exited before the linger")
+		}
+	})
+	t.Run("delivered that flickers does not exit", func(t *testing.T) {
+		var calls atomic.Int32
+		n := run(t, func() st { return st{true, calls.Add(1)%2 == 0, time.Hour, nil} }, 200*time.Millisecond)
+		if n != 0 {
+			t.Fatalf("exit called %d times", n)
+		}
+	})
+	t.Run("exits when the grace runs out", func(t *testing.T) {
+		if n := run(t, func() st { return st{true, false, 0, nil} }, 2*time.Second); n != 1 {
+			t.Fatalf("exit called %d times", n)
+		}
+	})
+	t.Run("never exits when not drained", func(t *testing.T) {
+		if n := run(t, func() st { return st{false, true, -time.Hour, nil} }, 100*time.Millisecond); n != 0 {
+			t.Fatalf("exit called %d times", n)
+		}
+	})
+	t.Run("a state error does not exit", func(t *testing.T) {
+		if n := run(t, func() st { return st{true, true, -time.Hour, errors.New("boom")} }, 100*time.Millisecond); n != 0 {
+			t.Fatalf("exit called %d times", n)
+		}
+	})
+	t.Run("canceling ends it without exit", func(t *testing.T) {
+		if n := run(t, func() st { return st{true, false, time.Hour, nil} }, 50*time.Millisecond); n != 0 {
+			t.Fatalf("exit called %d times", n)
+		}
+	})
+}

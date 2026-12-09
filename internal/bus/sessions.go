@@ -131,6 +131,9 @@ func validateContext(context string) error {
 // it, once at startup, before any register.
 func (b *Bus) SetHarness(h procs.Ref) { b.harness = h }
 
+// Harness is the harness process recorded by SetHarness (zero if none).
+func (b *Bus) Harness() procs.Ref { return b.harness }
+
 // IdentityForHarness is the live top-level session registered from harness
 // h (ADR 0017), the most recent if there are several, or "" if none.
 // Subagent sessions (parent/name) share their parent's harness and are

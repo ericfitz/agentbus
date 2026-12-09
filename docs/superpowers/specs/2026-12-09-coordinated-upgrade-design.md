@@ -198,8 +198,10 @@ running `agentbus upgrade` again attaches to it.
 
 ### Subagents and re-registration (builder-check calls)
 
-- Readiness does not wait on subagent rows. The drain DM tells the agent
-  to stop its subagents' agentbus use before replying.
+- Readiness does not wait on subagent rows in code. The drain DM tells the
+  agent it must coordinate its "ready" with its subagents: bring each
+  subagent to a pause point and stop its agentbus use before replying
+  (Eric, 2026-12-09).
 - In `final`, every MCP server of the drained build stops serving and
   exits, including servers that hold only subagent rows (Codex subagents),
   on the same grace as participants.

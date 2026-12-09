@@ -313,6 +313,8 @@ func (m Model) View() string {
 		return m.viewAssign()
 	case modeUpgrade:
 		return m.viewUpgrade()
+	case modeUpgradeFinal:
+		return m.viewUpgradeFinal()
 	}
 	dim := m.theme.Style(m.theme.Dim)
 	header := m.renderHeader()

@@ -4,6 +4,8 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"os"
+	"runtime"
 	"slices"
 	"sort"
 	"strings"
@@ -29,6 +31,7 @@ const (
 	modeConfirmChannel // d on the channel list; y deletes, anything else cancels
 	modeAssign         // a in a task list: pick who the cursor task goes to
 	modeConfirmMemory  // x, R or f on a memory row; y deletes, restores or clears the flag, anything else cancels
+	modeUpgradeFinal   // the drain reached final for this process: restart on the new build (macOS, Linux) or exit (Windows)
 	modeUpgrade        // U: the coordinated-upgrade drain; y starts one, F then y forces, C then y cancels
 )
 
@@ -145,6 +148,15 @@ type Model struct {
 	helpScroll int
 	upgrade    upgradeState
 	install    cli.InstallMechanism // how this agentbus was installed, for the upgrade overlay's hint
+	// The final phase: bin is the file this TUI started from (set by Run),
+	// finalSeen the drain ID already handled, reexec the path to restart on
+	// (set when the TUI quits to restart), goos runtime.GOOS (tests set it).
+	bin       binaryID
+	finalSeen int64
+	reexec    string
+	goos      string
+	finalErr  string      // why r did not restart, shown on the final screen
+	binCand   os.FileInfo // a changed file seen on the previous tick
 }
 
 func New(c *client, th Theme) Model {
@@ -187,6 +199,7 @@ func New(c *client, th Theme) Model {
 		now:          wallNow,
 		startedAt:    wallNow(),
 		install:      cli.CurrentInstall(),
+		goos:         runtime.GOOS,
 	}
 }
 
@@ -246,6 +259,8 @@ func (m Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		cmds = append(cmds, m.onStatus(msg))
 	case upgradeMsg:
 		cmds = append(cmds, m.onUpgrade(msg))
+	case binaryTickMsg:
+		cmds = append(cmds, m.onBinaryTick())
 	case statusHistoryMsg:
 		m.onStatusHistory(msg)
 	case subscribedMsg:
@@ -411,6 +426,8 @@ func (m Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		cmds = append(cmds, m.updateConfirmMemory(msg))
 	case modeUpgrade:
 		cmds = append(cmds, m.updateUpgrade(msg))
+	case modeUpgradeFinal:
+		cmds = append(cmds, m.updateUpgradeFinal(msg))
 	}
 	// A draft lives only on the cursor row of the focused task pane (ADR
 	// 0011 decision 2): whatever the message above did, if that is no longer
@@ -1372,6 +1389,7 @@ func (m *Model) onStatus(msg statusMsg) tea.Cmd {
 	now := m.clock()
 	m.trackStatus(now, msg.st.EmbeddingBacklog, msg.st.Maintenance.IntervalSeconds)
 	m.status = msg.st
+	finalCmd := m.checkFinal()
 	for _, s := range msg.st.Sessions {
 		m.sessionsSeen[s.Sender] = now
 	}
@@ -1398,7 +1416,7 @@ func (m *Model) onStatus(msg statusMsg) tea.Cmd {
 			delete(m.sessionsSeen, name)
 		}
 	}
-	cmds := []tea.Cmd{m.setChannels(msg.st.Channels, msg.tags, "oldest")}
+	cmds := []tea.Cmd{m.setChannels(msg.st.Channels, msg.tags, "oldest"), finalCmd}
 	if hadSel {
 		names := m.sessionNames()
 		switch i := slices.Index(names, selName); {

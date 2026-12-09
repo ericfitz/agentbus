@@ -1,7 +1,9 @@
 package tui
 
 import (
+	"fmt"
 	"io"
+	"os"
 
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/ericfitz/agentbus/internal/config"
@@ -15,6 +17,10 @@ func Run(cfg config.Config, as string, stderr io.Writer) error {
 	if as == "" {
 		as = cfg.TUIName
 	}
+	bin, err := invokedBinary(os.Args[0])
+	if err != nil {
+		return err
+	}
 	log, err := mcpserver.OpenLog(cfg)
 	if err != nil {
 		return err
@@ -25,14 +31,26 @@ func Run(cfg config.Config, as string, stderr io.Writer) error {
 	if err != nil {
 		return err
 	}
-	p := tea.NewProgram(New(c, theme), tea.WithAltScreen())
+	m := New(c, theme)
+	m.bin = bin
+	p := tea.NewProgram(m, tea.WithAltScreen())
 	go c.receiveLoop(p.Send)
 	stopHangup := watchHangup(p.Quit)
-	_, runErr := p.Run()
+	final, runErr := p.Run()
 	closeErr := c.close()
 	stopHangup()
 	if runErr != nil {
 		return runErr
 	}
-	return closeErr
+	if closeErr != nil {
+		return closeErr
+	}
+	// The program has quit and the bus is closed: replace this process with
+	// the new build (it registers as the TUI again). Returns only on failure.
+	if fm, ok := final.(Model); ok && fm.reexec != "" {
+		if err := reexec(fm.reexec, os.Args, os.Environ()); err != nil {
+			return fmt.Errorf("restart on the new build: %w (run agentbus tui again)", err)
+		}
+	}
+	return nil
 }

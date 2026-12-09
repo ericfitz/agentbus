@@ -9,6 +9,8 @@ type (
 	batchMsg      struct{ res bus.ReceiveResult }
 	receiveErrMsg struct{ err error }
 	statusTickMsg struct{}
+	// binaryTickMsg is the 1 s poll for a new binary in the final phase.
+	binaryTickMsg struct{}
 	statusMsg     struct {
 		st   bus.Status
 		tags [][]string

@@ -2,8 +2,10 @@ package tui
 
 import (
 	"fmt"
+	"os"
 	"runtime"
 	"strings"
+	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/ericfitz/agentbus/internal/bus"
@@ -117,4 +119,107 @@ func (m Model) viewUpgrade() string {
 		footer = m.hints("C", "cancel", "esc", "close")
 	}
 	return m.overlay("upgrade", m.theme.Warn, strings.TrimRight(b.String(), "\n"), footer)
+}
+
+// binaryEvery is the poll interval for a new binary in the final phase.
+const binaryEvery = time.Second
+
+func binaryTick() tea.Cmd {
+	return tick(binaryEvery, func(time.Time) tea.Msg { return binaryTickMsg{} })
+}
+
+// checkFinal enters the final screen from any mode (compose text is kept)
+// when the drain has reached final for this process and its ID has not been
+// dismissed, and leaves it when the drain is canceled.
+func (m *Model) checkFinal() tea.Cmd {
+	st := m.status.Upgrade
+	if m.mode == modeUpgradeFinal {
+		if st.FinalAt == 0 {
+			m.mode = modeNormal
+			m.finalErr, m.binCand = "", nil
+		}
+		return nil
+	}
+	if st.FinalAt == 0 || st.ID == m.finalSeen || !m.c.b.Drained() {
+		return nil
+	}
+	m.mode = modeUpgradeFinal
+	m.finalErr, m.binCand = "", nil
+	if m.goos == "windows" {
+		return nil // nothing to wait for: the user exits and upgrades
+	}
+	return binaryTick()
+}
+
+// onBinaryTick restarts on the new build once the file at the invoked path
+// has changed, is the same file on two ticks in a row, and runs `version`.
+func (m *Model) onBinaryTick() tea.Cmd {
+	if m.mode != modeUpgradeFinal || m.goos == "windows" {
+		return nil // the chain ends when the screen is left
+	}
+	cur, err := os.Stat(m.bin.path)
+	switch {
+	case err != nil || !m.bin.changed():
+		m.binCand = nil
+	case m.binCand != nil && sameFile(m.binCand, cur):
+		if runVersion(m.bin.path) == nil {
+			m.reexec = m.bin.path
+			return tea.Quit
+		}
+		// Half-written or not runnable yet: look again next tick.
+	default:
+		m.binCand = cur
+	}
+	return binaryTick()
+}
+
+func (m *Model) updateUpgradeFinal(msg tea.Msg) tea.Cmd {
+	k := keyString(msg)
+	if k == "" {
+		return nil
+	}
+	if m.goos == "windows" {
+		return tea.Quit
+	}
+	switch k {
+	case "r":
+		if err := runVersion(m.bin.path); err != nil {
+			m.finalErr = "the binary at " + m.bin.path + " did not run: " + errText(err)
+			return nil
+		}
+		m.reexec = m.bin.path
+		return tea.Quit
+	case "q":
+		return m.quit()
+	case "esc":
+		m.finalSeen = m.status.Upgrade.ID
+		m.mode = modeNormal
+		m.finalErr, m.binCand = "", nil
+	}
+	return nil
+}
+
+// finalText is the body of the final screen.
+func (m Model) finalText() string {
+	if m.goos == "windows" {
+		s := "Agentbus upgrade in progress, TUI must be upgraded now. Press any key to exit, and then upgrade agentbus before restarting."
+		if m.install.Command != "" {
+			s += "\n\nRun `" + m.install.Command + "` to upgrade and then run `agentbus tui` to resume"
+		}
+		return s
+	}
+	s := "Agentbus upgrade in progress, waiting for the new binary at " + m.bin.path + ".\n\n" + m.install.Hint() +
+		"\n\nThis TUI restarts by itself when the new build appears. r restarts now (use it if you installed before starting this TUI). q quits; esc keeps this build running (not upgraded)."
+	if m.finalErr != "" {
+		s += "\n\n" + m.theme.Style(m.theme.Warn).Render(m.finalErr)
+	}
+	return s
+}
+
+func (m Model) viewUpgradeFinal() string {
+	footer := m.hints("r", "restart now", "q", "quit", "esc", "keep this build")
+	if m.goos == "windows" {
+		footer = m.hints("any key", "exit")
+	}
+	return m.overlay("upgrade", m.theme.Warn, m.finalText(), footer)
 }

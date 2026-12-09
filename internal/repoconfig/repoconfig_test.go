@@ -58,7 +58,7 @@ func TestLoadNullFile(t *testing.T) {
 	dir := t.TempDir()
 	p := writeFile(t, dir, "null")
 	f, err := Load(dir)
-	if err == nil || !strings.Contains(err.Error(), p) || f != nil {
+	if err == nil || !strings.Contains(err.Error(), p) || !strings.Contains(err.Error(), "must be a JSON object") || f != nil {
 		t.Fatalf("Load = %v, %v; want an error naming %s", f, err, p)
 	}
 }

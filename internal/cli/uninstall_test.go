@@ -564,3 +564,24 @@ func TestUninstallHooksFileNull(t *testing.T) {
 		})
 	}
 }
+
+func TestUninstallHooksFileWrongTypes(t *testing.T) {
+	for _, h := range nestedHarnesses(t) {
+		for _, body := range []string{`[]`, `{"hooks":[]}`, `{"hooks":{"` + h.hooks[0].event + `":{}}}`} {
+			t.Run(h.name+"/"+body, func(t *testing.T) {
+				home := t.TempDir()
+				f := &fakeHarness{home: home}
+				p := writeHookBody(t, home, h, body)
+				uo := uninstallOpts(home, f)
+				uo.Harness = h.name
+				err := Uninstall(uo, &bytes.Buffer{})
+				if err == nil || !strings.Contains(err.Error(), p) {
+					t.Fatalf("Uninstall err = %v, want one naming %s", err, p)
+				}
+				if got, _ := os.ReadFile(p); string(got) != body {
+					t.Errorf("file changed: %q", got)
+				}
+			})
+		}
+	}
+}

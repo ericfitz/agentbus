@@ -27,8 +27,8 @@ func agyHome(t *testing.T) (home, hooksPath string, f *fakeHarness) {
 }
 
 // assertGeminiConfigKept checks that uninstall left the config directory
-// holding hooks.json, or (had it emptied the file) the directory itself, and
-// that ~/.gemini was not removed.
+// holding hooks.json (callers keep user entries in it) and that ~/.gemini was
+// not removed.
 func assertGeminiConfigKept(t *testing.T, home, hooksPath string) {
 	t.Helper()
 	if fi, err := os.Stat(filepath.Join(home, ".gemini")); err != nil || !fi.IsDir() {
@@ -38,9 +38,7 @@ func assertGeminiConfigKept(t *testing.T, home, hooksPath string) {
 		t.Errorf("config directory gone: %v", err)
 	}
 	if _, err := os.Stat(hooksPath); err != nil {
-		if !os.IsNotExist(err) {
-			t.Errorf("hooks.json: %v", err)
-		}
+		t.Errorf("hooks.json gone: %v", err)
 	}
 }
 

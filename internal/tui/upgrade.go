@@ -154,9 +154,13 @@ func (m *Model) checkFinal() tea.Cmd {
 // versionCmd runs `<path> version` off the update loop; auto marks a check
 // started by the tick rather than by r.
 func (m *Model) versionCmd(auto bool) tea.Cmd {
-	path := m.bin.path
+	path, id := m.bin.path, m.status.Upgrade.ID
+	var info os.FileInfo
+	if auto {
+		info = m.binCand // the file this check is about
+	}
 	m.versionBusy = true
-	return func() tea.Msg { return versionMsg{path: path, auto: auto, err: runVersion(path)} }
+	return func() tea.Msg { return versionMsg{path: path, auto: auto, info: info, id: id, err: runVersion(path)} }
 }
 
 // onBinaryTick starts the restart check once the file at the invoked path
@@ -185,8 +189,16 @@ func (m *Model) onBinaryTick() tea.Cmd {
 // why not and keep waiting.
 func (m *Model) onVersion(msg versionMsg) tea.Cmd {
 	m.versionBusy = false
-	if m.mode != modeUpgradeFinal || msg.path != m.bin.path {
-		return nil
+	if m.mode != modeUpgradeFinal || msg.path != m.bin.path || msg.id != m.status.Upgrade.ID {
+		return nil // the screen was left, or this is another drain's result
+	}
+	if msg.auto {
+		// The file may have changed while `version` ran: the result is about
+		// the old file, so start the two-tick rule over.
+		if cur, err := os.Stat(msg.path); err != nil || msg.info == nil || !sameFile(msg.info, cur) {
+			m.binCand = nil
+			return nil
+		}
 	}
 	if msg.err == nil {
 		m.reexec = msg.path

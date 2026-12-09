@@ -1,6 +1,10 @@
 package tui
 
-import "github.com/ericfitz/agentbus/internal/bus"
+import (
+	"os"
+
+	"github.com/ericfitz/agentbus/internal/bus"
+)
 
 // Messages delivered to Model.Update. Every bus call the model makes runs in
 // a tea.Cmd and comes back as one of these; the receive goroutine sends
@@ -15,6 +19,8 @@ type (
 	versionMsg struct {
 		path string
 		auto bool
+		info os.FileInfo // the file an auto check ran on
+		id   int64       // the drain it belongs to
 		err  error
 	}
 	statusMsg struct {

@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"runtime"
 
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/ericfitz/agentbus/internal/config"
@@ -21,6 +22,8 @@ func Run(cfg config.Config, as string, stderr io.Writer) error {
 	bin, binErr := invokedBinary(os.Args[0])
 	if binErr != nil {
 		bin = binaryID{}
+	}
+	if binErr != nil && runtime.GOOS != "windows" { // Windows never restarts itself
 		_, _ = fmt.Fprintln(stderr, "agentbus: automatic restart after an upgrade is unavailable:", binErr)
 	}
 	log, err := mcpserver.OpenLog(cfg)

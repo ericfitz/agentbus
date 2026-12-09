@@ -459,3 +459,61 @@ func TestFinalScreenWithoutBinaryPath(t *testing.T) {
 		t.Fatal("tick did something with no path")
 	}
 }
+
+func TestFinalScreenFileChangesDuringVersionCheck(t *testing.T) {
+	f := newFixture(t)
+	p := f.useBinary(t, "old")
+	f.enterFinal(t, "linux")
+	stubRunVersion(t, nil)
+	replaceBinary(t, p, "build one", time.Now().Add(time.Hour))
+	f.update(binaryTickMsg{})
+	cmd := f.update(binaryTickMsg{}) // candidate confirmed: the check starts
+	msg := cmd()
+	if _, ok := msg.(versionMsg); !ok {
+		if b, isBatch := msg.(tea.BatchMsg); isBatch {
+			for _, c := range b {
+				if c == nil {
+					continue
+				}
+				if vm, ok := c().(versionMsg); ok {
+					msg = vm
+				}
+			}
+		}
+	}
+	vm, ok := msg.(versionMsg)
+	if !ok {
+		t.Fatalf("no version check started: %T", msg)
+	}
+	replaceBinary(t, p, "build two, longer", time.Now().Add(2*time.Hour)) // replaced while `version` ran
+	if f.pump(f.update(vm)) || f.m.reexec != "" {
+		t.Fatal("restarted on the result for a file that has since changed")
+	}
+	if f.m.binCand != nil {
+		t.Fatal("the stale candidate was kept")
+	}
+}
+
+func TestFinalScreenOldDrainResultIgnored(t *testing.T) {
+	f := newFixture(t)
+	p := f.useBinary(t, "old")
+	f.enterFinal(t, "linux")
+	stubRunVersion(t, nil)
+	cur, err := os.Stat(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	old := versionMsg{path: p, auto: true, info: cur, id: f.m.status.Upgrade.ID}
+	f.key("esc")
+	if _, _, err := f.ab.CancelDrain(); err != nil {
+		t.Fatal(err)
+	}
+	f.send(statusTickMsg{})
+	f.enterFinal(t, "linux") // a new drain reaches final
+	if f.m.status.Upgrade.ID == old.id || f.m.mode != modeUpgradeFinal {
+		t.Fatalf("setup: ids %d/%d mode %v", f.m.status.Upgrade.ID, old.id, f.m.mode)
+	}
+	if f.pump(f.update(old)) || f.m.reexec != "" {
+		t.Fatal("the old drain's result restarted the TUI")
+	}
+}

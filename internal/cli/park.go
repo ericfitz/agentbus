@@ -1,7 +1,6 @@
 package cli
 
 import (
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -93,26 +92,14 @@ const hookInputWait = 500 * time.Millisecond
 // within wait. The read runs in a goroutine, so a reader that never delivers
 // cannot hang the caller.
 func ReadHookCwd(r io.Reader, wait time.Duration) string {
-	got := make(chan string, 1)
-	go func() {
-		var hi stopHookInput
-		_ = json.NewDecoder(r).Decode(&hi)
-		got <- hi.Cwd
-	}()
-	select {
-	case cwd := <-got:
-		return cwd
-	case <-time.After(wait):
-		return ""
-	}
+	hi, _ := ReadHookInput(r, wait)
+	return hi.Cwd
 }
 
 // StdinHookCwd is ReadHookCwd for a process's stdin, except that a terminal
 // (character device) is never read: run by hand, the command must not wait
 // for typing.
 func StdinHookCwd(in *os.File) string {
-	if fi, err := in.Stat(); err != nil || fi.Mode()&os.ModeCharDevice != 0 {
-		return ""
-	}
-	return ReadHookCwd(in, hookInputWait)
+	hi, _ := StdinHookInput(in)
+	return hi.Cwd
 }

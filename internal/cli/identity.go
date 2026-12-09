@@ -39,6 +39,130 @@ func identity(cfg *config.Config, cwd string, out, warn io.Writer) error {
 	return err
 }
 
+// IdentityHook is the SessionStart hook with its stdin read (spec 3.2). With
+// a valid session id, a bus that opens, and a harness row that is not a
+// pre-upgrade keyless one, it hands the workspace to register through
+// hook_handoffs and prints the instruction naming the identity and the
+// session key. In every other case it prints today's keyless instruction
+// (identity) and writes no handoff. It works in hi.Cwd when set, else cwd.
+func IdentityHook(cfg *config.Config, hi HookInput, cwd string, out, warn io.Writer) error {
+	if hi.Cwd != "" {
+		cwd = hi.Cwd
+	}
+	if name, ok := keyedHookName(cfg, hi, cwd, warn); ok {
+		_, err := fmt.Fprint(out, identityLineKeyed(name, hi.SessionID))
+		return err
+	}
+	return identity(cfg, cwd, out, warn)
+}
+
+// keyedHookName runs the keyed path of IdentityHook and reports whether it
+// wrote a handoff.
+func keyedHookName(cfg *config.Config, hi HookInput, cwd string, warn io.Writer) (string, bool) {
+	if cfg == nil || !bus.ValidSessionKey(hi.SessionID) {
+		return "", false
+	}
+	b, err := bus.Open(*cfg, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	if err != nil {
+		_, _ = fmt.Fprintln(warn, "agentbus:", err)
+		return "", false
+	}
+	defer func() { _ = b.Close() }()
+	// A keyless row for this harness is a pre-upgrade MCP server that would
+	// reject session_key: keep today's instruction and leave no handoff.
+	if h, herr := findHarness(); herr == nil {
+		if n, err := b.IdentityForHarnessKeyless(h); err == nil && n != "" {
+			return "", false
+		}
+	}
+	return bindSessionStart(b, hi.SessionID, cwd, hi.WorkspacePaths, hi.Source, warn)
+}
+
+// authorizedRoot is the project root a conversation may use: the
+// symlink-resolved workspacePaths[0] when it is cwd or an ancestor of it,
+// else the nearest enclosing .git root, else cwd. rel is cwd relative to
+// root ("" at the root). cwd must resolve to a directory.
+func authorizedRoot(cwd string, workspacePaths []string) (root, rel string, err error) {
+	resolved, err := filepath.EvalSymlinks(cwd)
+	if err != nil {
+		return "", "", err
+	}
+	if !filepath.IsAbs(resolved) {
+		if resolved, err = filepath.Abs(resolved); err != nil {
+			return "", "", err
+		}
+	}
+	fi, err := os.Stat(resolved)
+	if err != nil {
+		return "", "", err
+	}
+	if !fi.IsDir() {
+		return "", "", fmt.Errorf("%s is not a directory", cwd)
+	}
+	root = ""
+	if len(workspacePaths) > 0 && workspacePaths[0] != "" {
+		if w, werr := filepath.EvalSymlinks(workspacePaths[0]); werr == nil {
+			if wi, serr := os.Stat(w); serr == nil && wi.IsDir() && filepath.IsAbs(w) {
+				if r, rerr := filepath.Rel(w, resolved); rerr == nil && filepath.IsLocal(r) {
+					root = w
+				}
+			}
+		}
+	}
+	if root == "" {
+		root = gitRootOr(resolved)
+	}
+	rel, err = filepath.Rel(root, resolved)
+	if err != nil {
+		return "", "", err
+	}
+	if rel == "." {
+		rel = ""
+	}
+	return root, rel, nil
+}
+
+// bindSessionStart resolves the conversation's root and register name and
+// upserts its hook handoff. It reports ok == false, after a warning naming
+// the failed step only, when any step fails. A source outside
+// startup|resume|clear|compact is stored as "".
+func bindSessionStart(b *bus.Bus, key, cwd string, workspacePaths []string, source string, warn io.Writer) (name string, ok bool) {
+	root, rel, err := authorizedRoot(cwd, workspacePaths)
+	if err != nil {
+		_, _ = fmt.Fprintln(warn, "agentbus: cannot resolve the project directory")
+		return "", false
+	}
+	name, _ = b.SuggestedNameForSessionKey(key)
+	if name == "" || bus.NameRule(name) != nil {
+		name = ""
+		if f, ferr := repoconfig.Find(cwd); ferr == nil && f != nil && bus.NameRule(f.Identity) == nil {
+			name = f.Identity
+		}
+	}
+	if name == "" {
+		name = homeAware(root)
+	}
+	if err := bus.NameRule(name); err != nil {
+		_, _ = fmt.Fprintln(warn, "agentbus: no valid identity name for this directory")
+		return "", false
+	}
+	switch source {
+	case "startup", "resume", "clear", "compact":
+	default:
+		source = ""
+	}
+	h, herr := findHarness()
+	if herr != nil {
+		h = procs.Ref{}
+	}
+	if err := b.PutHookHandoff(bus.HookHandoff{SessionKey: key, AuthorizedRoot: root, RelCwd: rel,
+		SuggestedName: name, Source: source, Harness: h}); err != nil {
+		_, _ = fmt.Fprintln(warn, "agentbus: cannot store the session handoff")
+		return "", false
+	}
+	return name, true
+}
+
 // hookIdentityName is the name the SessionStart hook registers: the session
 // the harness holds, else IdentityName(cwd). It also falls back to
 // IdentityName when the harness holds nothing and the cwd name is live under
@@ -244,15 +368,25 @@ const protocol = `Then follow this protocol:
   refresh that list before assuming you are the only agent working.
 `
 
+// identityTail is the register text after its first sentence, shared by the
+// keyed and keyless SessionStart lines.
+const identityTail = "and pass the \"as\" value it returns on every later Agentbus call. Register\n" +
+	"subscribes you to this repository's persistent chat channels (from\n" +
+	".local/agentbus.json). Task lists are separate: find one with\n" +
+	"list_channels and subscribe to it, or create tasks/<effort> when you\n" +
+	"start an effort. Memory channels are not pushed; register returns them\n" +
+	"in memory_channels for you to search.\n" +
+	protocol
+
 // identityLine is what the SessionStart hook prints: the register sentence
 // naming the identity, then the protocol.
 func identityLine(name string) string {
-	return "Agentbus: call the register tool now with the name parameter set to \"" + name + "\",\n" +
-		"and pass the \"as\" value it returns on every later Agentbus call. Register\n" +
-		"subscribes you to this repository's persistent chat channels (from\n" +
-		".local/agentbus.json). Task lists are separate: find one with\n" +
-		"list_channels and subscribe to it, or create tasks/<effort> when you\n" +
-		"start an effort. Memory channels are not pushed; register returns them\n" +
-		"in memory_channels for you to search.\n" +
-		protocol
+	return "Agentbus: call the register tool now with the name parameter set to \"" + name + "\",\n" + identityTail
+}
+
+// identityLineKeyed is identityLine for a hook that knows the conversation's
+// session key. name passes bus.NameRule and key bus.ValidSessionKey; nothing
+// else is ever placed in the text.
+func identityLineKeyed(name, key string) string {
+	return "Agentbus: call the register tool now with name \"" + name + "\" and session_key \"" + key + "\",\n" + identityTail
 }

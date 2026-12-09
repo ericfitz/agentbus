@@ -476,7 +476,8 @@ func run(cmd string, args []string) int {
 		} else {
 			busCfg = &cfg
 		}
-		if err := cli.Identity(busCfg, cwd, os.Stdout); err != nil {
+		hi, _ := cli.StdinHookInput(os.Stdin)
+		if err := cli.IdentityHook(busCfg, hi, cwd, os.Stdout, os.Stderr); err != nil {
 			fmt.Fprintln(os.Stderr, "agentbus:", err)
 			return 1
 		}

@@ -1,0 +1,85 @@
+package cli
+
+import (
+	"bytes"
+	"io"
+	"os"
+	"strings"
+	"testing"
+	"time"
+)
+
+func TestReadHookInputShapes(t *testing.T) {
+	hi, ok := ReadHookInput(strings.NewReader("null"), time.Second)
+	if !ok || hi.Cwd != "" || hi.SessionID != "" || hi.WorkspacePaths != nil {
+		t.Fatalf("null: %+v %v", hi, ok)
+	}
+	for _, bad := range []string{`[1]`, `{"executionNum":"1"}`, `{"session_id":"K1"`, ``, `not json`} {
+		if got, ok := ReadHookInput(strings.NewReader(bad), time.Second); ok || got.SessionID != "" {
+			t.Errorf("input %q: got %+v %v, want zero and false", bad, got, ok)
+		}
+	}
+	full := `{"cwd":"/x","session_id":"S","source":"resume","agent_type":"a","stop_hook_active":true,"stopHookActive":true,
+"hookEventName":"E","conversationId":"C","rootConversationId":"R","terminationReason":"T","workspacePaths":["/w"],
+"continuationActive":true,"executionNum":2,"invocationNum":3}`
+	got, ok := ReadHookInput(strings.NewReader(full), time.Second)
+	want := HookInput{Cwd: "/x", SessionID: "S", Source: "resume", AgentType: "a", StopHookActive: true, StopHookActiveGrok: true,
+		HookEventName: "E", ConversationID: "C", RootConversationID: "R", TerminationReason: "T",
+		WorkspacePaths: []string{"/w"}, ContinuationActive: true, ExecutionNum: 2, InvocationNum: 3}
+	if !ok || got.Cwd != want.Cwd || got.SessionID != want.SessionID || got.Source != want.Source || got.AgentType != want.AgentType ||
+		!got.StopHookActive || !got.StopHookActiveGrok || got.HookEventName != "E" || got.ConversationID != "C" ||
+		got.RootConversationID != "R" || got.TerminationReason != "T" || len(got.WorkspacePaths) != 1 || got.WorkspacePaths[0] != "/w" ||
+		!got.ContinuationActive || got.ExecutionNum != 2 || got.InvocationNum != 3 {
+		t.Fatalf("full: got %+v want %+v", got, want)
+	}
+}
+
+func TestReadHookInputDoesNotHangWithoutInput(t *testing.T) {
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = r.Close(); _ = w.Close() })
+	start := time.Now()
+	if _, ok := ReadHookInput(r, 100*time.Millisecond); ok || time.Since(start) > 2*time.Second {
+		t.Fatalf("ok=%v after %v; want false within the timeout", ok, time.Since(start))
+	}
+}
+
+func TestStdinHookInputSkipsTerminal(t *testing.T) {
+	f, err := os.Open(os.DevNull)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = f.Close() }()
+	if _, ok := StdinHookInput(f); ok {
+		t.Fatal("a character device must be skipped")
+	}
+}
+
+// Every unusable stdin shape leaves IdentityHook on today's keyless output.
+func TestIdentityHookWithUnusableInputIsKeyless(t *testing.T) {
+	cfg, cwd, _, _, _ := twoSessions(t)
+	setHarness(t, procRefNone, errGoneForTest)
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = r.Close(); _ = w.Close() })
+	for name, in := range map[string]io.Reader{
+		"array": strings.NewReader(`[1]`), "badtype": strings.NewReader(`{"executionNum":"1","session_id":"K1"}`),
+		"truncated": strings.NewReader(`{"session_id":"K1"`), "never": r,
+	} {
+		hi, _ := ReadHookInput(in, 100*time.Millisecond)
+		var out bytes.Buffer
+		if err := IdentityHook(&cfg, hi, cwd, &out, io.Discard); err != nil {
+			t.Fatal(err)
+		}
+		if want := identityLine(baseOf(cwd)); out.String() != want {
+			t.Errorf("%s: got %q want %q", name, out.String(), want)
+		}
+		if n := handoffCount(t, cfg); n != 0 {
+			t.Errorf("%s: %d handoffs written", name, n)
+		}
+	}
+}

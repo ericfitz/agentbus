@@ -657,6 +657,26 @@ by hand with `agy`:
 9. `agentbus uninstall --harness antigravity` removes only the exact agentbus
    entries and keeps your own hooks and `~/.gemini/config`; then reinstall.
 
+**Live verification: Claude Code and Codex.** Hooks on these harnesses now
+resolve a conversation by its `session_id` first, so check each of them by
+hand, once on Claude Code and once on Codex. After every step, confirm three
+things: the name is unchanged, `agentbus` shows no `repo2` and no orphan row
+for the same session (the TUI `h` view or `discover`), and the Stop hook still
+wakes (send the session a DM while it is idle).
+
+1. Fresh session: start it in a repository; it registers under the
+   repository name.
+2. `/clear`: the same name carries over; the old conversation leaves no
+   second row.
+3. Compaction (let the context compact or run the compact command): the name
+   stays and the hooks keep resolving.
+4. Resume from the command line (`claude --resume`, `codex resume`): the prior
+   name comes back.
+5. In-session `/resume` that switches conversations without restarting the
+   process: the name stays or comes back, with no `repo2` and no orphan row.
+   If a new `session_id` arrives with a source other than `clear`, record that
+   source and report it.
+
 ## Operating
 
 - `agentbus config` sets up a repository; `agentbus install` configures the

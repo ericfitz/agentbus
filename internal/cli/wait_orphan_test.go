@@ -238,3 +238,29 @@ func TestWatchWakesWhenIdentityRenamed(t *testing.T) {
 		t.Fatalf("output = %q", out.String())
 	}
 }
+
+// Watch ends silently with ErrWaitReplaced when another harness takes the row
+// (exit 3 in main.go), as Wait does.
+func TestWatchExitsWhenRowTakenOver(t *testing.T) {
+	e := newOrphanEnv(t)
+	b := harnessBus(t, e.cfg, e.h)
+	keyedReg(t, b, "repo", "K1", false)
+	other, _ := startSleeper(t)
+	keyedReg(t, harnessBus(t, e.cfg, other), "repo", "K1", false)
+	out := &syncBuf{}
+	done := make(chan error, 1)
+	exited := make(chan struct{})
+	ctx, cancel := context.WithCancel(context.Background())
+	go func() {
+		defer close(exited)
+		done <- Watch(ctx, WatchOptions{Config: e.cfg, As: "repo", IdentitySource: SourceAs}, out)
+	}()
+	t.Cleanup(func() { cancel(); <-exited })
+	err := result(t, done)
+	if !errors.Is(err, ErrWaitReplaced) || errors.Is(err, ErrHarnessGone) {
+		t.Fatalf("err = %v, want ErrWaitReplaced", err)
+	}
+	if out.String() != "" {
+		t.Fatalf("output = %q", out.String())
+	}
+}

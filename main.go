@@ -205,7 +205,7 @@ func run(cmd string, args []string) int {
 		fs.Func("channel", "only this channel (repeatable; default: all subscribed)", func(s string) error { o.Channels = append(o.Channels, s); return nil })
 		fs.BoolVar(&o.IncludeOwn, "include-own", false, "also wake for the identity's own messages")
 		fs.StringVar(&o.Filter, "filter", "", "regexp on content; only matching messages wake (e.g. 'deploy'), except direct messages, whose content is withheld from the printed JSON (call receive to read it)")
-		fs.BoolVar(&o.NoHarnessWatch, "no-harness-watch", false, "keep waiting after the harness that started this wait exits (default: exit 4, silently)")
+		fs.BoolVar(&o.NoHarnessWatch, "no-harness-watch", false, "keep waiting after the harness that started this wait exits (default: exit 4, silently); also turns off the session check (no exit 3 for a taken identity, no wake line for a missing or renamed one)")
 		fs.DurationVar(&o.Timeout, "timeout", 0, "give up after this long, exit 1 (default: wait forever); exit 3 means a newer wait for this identity replaced this one or another harness process holds the identity, exit 4 that the harness that started it is gone")
 		if err := parseFlags(fs, args); err != nil {
 			return parseExit(err)
@@ -256,7 +256,7 @@ func run(cmd string, args []string) int {
 		fs.Func("channel", "only this channel (repeatable; default: all subscribed)", func(s string) error { o.Channels = append(o.Channels, s); return nil })
 		fs.BoolVar(&o.IncludeOwn, "include-own", false, "also wake for the identity's own messages")
 		fs.StringVar(&o.Filter, "filter", "", "regexp on content; only matching messages wake (e.g. 'deploy'), except direct messages")
-		fs.BoolVar(&o.NoHarnessWatch, "no-harness-watch", false, "keep watching after the harness that started this watch exits (default: exit 4, silently)")
+		fs.BoolVar(&o.NoHarnessWatch, "no-harness-watch", false, "keep watching after the harness that started this watch exits (default: exit 4, silently); also turns off the session check (no exit 3 for a taken identity, no wake line for a missing or renamed one)")
 		if err := parseFlags(fs, args); err != nil {
 			return parseExit(err)
 		}
@@ -488,11 +488,6 @@ func run(cmd string, args []string) int {
 			fmt.Fprintf(os.Stderr, "agentbus: unknown -format %q; the only accepted value is antigravity\n", *format)
 			return 2
 		}
-		cwd, err := os.Getwd()
-		if err != nil {
-			fmt.Fprintln(os.Stderr, "agentbus:", err)
-			return 1
-		}
 		// The bus is optional here: a bad config still prints the cwd name.
 		var busCfg *config.Config
 		if cfg, _, err := config.Load(*path); err != nil {
@@ -501,9 +496,16 @@ func run(cmd string, args []string) int {
 			busCfg = &cfg
 		}
 		hi, ok := cli.StdinHookInput(os.Stdin)
+		// Before os.Getwd: the Antigravity path never needs the directory, and
+		// a hook must exit 0 with empty stdout rather than fail on it.
 		if *format == "antigravity" {
 			cli.IdentityAntigravity(busCfg, hi, ok, os.Stdout, os.Stderr)
 			return 0
+		}
+		cwd, err := os.Getwd()
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "agentbus:", err)
+			return 1
 		}
 		if err := cli.IdentityHook(busCfg, hi, cwd, os.Stdout, os.Stderr); err != nil {
 			fmt.Fprintln(os.Stderr, "agentbus:", err)

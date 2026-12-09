@@ -184,9 +184,9 @@ func TestUpgradeAttachAndDetach(t *testing.T) {
 		t.Fatalf("second run started a drain:\n%s", out2.String())
 	}
 	cancel2()
-	waitDone(t, done2)
+	waitDetached(t, done2)
 	cancel1()
-	waitDone(t, done1)
+	waitDetached(t, done1)
 	for _, o := range []*syncBuf{out1, out2} {
 		if !strings.Contains(o.String(), "detached; the drain continues.") {
 			t.Errorf("no detach line:\n%s", o.String())
@@ -348,5 +348,79 @@ func TestStatusShowsDrain(t *testing.T) {
 	out.Reset()
 	if err := Status(cfg, &out); err != nil || strings.Contains(out.String(), "upgrade:") {
 		t.Fatalf("canceled: %q %v", out.String(), err)
+	}
+}
+
+func waitDetached(t *testing.T, done <-chan error) {
+	t.Helper()
+	select {
+	case err := <-done:
+		if !errors.Is(err, ErrDetached) {
+			t.Fatalf("got %v, want ErrDetached", err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("Upgrade did not return")
+	}
+}
+
+func windowsStatus(t *testing.T, cfg config.Config) string {
+	t.Helper()
+	o := upgradeOpts(cfg, "windows", scoop)
+	o.Mode = "status"
+	var out bytes.Buffer
+	if err := Upgrade(ctxT(t), o, &out); err != nil {
+		t.Fatal(err)
+	}
+	return out.String()
+}
+
+// finishedWindowsDrain leaves a completed drain (phase none, final_at set)
+// whose participant exited and whose name an agent then took again.
+func finishedWindowsDrain(t *testing.T) config.Config {
+	t.Helper()
+	cfg := freshCfg(t)
+	peer := peerBus(t, cfg, "repo")
+	b := peerOpen(t, cfg)
+	if _, _, err := b.StartDrain("1"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := b.ForceDrain(); err != nil {
+		t.Fatal(err)
+	}
+	if err := peer.EndSessions(); err != nil {
+		t.Fatal(err)
+	}
+	return cfg
+}
+
+func TestUpgradeWindowsStatusFinishedDrainNotWaiting(t *testing.T) {
+	cfg := finishedWindowsDrain(t)
+	peerBus(t, cfg, "repo") // restarted after final_at, on the new build
+	got := windowsStatus(t, cfg)
+	if got != "no upgrade drain in progress\n" {
+		t.Fatalf("status: %q", got)
+	}
+}
+
+func TestUpgradeWindowsStatusPhaseNoneWaitsForPidfile(t *testing.T) {
+	cfg := finishedWindowsDrain(t)
+	pid := os.Getpid()
+	pf := filepath.Join(cfg.DataDirectory, "wait", "repo.pid")
+	if err := os.MkdirAll(filepath.Dir(pf), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(pf, []byte(fmt.Sprintf("%d %d\n", pid, procs.Self(procs.System, pid).Start)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	got := windowsStatus(t, cfg)
+	if !strings.Contains(got, "upgrade drain #1: final, started by build 1") || !strings.Contains(got, "waiting for 0 session(s) and 1 wait(s) to exit") {
+		t.Fatalf("status: %q", got)
+	}
+}
+
+func TestUpgradeForceWithoutDrainDoesNotTouchBus(t *testing.T) {
+	cfg := freshCfg(t)
+	if _, err := upgradeOnce(t, cfg, "force"); !errors.Is(err, ErrNoDrain) {
+		t.Fatal(err)
 	}
 }

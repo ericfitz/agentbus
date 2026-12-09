@@ -16,6 +16,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -573,5 +574,59 @@ func TestUpgradeCommand(t *testing.T) {
 	}
 	if r := execBin(t); !strings.Contains(r.stdout, "|upgrade|") {
 		t.Fatalf("usage: %+v", r)
+	}
+}
+
+// TestUpgradeDetachExits130: Ctrl-C leaves the drain running and exits 130,
+// so `agentbus upgrade && <install>` stops.
+func TestUpgradeDetachExits130(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("no SIGINT delivery to a child on Windows")
+	}
+	dir := t.TempDir()
+	// A live participant keeps the drain open; with none it ends at once.
+	cfg := config.Default()
+	cfg.DataDirectory = filepath.Join(dir, "data")
+	peer, err := bus.Open(cfg, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = peer.Close() }()
+	if _, err := peer.Register("repo", "", "", false); err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command(testBinary(t), "upgrade")
+	cmd.Dir = dir
+	cmd.Env = append(os.Environ(), "HOME="+dir, "USERPROFILE="+dir, "AGENTBUS_DATA_DIR="+filepath.Join(dir, "data"))
+	pr, pw, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cmd.Stdout = pw
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	_ = pw.Close()
+	line := make([]byte, 0, 256)
+	one := make([]byte, 1)
+	for !strings.Contains(string(line), "Install the new version") { // printed after the start line
+		if _, err := pr.Read(one); err != nil {
+			t.Fatalf("output ended: %q %v", line, err)
+		}
+		line = append(line, one[0])
+	}
+	if err := cmd.Process.Signal(syscall.SIGINT); err != nil {
+		t.Fatal(err)
+	}
+	rest, _ := io.ReadAll(pr)
+	var ee *exec.ExitError
+	if err := cmd.Wait(); !errors.As(err, &ee) || ee.ExitCode() != 130 {
+		t.Fatalf("wait: %v, want exit 130", err)
+	}
+	if !strings.Contains(string(rest), "detached; the drain continues") {
+		t.Fatalf("output after SIGINT: %q", rest)
+	}
+	if r := execBinIn(t, "", "upgrade", "-h"); !strings.Contains(r.stderr+r.stdout, "exits 130") {
+		t.Fatalf("help lacks exit 130: %+v", r)
 	}
 }

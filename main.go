@@ -544,6 +544,11 @@ func run(cmd string, args []string) int {
 		status := fs.Bool("status", false, "print the upgrade drain once and exit")
 		force := fs.Bool("force", false, "end the wait: move a running drain to final now (exit 2 when none is running)")
 		cancelDrain := fs.Bool("cancel", false, "cancel the running drain (exit 0 when none is running)")
+		fs.Usage = func() {
+			_, _ = fmt.Fprintln(fs.Output(), "Usage of agentbus upgrade:")
+			_, _ = fmt.Fprintln(fs.Output(), "Ctrl-C or SIGTERM detaches (the drain continues) and exits 130, so `agentbus upgrade && <install>` does not go on; --force with no drain exits 2.")
+			fs.PrintDefaults()
+		}
 		if err := parseFlags(fs, args); err != nil {
 			return parseExit(err)
 		}
@@ -568,6 +573,9 @@ func run(cmd string, args []string) int {
 		ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
 		defer stop()
 		if err := cli.Upgrade(ctx, o, os.Stdout); err != nil {
+			if errors.Is(err, cli.ErrDetached) {
+				return 130 // the detach line is already printed
+			}
 			fmt.Fprintln(os.Stderr, "agentbus:", err)
 			if errors.Is(err, cli.ErrNoDrain) {
 				return 2

@@ -30,6 +30,11 @@ type UpgradeOptions struct {
 // --cancel with no drain is not an error.
 var ErrNoDrain = errors.New("no upgrade drain is in progress; run agentbus upgrade to start one")
 
+// ErrDetached is returned when ctx is canceled (Ctrl-C, SIGTERM) while the
+// drain is still running; main exits 130 so `agentbus upgrade && <install>`
+// does not go on. The drain itself continues.
+var ErrDetached = errors.New("detached")
+
 const noDrainLine = "no upgrade drain in progress"
 
 // sticky remembers the first write error so the output code stays linear.
@@ -114,7 +119,7 @@ func liveWaits(dataDir string) int {
 
 // Upgrade runs `agentbus upgrade` in the mode o.Mode names. With no mode it
 // starts a drain or attaches to the one running, shows it until it ends, and
-// returns nil when it ends or when ctx is canceled (the drain continues).
+// returns nil when it ends and ErrDetached when ctx is canceled (the drain continues).
 func Upgrade(ctx context.Context, o UpgradeOptions, out io.Writer) error {
 	b, err := bus.Open(o.Config, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	if err != nil {
@@ -140,15 +145,29 @@ func Upgrade(ctx context.Context, o UpgradeOptions, out io.Writer) error {
 	return s.err
 }
 
-func windowsWaiting(st bus.DrainStatus, o UpgradeOptions) (pending bool, line string) {
+// windowsWaiting reports whether a Windows drain still holds the old
+// program open. The attached coordinator (allRows) counts every live session
+// row, as decision 15 says; the status view counts only an Old participant
+// row (opened before final_at) or a live wait pidfile, so a finished drain
+// whose agents restarted does not report waiting forever.
+func windowsWaiting(st bus.DrainStatus, o UpgradeOptions, allRows bool) (pending bool, line string) {
 	if o.OS != "windows" || st.FinalAt == 0 {
 		return false, ""
 	}
 	w := liveWaits(o.Config.DataDirectory)
-	if st.LiveSessions == 0 && w == 0 {
+	sessions := st.LiveSessions
+	if !allRows {
+		sessions = 0
+		for _, p := range st.Participants {
+			if p.Old {
+				sessions++
+			}
+		}
+	}
+	if sessions == 0 && w == 0 {
 		return false, ""
 	}
-	return true, fmt.Sprintf("waiting for %d session(s) and %d wait(s) to exit", st.LiveSessions, w)
+	return true, fmt.Sprintf("waiting for %d session(s) and %d wait(s) to exit", sessions, w)
 }
 
 func upgradeStatus(b *bus.Bus, o UpgradeOptions, s *sticky) error {
@@ -156,7 +175,7 @@ func upgradeStatus(b *bus.Bus, o UpgradeOptions, s *sticky) error {
 	if err != nil {
 		return err
 	}
-	pending, wline := windowsWaiting(st, o)
+	pending, wline := windowsWaiting(st, o, false)
 	if st.Phase == bus.DrainNone && !pending {
 		s.printf("%s\n", noDrainLine)
 		return nil
@@ -180,10 +199,13 @@ func upgradeForce(b *bus.Bus, s *sticky) error {
 	if err != nil {
 		return err
 	}
+	if before.Phase == bus.DrainNone {
+		return ErrNoDrain
+	}
 	st, err := b.ForceDrain()
 	var be *bus.Error
 	if errors.As(err, &be) && be.Code == "validation" {
-		return ErrNoDrain // ForceDrain's only validation error
+		return ErrNoDrain // the drain ended between the two reads
 	}
 	if err != nil {
 		return err
@@ -239,7 +261,7 @@ func upgradeRun(ctx context.Context, b *bus.Bus, o UpgradeOptions, s *sticky) er
 			select {
 			case <-ctx.Done():
 				s.printf("detached; the drain continues. agentbus upgrade attaches again; agentbus upgrade --cancel stops it.\n")
-				return nil
+				return ErrDetached
 			case <-tick.C:
 			}
 			if st, err = b.DrainStatus(); err != nil {
@@ -263,7 +285,7 @@ func upgradeRun(ctx context.Context, b *bus.Bus, o UpgradeOptions, s *sticky) er
 			s.printf("final: restart instructions sent\n")
 			changed = true
 		}
-		pending, wline := windowsWaiting(st, o)
+		pending, wline := windowsWaiting(st, o, true)
 		if pending && wline != lastWait {
 			lastWait = wline
 			s.printf("%s\n", wline)

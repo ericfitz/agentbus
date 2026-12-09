@@ -239,8 +239,8 @@ func TestWatchWakesWhenIdentityRenamed(t *testing.T) {
 	}
 }
 
-// Watch ends silently with ErrWaitReplaced when another harness takes the row
-// (exit 3 in main.go), as Wait does.
+// Watch ends with ErrWaitMismatch when another harness takes the row (exit 3
+// and a stderr line in main.go), as Wait does.
 func TestWatchExitsWhenRowTakenOver(t *testing.T) {
 	e := newOrphanEnv(t)
 	b := harnessBus(t, e.cfg, e.h)

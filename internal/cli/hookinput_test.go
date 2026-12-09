@@ -41,8 +41,14 @@ func TestReadHookInputPartial(t *testing.T) {
 	dir := t.TempDir()
 	body, _ := json.Marshal(map[string]any{"cwd": dir, "session_id": 5})
 	got, ok := ReadHookInput(bytes.NewReader(body), time.Second)
-	if !ok || got.Cwd != dir || got.SessionID != "" {
-		t.Errorf("wrong-typed session_id: got %+v %v, want cwd %q and true", got, ok, dir)
+	if !ok || got.Cwd != dir || got.SessionID != "" || !got.Partial {
+		t.Errorf("wrong-typed session_id: got %+v %v, want cwd %q, true and Partial", got, ok, dir)
+	}
+	if got, ok := ReadHookInput(strings.NewReader(`{"cwd":"/x","workspacePaths":"x"}`), time.Second); !ok || got.Cwd != "/x" || got.WorkspacePaths != nil || !got.Partial {
+		t.Errorf("nested wrong type: got %+v %v, want cwd kept, no paths, true and Partial", got, ok)
+	}
+	if got, ok := ReadHookInput(strings.NewReader(`5`), time.Second); ok || got.Partial {
+		t.Errorf("scalar: got %+v %v, want zero and false", got, ok)
 	}
 	if got, ok := ReadHookInput(strings.NewReader(`{"cwd":`), time.Second); ok || got.Cwd != "" {
 		t.Errorf("truncated: got %+v %v, want zero and false", got, ok)

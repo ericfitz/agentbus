@@ -400,7 +400,7 @@ func TestHookFormatFlag(t *testing.T) {
 	// A hook never fails its harness: exit 0, nothing on stdout, one stderr line.
 	for _, cmd := range []string{"stop-hook", "unpark"} {
 		r := execBinIn(t, `{"hookEventName":"Stop","conversationId":"A","rootConversationId":"A"}`, cmd, "-format", "bogus")
-		want := "agentbus " + cmd + ": unknown -format \"bogus\" (want claude, codex, grok or antigravity); doing nothing\n"
+		want := "agentbus " + cmd + ": unknown -format \"bogus\" (want antigravity); doing nothing\n"
 		if r.code != 0 || r.stdout != "" || r.stderr != want {
 			t.Errorf("%s -format bogus: %+v, want exit 0, empty stdout, stderr %q", cmd, r, want)
 		}

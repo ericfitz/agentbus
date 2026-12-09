@@ -204,9 +204,8 @@ func TestGuardWaits(t *testing.T) {
 }
 
 // A guarded wait whose row belongs to another known harness gets
-// ErrHarnessMismatch, which is not ErrSessionTaken (the caller prints a line
-// for one and stays silent for the other); a re-register from the wait's own
-// harness never ends the wait.
+// ErrHarnessMismatch; a re-register from the wait's own harness never ends
+// the wait.
 func TestWaitHarnessMismatch(t *testing.T) {
 	for _, above := range []bool{false, true} {
 		b, _, h1, h2 := guardFixture(t)
@@ -219,7 +218,7 @@ func TestWaitHarnessMismatch(t *testing.T) {
 		} else {
 			_, err = b.Wait(context.Background(), "Pat", nil, false, nil, 2*time.Second)
 		}
-		if !errors.Is(err, ErrHarnessMismatch) || errors.Is(err, ErrSessionTaken) {
+		if !errors.Is(err, ErrHarnessMismatch) {
 			t.Errorf("above=%v: err = %v, want ErrHarnessMismatch only", above, err)
 		}
 		b.GuardWaits(h1)

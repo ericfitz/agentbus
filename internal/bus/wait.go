@@ -10,9 +10,6 @@ import (
 )
 
 var (
-	// ErrSessionTaken is what a guarded wait returns when a newer holder
-	// displaced it: the caller exits 3, silently.
-	ErrSessionTaken = errors.New("session held by another harness")
 	// ErrHarnessMismatch is what a guarded wait returns when its identity's
 	// session row belongs to a different known harness process than the
 	// wait's own (a wrapper such as bwrap or op run sits between them): the

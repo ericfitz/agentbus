@@ -40,8 +40,9 @@ var watchMinGap = 5 * time.Second
 // messages arriving in the gap are announced together on the next line.
 // Wake rules, the single-watcher lock and the harness watch are Wait's; the
 // lock is shared, so a newer watch or wait for the identity replaces this one.
-// Watch returns on error: ErrWaitReplaced when ctx is canceled or the identity
-// is held by another harness process, ErrHarnessGone when the harness died, or
+// Watch returns on error: ErrWaitReplaced when ctx is canceled,
+// ErrWaitMismatch when the identity's row belongs to another harness process,
+// ErrHarnessGone when the harness died, or
 // the write or bus error. Its one nil return is the no-live-session wake line
 // (sessionWakeLine), printed when the identity has no live session row on two
 // consecutive polls (not with NoHarnessWatch). After a cancellation it prints
@@ -76,9 +77,6 @@ func Watch(ctx context.Context, o WatchOptions, out io.Writer) error {
 		}
 		if errors.Is(err, bus.ErrHarnessMismatch) {
 			return ErrWaitMismatch
-		}
-		if errors.Is(err, bus.ErrSessionTaken) {
-			return ErrWaitReplaced
 		}
 		if errors.Is(err, bus.ErrRestartRequired) || errors.Is(err, bus.ErrUpgradeInProgress) {
 			return ErrWaitRestart

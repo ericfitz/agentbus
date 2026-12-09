@@ -10,6 +10,7 @@ import (
 	"regexp"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/ericfitz/agentbus/internal/bus"
 	"github.com/ericfitz/agentbus/internal/config"
@@ -120,6 +121,21 @@ func TestAntigravityStopReasonHasNoChannels(t *testing.T) {
 	}
 	if strings.Contains(r, "dm/") || strings.Contains(r, "for repo-a on ") {
 		t.Errorf("reason names a channel: %q", r)
+	}
+}
+
+// A Stop whose executionNum has the wrong type is rejected, not read as 0.
+func TestAntigravityStopRejectsPartialInput(t *testing.T) {
+	e := newAgyEnv(t)
+	in := `{"hookEventName":"Stop","conversationId":"ROOT","rootConversationId":"ROOT","terminationReason":"NO_TOOL_CALL","executionNum":"1"}`
+	hi, ok := ReadHookInput(strings.NewReader(in), time.Second)
+	if !ok || !hi.Partial {
+		t.Fatalf("setup: %+v %v", hi, ok)
+	}
+	var out, warn bytes.Buffer
+	StopHookAntigravity(e.cfg, hi, ok, &out, &warn)
+	if out.Len() != 0 {
+		t.Errorf("stdout %q, want empty", out.String())
 	}
 }
 

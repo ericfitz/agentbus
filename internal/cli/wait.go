@@ -66,10 +66,11 @@ var ErrWaitRestart = errors.New("agentbus is upgrading or this build is too old"
 // caller cancels ctx on SIGTERM/SIGINT/SIGHUP, installed before calling so the
 // replacement signal is never lost; a canceled ctx returns ErrWaitReplaced.
 // A wait also exits with ErrHarnessGone when the harness that started it
-// dies (unless NoHarnessWatch), and with ErrWaitReplaced when the identity's
-// session row is held by a different harness process. Either way it prints
-// nothing, even when messages were already selected: the replacing wait
-// reports them instead, or nobody is left to wake. Without NoHarnessWatch it
+// dies (unless NoHarnessWatch), and with ErrWaitMismatch when the identity's
+// session row belongs to a different harness process (main prints one stderr
+// line). Replaced and harness-gone waits print nothing, even when messages
+// were already selected: the replacing wait reports them instead, or nobody
+// is left to wake. Without NoHarnessWatch it
 // also checks the identity's session row on each poll: when the row is missing
 // on two consecutive polls (it lapsed, or the identity was renamed) it prints
 // one JSON line {"wake":"agentbus: no live session for <as>; call receive"}
@@ -102,9 +103,6 @@ func Wait(ctx context.Context, o WaitOptions, out io.Writer) error {
 	}
 	if errors.Is(err, bus.ErrHarnessMismatch) {
 		return ErrWaitMismatch
-	}
-	if errors.Is(err, bus.ErrSessionTaken) {
-		return ErrWaitReplaced
 	}
 	if errors.Is(err, bus.ErrRestartRequired) || errors.Is(err, bus.ErrUpgradeInProgress) {
 		return ErrWaitRestart

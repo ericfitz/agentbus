@@ -299,3 +299,10 @@ func TestIdentityHookConfiguredIdentity(t *testing.T) {
 	}
 	check("C3", "bound")
 }
+
+// A re-register after a failed receive must keep the conversation keyed.
+func TestProtocolRegisterAgainKeepsKey(t *testing.T) {
+	if !strings.Contains(strings.Join(strings.Fields(protocol), " "), "register again with the same name and session_key") {
+		t.Fatal("protocol must tell the agent to register again with the same name and session_key")
+	}
+}

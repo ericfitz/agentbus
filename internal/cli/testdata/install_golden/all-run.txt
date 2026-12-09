@@ -31,19 +31,19 @@ grok mcp add --scope user agentbus -- agentbus mcp
 agy mcp remove agentbus
 agy mcp add agentbus -- agentbus mcp
 --- files
-.agents/skills/using-agentbus/SKILL.md 547f5fb5f1f2
+.agents/skills/using-agentbus/SKILL.md e8c3d8f083ab
 .claude.json 695cad175cf0
 .claude/settings.json 25ff45a11d38
-.claude/skills/using-agentbus/SKILL.md 547f5fb5f1f2
+.claude/skills/using-agentbus/SKILL.md e8c3d8f083ab
 .codex/config.toml dbc67e010973
 .codex/config.toml.bak 97d1bb60bb7a
 .codex/hooks.json 62f84ff43b6a
-.codex/prompts/agentbus.md c4a57735922d
+.codex/prompts/agentbus.md 2b84e87f3d51
 .gemini/config/hooks.json fa055d104b63
 .gemini/config/mcp_config.json 96faed0be941
-.gemini/config/skills/using-agentbus/SKILL.md 547f5fb5f1f2
-.grok/commands/agentbus.md c4a57735922d
+.gemini/config/skills/using-agentbus/SKILL.md e8c3d8f083ab
+.grok/commands/agentbus.md 2b84e87f3d51
 .grok/config.toml 657568740f66
 .grok/hooks/agentbus.json f92df386a73b
 .grok/rules/agentbus.md d53c46fbc18a
-.grok/skills/using-agentbus/SKILL.md 547f5fb5f1f2
+.grok/skills/using-agentbus/SKILL.md e8c3d8f083ab

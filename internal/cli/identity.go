@@ -350,8 +350,9 @@ const protocol = `Then follow this protocol:
   that says "no live session" means the wait found no session row for its
   identity (the row lapsed, or the identity was renamed): call receive as for
   any wake line, which restores a lapsed row, and start the wait again under
-  the "as" you hold now; if receive fails, register again, and do not
-  restart the wait until one of the two has succeeded. Exit 3 (replaced: a
+  the "as" you hold now; if receive fails, register again with the same
+  name and session_key (when you registered with one), and do not restart the
+  wait until one of the two has succeeded. Exit 3 (replaced: a
   newer wait for the identity took over, or another harness process holds
   it) or 4 (harness gone): do nothing. Exit 2 is an error: read stderr, do
   not restart it in a loop, tell the user if it persists. Codex has no idle

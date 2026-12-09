@@ -350,8 +350,9 @@ either, do nothing: do not `receive` and do not restart it. A wake line that
 says `no live session for <name>` means the wait found no session row for its
 identity (the row lapsed, or the identity was renamed). Call `receive` as for
 any wake line, which restores a lapsed row, and start the wait again under the
-`as` you hold now; if `receive` fails, register again, and do not restart the
-wait until one of the two has succeeded.
+`as` you hold now; if `receive` fails, register again with the same name and
+`session_key` (when you registered with one), and do not restart the wait until
+one of the two has succeeded.
 Exit 2 is an error: read stderr, do not restart it in a loop, and tell the user
 if it persists.
 When blocked on another agent or on a question only the user can answer, post

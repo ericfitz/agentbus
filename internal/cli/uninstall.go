@@ -62,7 +62,7 @@ func Uninstall(o UninstallOptions, out io.Writer) error {
 	}
 	did := false
 	for _, h := range harnesses {
-		if !in.wants(h.name, in.home(h.dir)) {
+		if !in.wants(h) {
 			continue
 		}
 		did = true
@@ -139,7 +139,7 @@ func (in *initer) uninstall(h harness) error {
 		if _, err := os.Stat(p); err != nil {
 			if os.IsNotExist(err) {
 				in.say("  %s not present", p)
-				in.removeEmptyParents(p) // an interrupted run may have left it empty
+				in.removeEmptyParents(p, in.configRootOf(h)) // an interrupted run may have left it empty
 				continue
 			}
 			return err
@@ -147,7 +147,7 @@ func (in *initer) uninstall(h harness) error {
 		if err := in.remove(p); err != nil {
 			return err
 		}
-		in.removeEmptyParents(p)
+		in.removeEmptyParents(p, in.configRootOf(h))
 	}
 	return nil
 }
@@ -227,7 +227,7 @@ func (in *initer) removeHooks(h harness, path string, root map[string]any, prese
 		if err := in.remove(path); err != nil {
 			return err
 		}
-		in.removeEmptyParents(path)
+		in.removeEmptyParents(path, in.configRootOf(h))
 		return nil
 	}
 	data, err := json.MarshalIndent(root, "", "  ")
@@ -275,15 +275,27 @@ func stripHookCommands(entry any, specs []hookSpec) (kept any, removed, drop boo
 	return m, true, false
 }
 
+// configRootOf is the harness's configRoot under home, or "" when it has none.
+func (in *initer) configRootOf(h harness) string {
+	if h.configRoot == "" {
+		return ""
+	}
+	return in.home(h.configRoot)
+}
+
 // removeEmptyParents removes the now-empty directories above path, going up
 // and stopping at the first one that is not empty or that sits directly under
-// home (the harness's own directory, which agentbus did not create).
-func (in *initer) removeEmptyParents(path string) {
+// home (the harness's own directory, which agentbus did not create). A
+// non-empty stop is a directory it never removes, nor anything above it.
+func (in *initer) removeEmptyParents(path, stop string) {
 	if in.DryRun {
 		return
 	}
 	home := filepath.Clean(in.Home)
-	for dir := filepath.Dir(path); dir != home && filepath.Dir(dir) != home && filepath.Dir(dir) != dir; dir = filepath.Dir(dir) {
+	if stop != "" {
+		stop = filepath.Clean(stop)
+	}
+	for dir := filepath.Dir(path); dir != stop && dir != home && filepath.Dir(dir) != home && filepath.Dir(dir) != dir; dir = filepath.Dir(dir) {
 		if fi, err := os.Lstat(dir); err != nil || !fi.Mode().IsDir() {
 			return // gone, or a symlink: never unlink the user's link
 		}

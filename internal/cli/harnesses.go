@@ -17,6 +17,14 @@ type mcpSpec struct {
 	present func(body []byte) bool
 }
 
+// hookFormat is the shape of a harness's hooks file.
+type hookFormat int
+
+const (
+	hookFormatNested      hookFormat = iota // Claude Code, Codex, Grok: {"hooks":{event:[{matcher?,hooks:[...]}]}}
+	hookFormatAntigravity                   // {"agentbus":{event:[handler,...]}}
+)
+
 // hookSpec is one event hook that runs command.
 type hookSpec struct{ event, command, matcher string }
 
@@ -29,8 +37,10 @@ type fileSpec struct {
 // harness is everything install knows about one agent harness. install, and the
 // uninstall that mirrors it, are driven entirely by this table.
 type harness struct {
-	name, title string // "claude"/"Claude Code"
-	dir         string // ".claude", relative to home; its existence detects the harness
+	name, title string   // "claude"/"Claude Code"
+	dirs        []string // [".claude"], relative to home; any one existing detects the harness
+	configRoot  string   // relative to home; removeEmptyParents never removes it or anything above it; "" means the harness's own directory rule
+	hookFormat  hookFormat
 	mcp         mcpSpec
 	hookFile    string // relative to home
 	ownHookFile bool   // true when the file is agentbus's alone (Grok), so uninstall may delete it
@@ -42,14 +52,14 @@ type harness struct {
 
 var harnesses = []harness{
 	{
-		name: "claude", title: "Claude Code", dir: ".claude",
+		name: "claude", title: "Claude Code", dirs: []string{".claude"},
 		mcp: mcpSpec{
 			cli:        "claude",
 			remove:     []string{"mcp", "remove", "-s", "user", "agentbus"},
 			add:        []string{"mcp", "add", "-s", "user", "agentbus", "--", "agentbus", "mcp"},
 			snippet:    `{ "mcpServers": { "agentbus": { "command": "agentbus", "args": ["mcp"] } } }` + " in ~/.claude.json",
 			configFile: ".claude.json",
-			present:    claudeMCPPresent,
+			present:    jsonMCPPresent,
 		},
 		hookFile: ".claude/settings.json",
 		hooks: []hookSpec{
@@ -61,7 +71,7 @@ var harnesses = []harness{
 		files: []fileSpec{{".claude/" + skillPath, skillMD}},
 	},
 	{
-		name: "codex", title: "Codex", dir: ".codex",
+		name: "codex", title: "Codex", dirs: []string{".codex"},
 		mcp: mcpSpec{
 			cli:        "codex",
 			remove:     []string{"mcp", "remove", "agentbus"},
@@ -89,7 +99,7 @@ var harnesses = []harness{
 		notes: []string{"Codex asks you to trust the SessionStart, Stop and UserPromptSubmit hooks the first time they run; accept them"},
 	},
 	{
-		name: "grok", title: "Grok Build", dir: ".grok",
+		name: "grok", title: "Grok Build", dirs: []string{".grok"},
 		mcp: mcpSpec{
 			cli: "grok",
 			// Default tool_timeout_sec is 6000, already above receive_max_wait_seconds.
@@ -114,6 +124,10 @@ var harnesses = []harness{
 		},
 	},
 }
+
+// detectDirs returns the directories, relative to home, whose existence
+// detects the harness.
+func (h harness) detectDirs() []string { return h.dirs }
 
 // harnessNames returns the harness names in table order.
 func harnessNames() []string {
@@ -194,9 +208,11 @@ func (in *initer) install(h harness) error {
 
 // noHarnessMessage is the line printed when no harness directory exists.
 func (in *initer) noHarnessMessage() string {
-	dirs := make([]string, len(harnesses))
-	for i, h := range harnesses {
-		dirs[i] = in.home(h.dir)
+	var dirs []string
+	for _, h := range harnesses {
+		for _, d := range h.detectDirs() {
+			dirs = append(dirs, in.home(d))
+		}
 	}
 	last := len(dirs) - 1
 	return fmt.Sprintf("no harness found (no %s, or %s); use --harness %s to force one",

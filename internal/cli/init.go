@@ -292,19 +292,23 @@ func (in *initer) run(name string, args ...string) error {
 }
 
 // wants reports whether harness h should be configured: forced by
-// --harness, else detected by its home directory existing.
-func (in *initer) wants(h, dir string) bool {
+// --harness, else detected by any of its directories existing under home.
+func (in *initer) wants(h harness) bool {
 	if in.Harness != "" {
-		return in.Harness == h
+		return in.Harness == h.name
 	}
-	_, err := os.Stat(dir)
-	return err == nil
+	for _, d := range h.detectDirs() {
+		if _, err := os.Stat(in.home(d)); err == nil {
+			return true
+		}
+	}
+	return false
 }
 
 func (in *initer) global() error {
 	did := false
 	for _, h := range harnesses {
-		if !in.wants(h.name, in.home(h.dir)) {
+		if !in.wants(h) {
 			continue
 		}
 		did = true
@@ -344,21 +348,23 @@ func (in *initer) mcpEntry(m mcpSpec) error {
 	return nil
 }
 
-// claudeMCPPresent reports whether a ~/.claude.json body registers agentbus
-// as `agentbus mcp` (what `claude mcp add -s user` writes). Other keys, such
-// as type and env, are the user's or Claude Code's and are ignored.
-func claudeMCPPresent(body []byte) bool {
+// jsonMCPPresent reports whether a JSON MCP config body (~/.claude.json,
+// mcp_config.json) registers agentbus as `agentbus mcp` and not disabled.
+// Other keys, such as type and env, are the user's or the harness's and are
+// ignored.
+func jsonMCPPresent(body []byte) bool {
 	var root struct {
 		MCPServers map[string]struct {
-			Command string   `json:"command"`
-			Args    []string `json:"args"`
+			Command  string   `json:"command"`
+			Args     []string `json:"args"`
+			Disabled bool     `json:"disabled"`
 		} `json:"mcpServers"`
 	}
 	if err := json.Unmarshal(body, &root); err != nil {
 		return false
 	}
 	e, ok := root.MCPServers["agentbus"]
-	return ok && e.Command == "agentbus" && len(e.Args) == 1 && e.Args[0] == "mcp"
+	return ok && e.Command == "agentbus" && len(e.Args) == 1 && e.Args[0] == "mcp" && !e.Disabled
 }
 
 // tomlMCPPresent reports whether a Codex or Grok config.toml body has an

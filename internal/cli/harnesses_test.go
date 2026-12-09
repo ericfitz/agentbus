@@ -27,8 +27,11 @@ func TestHarnessTableInvariants(t *testing.T) {
 			t.Errorf("harness name %q is empty or duplicated", h.name)
 		}
 		names[h.name] = true
-		if h.title == "" || h.dir == "" {
+		if h.title == "" || len(h.dirs) == 0 {
 			t.Errorf("%s: title and dir must be set", h.name)
+		}
+		if h.hookFormat != hookFormatNested && h.hookFormat != hookFormatAntigravity {
+			t.Errorf("%s: unknown hookFormat %d", h.name, h.hookFormat)
 		}
 		if h.mcp.cli == "" || len(h.mcp.add) == 0 || len(h.mcp.remove) == 0 || h.mcp.configFile == "" {
 			t.Errorf("%s: incomplete mcp spec %+v", h.name, h.mcp)
@@ -73,7 +76,12 @@ func TestHarnessTablePathsAreRelativeSlashForm(t *testing.T) {
 		}
 	}
 	for _, h := range harnesses {
-		check(h, "dir", h.dir)
+		for _, d := range h.dirs {
+			check(h, "dir", d)
+		}
+		if h.configRoot != "" {
+			check(h, "configRoot", h.configRoot)
+		}
 		check(h, "hookFile", h.hookFile)
 		check(h, "mcp.configFile", h.mcp.configFile)
 		for _, f := range h.files {
@@ -108,5 +116,74 @@ func TestRepoWarningListsMCPConfigFiles(t *testing.T) {
 	want := "warning: no agentbus MCP entry found in ~/.claude.json, ~/.codex/config.toml, or ~/.grok/config.toml; run `agentbus install` first\n"
 	if !strings.Contains(out.String(), want) {
 		t.Errorf("output lacks %q:\n%s", want, out.String())
+	}
+}
+
+func TestJSONMCPPresent(t *testing.T) {
+	cases := []struct {
+		name string
+		body string
+		want bool
+	}{
+		{"antigravity agy mcp add", `{"mcpServers":{"agentbus":{"command":"agentbus","args":["mcp"],"disabled":false}}}`, true},
+		{"claude entry with type and env", `{"mcpServers":{"agentbus":{"type":"stdio","command":"agentbus","args":["mcp"],"env":{}}}}`, true},
+		{"disabled", `{"mcpServers":{"agentbus":{"command":"agentbus","args":["mcp"],"disabled":true}}}`, false},
+		{"other args", `{"mcpServers":{"agentbus":{"command":"agentbus","args":["serve"]}}}`, false},
+		{"missing key", `{"mcpServers":{"other":{"command":"agentbus","args":["mcp"]}}}`, false},
+		{"invalid json", `{"mcpServers":`, false},
+	}
+	for _, c := range cases {
+		if got := jsonMCPPresent([]byte(c.body)); got != c.want {
+			t.Errorf("%s: jsonMCPPresent = %v, want %v", c.name, got, c.want)
+		}
+	}
+}
+
+func TestRemoveEmptyParentsStopsAtConfigRoot(t *testing.T) {
+	home := t.TempDir()
+	root := filepath.Join(home, ".gemini", "config")
+	leaf := filepath.Join(root, "skills", "using-agentbus")
+	if err := os.MkdirAll(leaf, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	in := &initer{InitOptions: InitOptions{Home: home}}
+	in.removeEmptyParents(filepath.Join(leaf, "SKILL.md"), root)
+	if _, err := os.Stat(filepath.Join(root, "skills")); !os.IsNotExist(err) {
+		t.Errorf("skills should be removed, stat err = %v", err)
+	}
+	if fi, err := os.Stat(root); err != nil || !fi.IsDir() {
+		t.Errorf("config root must remain: %v", err)
+	}
+
+	// stop == "" keeps today's rule: stop at the directory directly under home.
+	deep := filepath.Join(home, ".claude", "skills", "using-agentbus")
+	if err := os.MkdirAll(deep, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	in.removeEmptyParents(filepath.Join(deep, "SKILL.md"), "")
+	if _, err := os.Stat(filepath.Join(home, ".claude", "skills")); !os.IsNotExist(err) {
+		t.Errorf("skills should be removed, stat err = %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(home, ".claude")); err != nil {
+		t.Errorf(".claude must remain: %v", err)
+	}
+}
+
+func TestWantsAnyDetectDir(t *testing.T) {
+	home := t.TempDir()
+	h := harness{name: "multi", dirs: []string{".one", ".two"}}
+	in := &initer{InitOptions: InitOptions{Home: home}}
+	if in.wants(h) {
+		t.Error("wanted with no directory present")
+	}
+	if err := os.MkdirAll(filepath.Join(home, ".two"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if !in.wants(h) {
+		t.Error("not wanted although the second directory exists")
+	}
+	in.Harness = "other"
+	if in.wants(h) {
+		t.Error("--harness other must exclude multi")
 	}
 }

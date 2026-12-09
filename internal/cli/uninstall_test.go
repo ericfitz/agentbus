@@ -23,8 +23,10 @@ func installAll(t *testing.T) (string, *fakeHarness) {
 	home := t.TempDir()
 	f := &fakeHarness{home: home}
 	for _, h := range harnesses {
-		if err := os.MkdirAll(filepath.Join(home, h.dir), 0o755); err != nil {
-			t.Fatal(err)
+		for _, d := range h.dirs {
+			if err := os.MkdirAll(filepath.Join(home, d), 0o755); err != nil {
+				t.Fatal(err)
+			}
 		}
 	}
 	o := initOpts(t, home, f)

@@ -46,6 +46,9 @@ func Status(cfg config.Config, out io.Writer) error {
 	if _, err := fmt.Fprintln(out, maintenanceLine(st.Maintenance, time.Now())); err != nil {
 		return err
 	}
+	if err := writeDrainStatusLine(b, out); err != nil {
+		return err
+	}
 	if _, err := fmt.Fprintf(out, "sessions (%d):\n", len(st.Sessions)); err != nil {
 		return err
 	}
@@ -83,4 +86,14 @@ func maintenanceLine(m bus.Maintenance, now time.Time) string {
 		tick = time.UnixMilli(m.LastTickAt).Format(clock)
 	}
 	return fmt.Sprintf("maintenance: %s, last tick %s, lease until %s", holder, tick, time.UnixMilli(m.ExpiresAt).Format(clock))
+}
+
+// writeDrainStatusLine prints the upgrade line while a drain is not none.
+func writeDrainStatusLine(b *bus.Bus, out io.Writer) error {
+	d, err := b.DrainStatus()
+	if err != nil || d.Phase == bus.DrainNone {
+		return err
+	}
+	_, err = fmt.Fprintf(out, "upgrade: %s, %s\n", d.Phase, DrainSummary(d, b.Now()))
+	return err
 }

@@ -554,3 +554,24 @@ func TestWaitAndWatchHelpMentionExitFive(t *testing.T) {
 		}
 	}
 }
+
+func TestUpgradeCommand(t *testing.T) {
+	if r := execBin(t, "upgrade", "-status"); r.code != 0 || !strings.Contains(r.stdout, "no upgrade drain in progress") {
+		t.Fatalf("status: %+v", r)
+	}
+	if r := execBin(t, "upgrade", "-force"); r.code != 2 || !strings.Contains(r.stderr, "no upgrade drain is in progress") {
+		t.Fatalf("force: %+v", r)
+	}
+	if r := execBin(t, "upgrade", "-cancel"); r.code != 0 {
+		t.Fatalf("cancel: %+v", r)
+	}
+	if r := execBin(t, "upgrade", "-status", "-cancel"); r.code != 2 || !strings.Contains(r.stderr, "at most one") {
+		t.Fatalf("two modes: %+v", r)
+	}
+	if r := execBin(t, "upgrade", "extra"); r.code != 2 {
+		t.Fatalf("extra argument: %+v", r)
+	}
+	if r := execBin(t); !strings.Contains(r.stdout, "|upgrade|") {
+		t.Fatalf("usage: %+v", r)
+	}
+}

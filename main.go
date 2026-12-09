@@ -8,8 +8,10 @@ import (
 	"io"
 	"os"
 	"os/signal"
+	"runtime"
 	"strings"
 	"syscall"
+	"time"
 
 	"github.com/ericfitz/agentbus/internal/cli"
 	"github.com/ericfitz/agentbus/internal/config"
@@ -34,7 +36,7 @@ const waitRestartLine = "agentbus: upgrade in progress or this build is too old;
 
 // usage is the top-level usage line, printed to stdout for help and when no
 // command is given.
-const usage = "usage: agentbus <install|config|uninstall|mcp|tui|status|reset|delete-channel|identity|subscribe|unsubscribe|wait|watch (deprecated)|park|unpark|set-status|statuses|export-memories|stop-hook|subagent-hook|version> [flags]"
+const usage = "usage: agentbus <install|config|uninstall|mcp|tui|status|upgrade|reset|delete-channel|identity|subscribe|unsubscribe|wait|watch (deprecated)|park|unpark|set-status|statuses|export-memories|stop-hook|subagent-hook|version> [flags]"
 
 func main() {
 	// Bare agentbus is help: winget validation runs the executable with no
@@ -533,6 +535,43 @@ func run(cmd string, args []string) int {
 		}
 		if err := cli.Status(cfg, os.Stdout); err != nil {
 			fmt.Fprintln(os.Stderr, "agentbus:", err)
+			return 1
+		}
+		return 0
+	case "upgrade":
+		fs := flag.NewFlagSet("agentbus upgrade", flag.ContinueOnError)
+		path := fs.String("config", "", "configuration file")
+		status := fs.Bool("status", false, "print the upgrade drain once and exit")
+		force := fs.Bool("force", false, "end the wait: move a running drain to final now (exit 2 when none is running)")
+		cancelDrain := fs.Bool("cancel", false, "cancel the running drain (exit 0 when none is running)")
+		if err := parseFlags(fs, args); err != nil {
+			return parseExit(err)
+		}
+		o := cli.UpgradeOptions{Build: mcpserver.Version, OS: runtime.GOOS, Install: cli.CurrentInstall(), Poll: time.Second}
+		modes := 0
+		for mode, set := range map[string]bool{"status": *status, "force": *force, "cancel": *cancelDrain} {
+			if set {
+				o.Mode = mode
+				modes++
+			}
+		}
+		if modes > 1 {
+			fmt.Fprintln(os.Stderr, "agentbus upgrade: use at most one of -status, -force and -cancel")
+			return 2
+		}
+		cfg, _, err := config.Load(*path)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "agentbus:", err)
+			return 1
+		}
+		o.Config = cfg
+		ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
+		defer stop()
+		if err := cli.Upgrade(ctx, o, os.Stdout); err != nil {
+			fmt.Fprintln(os.Stderr, "agentbus:", err)
+			if errors.Is(err, cli.ErrNoDrain) {
+				return 2
+			}
 			return 1
 		}
 		return 0

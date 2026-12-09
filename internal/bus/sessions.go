@@ -135,29 +135,38 @@ func (b *Bus) SetHarness(h procs.Ref) { b.harness = h }
 func (b *Bus) Harness() procs.Ref { return b.harness }
 
 // IdentityForHarness is the live top-level session registered from harness
-// h (ADR 0017), the most recent if there are several, or "" if none.
-// Subagent sessions (parent/name) share their parent's harness and are
-// skipped. Like SessionLive it needs no registration, so a hook or a wait
-// can ask before it knows its identity. Where the platform cannot tell
-// start times, both sides are 0 and the pid alone decides.
+// h (ADR 0017), the most recent if there are several, or "" if none. See
+// HarnessSession.
 func (b *Bus) IdentityForHarness(h procs.Ref) (string, error) {
+	name, _, err := b.HarnessSession(h)
+	return name, err
+}
+
+// HarnessSession is the most recently registered live top-level session
+// registered from harness h (ADR 0017), or "" if none, and whether that row
+// carries a session key. Subagent sessions (parent/name) share their
+// parent's harness and are skipped. Like SessionLive it needs no
+// registration, so a hook or a wait can ask before it knows its identity.
+// Where the platform cannot tell start times, both sides are 0 and the pid
+// alone decides.
+func (b *Bus) HarnessSession(h procs.Ref) (name string, keyed bool, err error) {
 	if h.Pid <= 0 {
-		return "", nil
+		return "", false, nil
 	}
 	cutoff, err := b.liveCutoff(b.db)
 	if err != nil {
-		return "", err
+		return "", false, err
 	}
-	var name string
-	err = b.db.QueryRow("SELECT sender FROM sessions WHERE harness_pid=? AND harness_start=? AND instr(sender,'/')=0 AND heartbeat >= ? ORDER BY registered_at DESC, sender LIMIT 1",
-		h.Pid, h.Start, cutoff).Scan(&name)
+	var key string
+	err = b.db.QueryRow("SELECT sender, session_key FROM sessions WHERE harness_pid=? AND harness_start=? AND instr(sender,'/')=0 AND heartbeat >= ? ORDER BY registered_at DESC, sender LIMIT 1",
+		h.Pid, h.Start, cutoff).Scan(&name, &key)
 	if errors.Is(err, sql.ErrNoRows) {
-		return "", nil
+		return "", false, nil
 	}
 	if err != nil {
-		return "", internal(err)
+		return "", false, internal(err)
 	}
-	return name, nil
+	return name, key != "", nil
 }
 
 // SessionHarness is the harness process recorded on name's live session

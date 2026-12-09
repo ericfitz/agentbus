@@ -16,7 +16,8 @@ import (
 	"github.com/ericfitz/agentbus/internal/repoconfig"
 )
 
-// Identity prints the registration prompt for cwd: the identity in the
+// identity prints the keyless registration prompt (IdentityHook with no
+// session id) for cwd: the identity in the
 // nearest .local/agentbus.json walking up, else the basename of the nearest
 // git repository root, else the basename of cwd. The walk stops at the
 // nearest .git even if no identity file was found there, so a nested
@@ -30,52 +31,54 @@ import (
 // name. Any bus or harness failure, or no held session, falls back to the
 // cwd name; the hook never fails or goes silent because of the bus. A nil
 // cfg skips the bus.
-func Identity(cfg *config.Config, cwd string, out io.Writer) error {
-	return identity(cfg, cwd, out, os.Stderr)
+func identity(cfg *config.Config, cwd string, out, warn io.Writer) error {
+	return IdentityHook(cfg, HookInput{}, cwd, out, warn)
 }
 
-func identity(cfg *config.Config, cwd string, out, warn io.Writer) error {
-	_, err := fmt.Fprint(out, identityLine(hookIdentityName(cfg, cwd, warn)))
-	return err
-}
+// openHookBus opens the bus for IdentityHook. Tests replace it to count opens.
+var openHookBus = bus.Open
 
 // IdentityHook is the SessionStart hook with its stdin read (spec 3.2). With
-// a valid session id, a bus that opens, and a harness row that is not a
-// pre-upgrade keyless one, it hands the workspace to register through
-// hook_handoffs and prints the instruction naming the identity and the
-// session key. In every other case it prints today's keyless instruction
-// (identity) and writes no handoff. It works in hi.Cwd when set, else cwd.
+// a valid session id and a bus that opens, it hands the workspace to
+// register through hook_handoffs and prints the instruction naming the
+// identity and the session key. In every other case it prints today's
+// keyless instruction (identity) and writes no handoff. It works in hi.Cwd
+// when set, else cwd. It opens the bus at most once and looks up the harness
+// at most once.
 func IdentityHook(cfg *config.Config, hi HookInput, cwd string, out, warn io.Writer) error {
 	if hi.Cwd != "" {
 		cwd = hi.Cwd
 	}
-	if name, ok := keyedHookName(cfg, hi, cwd, warn); ok {
-		_, err := fmt.Fprint(out, identityLineKeyed(name, hi.SessionID))
+	if cfg == nil {
+		_, err := fmt.Fprint(out, identityLine(IdentityName(cwd, warn)))
 		return err
 	}
-	return identity(cfg, cwd, out, warn)
-}
-
-// keyedHookName runs the keyed path of IdentityHook and reports whether it
-// wrote a handoff.
-func keyedHookName(cfg *config.Config, hi HookInput, cwd string, warn io.Writer) (string, bool) {
-	if cfg == nil || !bus.ValidSessionKey(hi.SessionID) {
-		return "", false
-	}
-	b, err := bus.Open(*cfg, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	b, err := openHookBus(*cfg, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	if err != nil {
+		// Say why the hook is degrading (for example a malformed key file),
+		// then fall back to the cwd name.
 		_, _ = fmt.Fprintln(warn, "agentbus:", err)
-		return "", false
+		_, err := fmt.Fprint(out, identityLine(IdentityName(cwd, warn)))
+		return err
 	}
 	defer func() { _ = b.Close() }()
-	// A keyless row for this harness is a pre-upgrade MCP server that would
-	// reject session_key: keep today's instruction and leave no handoff.
-	if h, herr := findHarness(); herr == nil {
-		if n, err := b.IdentityForHarnessKeyless(h); err == nil && n != "" {
-			return "", false
+	h, herr := findHarness()
+	if herr != nil {
+		h = procs.Ref{}
+	}
+	if bus.ValidSessionKey(hi.SessionID) {
+		if name, ok := bindSessionStart(b, h, hi.SessionID, cwd, hi.WorkspacePaths, hi.Source, warn); ok {
+			_, err := fmt.Fprint(out, identityLineKeyed(name, hi.SessionID))
+			return err
 		}
 	}
-	return bindSessionStart(b, hi.SessionID, cwd, hi.WorkspacePaths, hi.Source, warn)
+	// sessionIdentityFor already warned about a bad identity file.
+	name, _ := sessionIdentityFor(b, h, herr, cwd, warn)
+	if name == "" {
+		name = IdentityName(cwd, io.Discard)
+	}
+	_, err = fmt.Fprint(out, identityLine(name))
+	return err
 }
 
 // authorizedRoot is the project root a conversation may use: the
@@ -123,10 +126,11 @@ func authorizedRoot(cwd string, workspacePaths []string) (root, rel string, err 
 }
 
 // bindSessionStart resolves the conversation's root and register name and
-// upserts its hook handoff. It reports ok == false, after a warning naming
+// upserts its hook handoff, recording h, the harness the caller already
+// found (zero when unknown). It reports ok == false, after a warning naming
 // the failed step only, when any step fails. A source outside
 // startup|resume|clear|compact is stored as "".
-func bindSessionStart(b *bus.Bus, key, cwd string, workspacePaths []string, source string, warn io.Writer) (name string, ok bool) {
+func bindSessionStart(b *bus.Bus, h procs.Ref, key, cwd string, workspacePaths []string, source string, warn io.Writer) (name string, ok bool) {
 	root, rel, err := authorizedRoot(cwd, workspacePaths)
 	if err != nil {
 		_, _ = fmt.Fprintln(warn, "agentbus: cannot resolve the project directory")
@@ -151,39 +155,12 @@ func bindSessionStart(b *bus.Bus, key, cwd string, workspacePaths []string, sour
 	default:
 		source = ""
 	}
-	h, herr := findHarness()
-	if herr != nil {
-		h = procs.Ref{}
-	}
 	if err := b.PutHookHandoff(bus.HookHandoff{SessionKey: key, AuthorizedRoot: root, RelCwd: rel,
 		SuggestedName: name, Source: source, Harness: h}); err != nil {
 		_, _ = fmt.Fprintln(warn, "agentbus: cannot store the session handoff")
 		return "", false
 	}
 	return name, true
-}
-
-// hookIdentityName is the name the SessionStart hook registers: the session
-// the harness holds, else IdentityName(cwd). It also falls back to
-// IdentityName when the harness holds nothing and the cwd name is live under
-// another harness (sessionIdentity returns "").
-func hookIdentityName(cfg *config.Config, cwd string, warn io.Writer) string {
-	if cfg != nil {
-		b, err := bus.Open(*cfg, slog.New(slog.NewTextHandler(io.Discard, nil)))
-		if err != nil {
-			// Say why the hook is degrading (for example a malformed key
-			// file), then fall back as before.
-			_, _ = fmt.Fprintln(warn, "agentbus:", err)
-		} else {
-			defer func() { _ = b.Close() }()
-			// sessionIdentity already warned about a bad identity file.
-			if name, _ := sessionIdentity(b, cwd, warn); name != "" {
-				return name
-			}
-			return IdentityName(cwd, io.Discard)
-		}
-	}
-	return IdentityName(cwd, warn)
 }
 
 // findHarness finds the harness running this process: the first non-shell
@@ -206,6 +183,12 @@ func SessionIdentity(b *bus.Bus, cwd string, warn io.Writer) string {
 // SourceSession for the harness's registered session, else SourceCwd.
 func sessionIdentity(b *bus.Bus, cwd string, warn io.Writer) (name, source string) {
 	h, herr := findHarness()
+	return sessionIdentityFor(b, h, herr, cwd, warn)
+}
+
+// sessionIdentityFor is sessionIdentity for a harness the caller already
+// looked up (h, herr as findHarness returned them).
+func sessionIdentityFor(b *bus.Bus, h procs.Ref, herr error, cwd string, warn io.Writer) (name, source string) {
 	if herr == nil {
 		if name, err := b.IdentityForHarness(h); err == nil && name != "" {
 			return name, SourceSession
@@ -230,11 +213,11 @@ func hookSessionIdentity(b *bus.Bus, hi HookInput, cwd string, warn io.Writer) s
 	}
 	h, herr := findHarness()
 	if herr == nil {
-		if held, err := b.IdentityForHarness(h); err == nil && held != "" {
-			if name, err := b.IdentityForHarnessKeyless(h); err == nil {
-				return name // "" when the held row is keyed
+		if held, keyed, err := b.HarnessSession(h); err == nil && held != "" {
+			if keyed {
+				return ""
 			}
-			return ""
+			return held
 		}
 	}
 	name, _ := cwdIdentity(b, h, herr, cwd, warn)

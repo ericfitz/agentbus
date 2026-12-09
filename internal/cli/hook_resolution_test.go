@@ -120,3 +120,19 @@ func TestHookDiagnosticsOmitStdin(t *testing.T) {
 		t.Fatalf("diagnostics leaked stdin: %q", warn.String())
 	}
 }
+
+// ADR 0035 ruling 5 and decision 10 (Grok Build): a valid session_id with no
+// row of its own still resolves to the harness's keyless row, never to its
+// keyed one.
+func TestHookSessionIdentityKeepsKeylessFallback(t *testing.T) {
+	cfg, cwd, first := fallbackEnv(t)
+	b := peerBus(t, cfg, "Pat")
+	hi := HookInput{Cwd: cwd, SessionID: "NOROW"}
+	if got := hookSessionIdentity(b, hi, cwd, io.Discard); got != first {
+		t.Fatalf("keyless row: got %q, want %q", got, first)
+	}
+	keyRow(t, cfg, first, "K1")
+	if got := hookSessionIdentity(b, hi, cwd, io.Discard); got != "" {
+		t.Fatalf("keyed row: got %q, want empty", got)
+	}
+}

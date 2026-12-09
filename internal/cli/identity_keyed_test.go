@@ -120,18 +120,17 @@ func TestIdentityHookInjectsNameAndKeyOnly(t *testing.T) {
 	}
 }
 
-func TestIdentityHookPreUpgradeServer(t *testing.T) {
+// ADR 0035 decision 7: the floor is 17, so a keyless row held by this
+// harness no longer turns a valid session_id into the keyless instruction.
+func TestSessionStartKeyedOverKeylessRow(t *testing.T) {
 	cfg, cwd, first, _, _ := twoSessions(t)
 	setHarness(t, procs.Ref{Pid: 100, Start: 1}, nil)
-	var want bytes.Buffer
-	if err := identity(&cfg, cwd, &want, io.Discard); err != nil {
-		t.Fatal(err)
+	got := runIdentityHook(t, cfg, HookInput{Cwd: cwd, SessionID: "K1", Source: "startup"})
+	if got != identityLineKeyed(first, "K1") || !strings.Contains(got, `session_key "K1"`) {
+		t.Fatalf("keyless row: got %q", got)
 	}
-	if got := runIdentityHook(t, cfg, HookInput{Cwd: cwd, SessionID: "K1", Source: "startup"}); got != want.String() {
-		t.Fatalf("keyless row: got %q want %q", got, want.String())
-	}
-	if n := handoffCount(t, cfg); n != 0 {
-		t.Fatalf("%d handoffs for a pre-upgrade server", n)
+	if _, ok := handoffFor(t, cfg, "K1"); !ok {
+		t.Fatal("no handoff over a keyless row")
 	}
 	keyRow(t, cfg, first, "K1")
 	if got := runIdentityHook(t, cfg, HookInput{Cwd: cwd, SessionID: "K1", Source: "startup"}); got != identityLineKeyed(first, "K1") {
@@ -304,5 +303,34 @@ func TestIdentityHookConfiguredIdentity(t *testing.T) {
 func TestProtocolRegisterAgainKeepsKey(t *testing.T) {
 	if !strings.Contains(strings.Join(strings.Fields(protocol), " "), "register again with the same name and session_key") {
 		t.Fatal("protocol must tell the agent to register again with the same name and session_key")
+	}
+}
+
+// One hook run opens the bus once and looks up the harness once, on the
+// keyed path and on the fallback to the keyless line.
+func TestIdentityHookOpensBusOnce(t *testing.T) {
+	cfg := freshCfg(t)
+	dir := filepath.Join(t.TempDir(), "proj")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	opens, finds := 0, 0
+	prevOpen, prevFind := openHookBus, findHarness
+	openHookBus = func(c config.Config, l *slog.Logger) (*bus.Bus, error) {
+		opens++
+		return prevOpen(c, l)
+	}
+	findHarness = func() (procs.Ref, error) { finds++; return procs.Ref{Pid: 77, Start: 1}, nil }
+	t.Cleanup(func() { openHookBus, findHarness = prevOpen, prevFind })
+	for name, hi := range map[string]HookInput{
+		"valid key":   {Cwd: dir, SessionID: "K1", Source: "startup"},
+		"invalid key": {Cwd: dir, SessionID: "a b", Source: "startup"},
+		"no key":      {Cwd: dir},
+	} {
+		opens, finds = 0, 0
+		_ = runIdentityHook(t, cfg, hi)
+		if opens != 1 || finds != 1 {
+			t.Errorf("%s: %d opens, %d harness lookups; want 1 and 1", name, opens, finds)
+		}
 	}
 }

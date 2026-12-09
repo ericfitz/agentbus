@@ -166,17 +166,39 @@ func TestSessionKeyLookups(t *testing.T) {
 		}
 	}
 
-	if got, _ := b.IdentityForHarnessKeyless(procs.Ref{Pid: 8, Start: 5}); got != "Solo" {
-		t.Errorf("keyless solo: %q", got)
-	}
-	if got, _ := b.IdentityForHarnessKeyless(procs.Ref{Pid: 9, Start: 5}); got != "" {
-		t.Errorf("newest keyed: %q", got)
-	}
-	if got, _ := b.IdentityForHarnessKeyless(procs.Ref{Pid: 0}); got != "" {
-		t.Errorf("zero: %q", got)
-	}
 	b.SetHarness(procs.Ref{Pid: 3, Start: 4})
 	if b.Harness() != (procs.Ref{Pid: 3, Start: 4}) {
 		t.Error("Harness getter")
+	}
+}
+
+// Issue #69: HarnessSession names the newest live top-level row of the
+// harness and says whether that row is keyed.
+func TestHarnessSession(t *testing.T) {
+	b := newTestBus(t)
+	now := b.nowMs()
+	ins := func(sender, key string, reg int64, pid, start int) {
+		mustExec(t, b.db, "INSERT INTO sessions(sender,context,owner,heartbeat,registered_at,session_key,harness_pid,harness_start) VALUES(?,'c','o',?,?,?,?,?)", sender, now, reg, key, pid, start)
+	}
+	ins("OldKeyed", "K1", now-100, 8, 5)
+	ins("NewKeyless", "", now, 8, 5)
+	ins("OldKeyless", "", now-100, 9, 5)
+	ins("NewKeyed", "K2", now, 9, 5)
+	ins("NewKeyed/child", "K3", now+1, 9, 5)
+	for _, tc := range []struct {
+		name string
+		h    procs.Ref
+		want string
+		keyd bool
+	}{
+		{"keyless newest over older keyed", procs.Ref{Pid: 8, Start: 5}, "NewKeyless", false},
+		{"keyed newest over older keyless", procs.Ref{Pid: 9, Start: 5}, "NewKeyed", true},
+		{"same pid, other start time", procs.Ref{Pid: 8, Start: 6}, "", false},
+		{"zero ref", procs.Ref{}, "", false},
+	} {
+		got, keyed, err := b.HarnessSession(tc.h)
+		if err != nil || got != tc.want || keyed != tc.keyd {
+			t.Errorf("%s: HarnessSession = %q, %v, %v; want %q, %v", tc.name, got, keyed, err, tc.want, tc.keyd)
+		}
 	}
 }

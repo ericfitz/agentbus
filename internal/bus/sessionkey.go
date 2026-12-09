@@ -133,28 +133,3 @@ AND NOT EXISTS (SELECT 1 FROM sessions s WHERE s.sender=session_bindings.sender 
 	}
 	return name, nil
 }
-
-// IdentityForHarnessKeyless is the row IdentityForHarness would pick for h,
-// returned only when that row carries no session key.
-func (b *Bus) IdentityForHarnessKeyless(h procs.Ref) (string, error) {
-	if h.Pid <= 0 {
-		return "", nil
-	}
-	cutoff, err := b.liveCutoff(b.db)
-	if err != nil {
-		return "", err
-	}
-	var name, key string
-	err = b.db.QueryRow("SELECT sender, session_key FROM sessions WHERE harness_pid=? AND harness_start=? AND instr(sender,'/')=0 AND heartbeat >= ? ORDER BY registered_at DESC, sender LIMIT 1",
-		h.Pid, h.Start, cutoff).Scan(&name, &key)
-	if errors.Is(err, sql.ErrNoRows) {
-		return "", nil
-	}
-	if err != nil {
-		return "", internal(err)
-	}
-	if key != "" {
-		return "", nil
-	}
-	return name, nil
-}

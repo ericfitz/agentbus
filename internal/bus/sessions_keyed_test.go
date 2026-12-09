@@ -356,8 +356,8 @@ func TestKeylessRegisterOverKeyedRowClearsKey(t *testing.T) {
 	if n := countRows(t, b, "SELECT count(*) FROM session_bindings WHERE session_key='K1'"); n != 0 {
 		t.Fatalf("binding for the old key survives: %d", n)
 	}
-	if name, err := b.IdentityForHarnessKeyless(h); err != nil || name != "repo" {
-		t.Fatalf("IdentityForHarnessKeyless = %q, %v", name, err)
+	if name, keyed, err := b.HarnessSession(h); err != nil || name != "repo" || keyed {
+		t.Fatalf("HarnessSession = %q, %v, %v", name, keyed, err)
 	}
 	if name, _ := b.IdentityForSessionKey("K1"); name != "" {
 		t.Fatalf("old key still resolves to %q", name)

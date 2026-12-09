@@ -8,6 +8,7 @@ import (
 
 	"github.com/ericfitz/agentbus/internal/bus"
 	"github.com/ericfitz/agentbus/internal/config"
+	"github.com/ericfitz/agentbus/internal/procs"
 )
 
 // Antigravity hook adapters (spec 4.3). Antigravity hooks resolve only by
@@ -85,7 +86,11 @@ func IdentityAntigravity(cfg *config.Config, hi HookInput, ok bool, out, warn io
 		agyInject(out, subagentNote(parent, subagentName("")))
 		return
 	}
-	if name, bound := bindSessionStart(b, hi.RootConversationID, cwd, hi.WorkspacePaths, hi.Source, warn); bound {
+	h, herr := findHarness()
+	if herr != nil {
+		h = procs.Ref{}
+	}
+	if name, bound := bindSessionStart(b, h, hi.RootConversationID, cwd, hi.WorkspacePaths, hi.Source, warn); bound {
 		agyInject(out, identityLineKeyed(name, hi.RootConversationID))
 	}
 }

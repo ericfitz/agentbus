@@ -69,12 +69,18 @@ func migrate(db *sql.DB, from int) error {
 	return nil
 }
 
+// migrateHook is a test seam: it is called with "enter" before a step's
+// transaction begins and with "locked" once the write lock is held.
+var migrateHook = func(string) {}
+
 func runMigration(ctx context.Context, conn *sql.Conn, v int, step func(*sql.Tx) error) error {
+	migrateHook("enter")
 	tx, err := conn.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
 	defer func() { _ = tx.Rollback() }()
+	migrateHook("locked")
 	var cur int
 	if err := tx.QueryRow("PRAGMA user_version").Scan(&cur); err != nil {
 		return err

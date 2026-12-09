@@ -1,7 +1,6 @@
 package bus
 
 import (
-	"context"
 	"database/sql"
 	"errors"
 	"io"
@@ -1878,43 +1877,66 @@ func TestMigrate16To17KeepsRunningV16Sessions(t *testing.T) {
 }
 
 // TestMigrate16To17TwoOpeners (#69): two processes opening one schema 16
-// file together both succeed and the step applies once. A raw connection
-// holds the write lock until both openers have signaled, so the overlap is
-// forced rather than hoped for.
+// file together both succeed and the step applies once. The overlap is
+// forced with migrateHook: the first opener to take the write lock is held
+// there until the other has entered the migration (it read user_version 16
+// and is about to wait for the lock), then released.
 func TestMigrate16To17TwoOpeners(t *testing.T) {
 	cfg := shapeV16(t)
-	holder := rawDB(t, cfg)
-	conn, err := holder.Conn(context.Background())
-	if err != nil {
-		t.Fatal(err)
+	var mu sync.Mutex
+	var firstLocked, entered int
+	secondEntered := make(chan struct{})
+	holdFirst := make(chan struct{})
+	migrateHook = func(stage string) {
+		mu.Lock()
+		switch stage {
+		case "enter":
+			entered++
+			if entered == 2 {
+				close(secondEntered)
+			}
+			mu.Unlock()
+		case "locked":
+			firstLocked++
+			first := firstLocked == 1
+			mu.Unlock()
+			if first {
+				<-holdFirst
+			}
+		default:
+			mu.Unlock()
+		}
 	}
-	defer func() { _ = conn.Close() }()
-	if _, err := conn.ExecContext(context.Background(), "BEGIN IMMEDIATE"); err != nil {
-		t.Fatal(err)
-	}
+	t.Cleanup(func() { migrateHook = func(string) {} })
 	var wg sync.WaitGroup
-	ready := make(chan struct{}, 2)
 	buses := make([]*Bus, 2)
 	errs := make([]error, 2)
 	for i := range buses {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			ready <- struct{}{}
 			buses[i], errs[i] = Open(cfg, slog.New(slog.NewTextHandler(io.Discard, nil)))
 		}()
 	}
-	<-ready
-	<-ready
-	if _, err := conn.ExecContext(context.Background(), "ROLLBACK"); err != nil {
-		t.Fatal(err)
+	select {
+	case <-secondEntered:
+	case <-time.After(30 * time.Second):
+		close(holdFirst)
+		t.Fatal("second opener never entered the migration")
 	}
+	close(holdFirst)
 	wg.Wait()
 	for i := range buses {
 		if errs[i] != nil {
 			t.Fatalf("opener %d: %v", i, errs[i])
 		}
 		t.Cleanup(func() { _ = buses[i].Close() })
+	}
+	mu.Lock()
+	n := entered
+	mu.Unlock()
+	if n != 2 {
+		t.Fatalf("entered = %d, want 2", n)
 	}
 	var uv int
 	if err := buses[0].db.QueryRow("PRAGMA user_version").Scan(&uv); err != nil || uv != 17 {
@@ -1926,7 +1948,7 @@ func TestMigrate16To17TwoOpeners(t *testing.T) {
 }
 
 // checkDrainSchema asserts the schema 17 end state the three starts share.
-func checkDrainSchema(t *testing.T, label string, b *Bus) {
+func checkDrainSchema(t *testing.T, label string, b *Bus, wantPhase string) {
 	t.Helper()
 	var uv, floor int
 	if err := b.db.QueryRow("PRAGMA user_version").Scan(&uv); err != nil || uv != 17 {
@@ -1937,7 +1959,7 @@ func checkDrainSchema(t *testing.T, label string, b *Bus) {
 	}
 	var rows int
 	var phase string
-	if err := b.db.QueryRow("SELECT count(*), coalesce(max(phase),'') FROM upgrade_drain").Scan(&rows, &phase); err != nil || rows != 1 || phase != "none" {
+	if err := b.db.QueryRow("SELECT count(*), coalesce(max(phase),'') FROM upgrade_drain").Scan(&rows, &phase); err != nil || rows != 1 || phase != wantPhase {
 		t.Fatalf("%s: upgrade_drain rows=%d phase=%q, %v", label, rows, phase, err)
 	}
 	if !hasObject(t, b.db, "table", "upgrade_participants") {
@@ -1976,13 +1998,31 @@ func TestSchema17FromThreeStarts(t *testing.T) {
 	}{{"fresh", fresh}, {"v16", v16}, {"dev17", dev}} {
 		for pass := 1; pass <= 2; pass++ {
 			b := reopenQuiet(t, tc.cfg)
-			checkDrainSchema(t, tc.name, b)
+			wantPhase := "none"
+			if pass == 2 {
+				wantPhase = "draining"
+			}
+			checkDrainSchema(t, tc.name, b, wantPhase)
 			if tc.name == "v16" {
 				if n := countRows(t, b, "SELECT count(*) FROM sessions WHERE sender='Old'"); n != 1 {
 					t.Fatalf("pass %d: session row lost", pass)
 				}
 				if n := countRows(t, b, "SELECT count(*) FROM messages WHERE content='kept'"); n != 1 {
 					t.Fatalf("pass %d: message lost", pass)
+				}
+			}
+			if pass == 1 {
+				mustExec(t, b.db, "UPDATE upgrade_drain SET phase='draining', drain_id=1, started_at=5, deadline_at=9, started_build='b'")
+				mustExec(t, b.db, "INSERT INTO upgrade_participants(sender,drain_dm_seq,ready_text) VALUES('Sam',7,'ok')")
+			} else {
+				var phase, build, text string
+				var id, started, deadline, dm int64
+				if err := b.db.QueryRow("SELECT phase, drain_id, started_at, deadline_at, started_build FROM upgrade_drain").Scan(&phase, &id, &started, &deadline, &build); err != nil ||
+					phase != "draining" || id != 1 || started != 5 || deadline != 9 || build != "b" {
+					t.Fatalf("%s: drain row changed: %q %d %d %d %q, %v", tc.name, phase, id, started, deadline, build, err)
+				}
+				if err := b.db.QueryRow("SELECT drain_dm_seq, ready_text FROM upgrade_participants WHERE sender='Sam'").Scan(&dm, &text); err != nil || dm != 7 || text != "ok" {
+					t.Fatalf("%s: participant changed: %d %q, %v", tc.name, dm, text, err)
 				}
 			}
 			if err := b.Close(); err != nil {
@@ -2019,7 +2059,8 @@ func TestMigrate16To17FailureRollsBack(t *testing.T) {
 	if err := db.QueryRow("PRAGMA user_version").Scan(&uv); err != nil || uv != 16 {
 		t.Fatalf("user_version after a failed step = %d, %v, want 16", uv, err)
 	}
-	if sessionKeyColumns(t, db) != 0 || hasObject(t, db, "table", "session_bindings") || hasObject(t, db, "table", "hook_handoffs") {
+	if sessionKeyColumns(t, db) != 0 || hasObject(t, db, "table", "session_bindings") || hasObject(t, db, "table", "hook_handoffs") ||
+		hasObject(t, db, "table", "upgrade_drain") || hasObject(t, db, "table", "upgrade_participants") {
 		t.Fatal("a failed step left schema 17 objects behind")
 	}
 	restore()

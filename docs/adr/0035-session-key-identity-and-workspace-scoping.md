@@ -1,0 +1,68 @@
+# ADR 0035: session-key identity and workspace scoping
+
+Status: Accepted (approved by Eric 2026-12-08, after `gpt-security-reviewer`'s revised review). Amends ADR 0014 (wait replacement), ADR 0017 (identity from harness process), ADR 0022 (restore row), and ADR 0025 (one top-level name per process).
+
+## Context
+
+`agentbus` runs locally under one OS user with no daemon or network listener; every local agent acts with that user's identity. Names, DM channels, and conversation IDs route and group messages; they are not security principals. Any agent may choose a display name, select another project, or read and write any channel, by design.
+
+`agentbus` derives an agent's default identity from its repository (`.local/agentbus.json` or the directory name), so agents run in parallel across repositories and agents sharing one repository get distinct names (`repo`, `repo2`, …).
+
+Two assumptions tie every session to OS process identity today:
+1. **MCP server startup directory:** `agentbus mcp` calls `os.Getwd()` once to find `defaultContext` and `.local/agentbus.json`. This fails when the server starts outside the workspace (`$HOME`, a plugin directory) or serves several workspaces.
+2. **Parent PID correlation (`procs.FindHarness`, ADR 0017):** hooks and `agentbus wait` find their session through the first non-shell ancestor PID (`harness_pid`, `harness_start`). This:
+   - does not survive restarts or resumes (`--resume`, `agy -r`), which get a new PID;
+   - bumps a fast crash-and-restart to `repo2`, because the dead process's `owner` still holds `repo` for the 30-second heartbeat window;
+   - breaks when several conversations share one process (multi-chat desktop and IDE apps such as Antigravity 2.0 and Antigravity IDE): hooks check the wrong inbox and `acquireWaitLock` kills sibling waits.
+
+Antigravity (`conversationId`, `rootConversationId`, `cwd`, `workspacePaths`), Claude Code (`session_id`, `cwd`, `source`), and Codex (`session_id`, `cwd`, `source`) already supply stable conversation IDs and workspace directories in hook stdin.
+
+The full design is in [2026-12-08-session-key-and-antigravity-design.md](../superpowers/specs/2026-12-08-session-key-and-antigravity-design.md).
+
+## Decision
+
+### Human decisions (Eric, 2026-12-08)
+
+1. **Correlate sessions by the harness conversation ID (`session_key`) plus workspace binding (Path B)**, so each conversation keeps its repo identity and `.local/agentbus.json` across parallel projects, restarts, resumes, and `/clear`.
+2. **Keep `harness_pid` / `harness_start` as the fallback for Grok Build** (and other keyless callers), because Grok ignores `SessionStart` hook output and registers through a shell rule without a key.
+3. **Keep `watchHarness` and per-identity `waitPidfile` supervision** in `agentbus wait` (exit 4 when the parent dies, exit 3 on same-identity replacement), and remove cross-identity wait killing by harness PID.
+4. **Models learn their conversation ID from `SessionStart`:** the hook injects the validated `session_key` and the identity name (both restricted character sets) into the instruction, and the model passes `session_key` to `register`. The workspace path stays out of the instruction and travels through `hook_handoffs`, now keyed by `session_key` so tabs sharing one process get separate handoffs.
+5. **Upgrade in place:** the schema 17 migration is additive and runs on first open with no drain check and no `reset_generation` bump; running schema 16 agents keep working as keyless sessions until restarted. A `min_compatible_schema` meta value lets later breaking changes tell running processes to restart. A coordinated drain-and-restart protocol is deferred to a GitHub issue.
+6. **Drop the security machinery the revised review withdrew:** no `os.OpenRoot` confinement for workspace files, no special bounded stdin reader (hooks keep the existing reader and 500ms deadline), and no fixed-prose rule beyond keeping repository paths out of instructions. Exact handler matching and validate-before-mutate stay as correctness properties.
+
+### Proposed implementation rulings
+
+1. **Schema 17:**
+   - `sessions` gains `session_key TEXT NOT NULL DEFAULT ''` and `binding_epoch INTEGER NOT NULL DEFAULT 0`, with a partial unique index allowing at most one top-level row per non-empty `session_key`:
+     ```sql
+     CREATE UNIQUE INDEX IF NOT EXISTS sessions_live_session_key
+       ON sessions(session_key)
+       WHERE session_key <> '' AND instr(sender, '/') = 0;
+     ```
+   - `session_bindings(session_key PRIMARY KEY, sender, owner, binding_epoch, updated_at)` remembers the latest top-level identity and epoch per key across clean exits (pruned after `cursor_idle_hours`; cleared by `ResetAll`).
+   - `hook_handoffs(session_key PRIMARY KEY, harness_pid, harness_start, authorized_root, rel_cwd, suggested_name, source, created_at, expires_at)` carries `SessionStart` metadata to `register` (5-minute TTL). `harness_pid` / `harness_start` are plain columns used to recognize `/clear` on single-conversation CLIs.
+   - `meta.min_compatible_schema = 16`. From schema 17 on, `Open()` accepts a newer database when `min_compatible_schema` is at or below the binary's schema, and a running process whose schema falls below it stops serving and asks for a restart.
+
+2. **`register` parameters:** `register` accepts optional `session_key` and `cwd`; `subscribe` / `unsubscribe` accept optional `cwd`, defaulting to the directory recorded at `register`. With `session_key` and a handoff row, `register` takes the root and (when `name` is omitted) the name from the row; an explicit `cwd` overrides the root. Without a key, `register` behaves as today. `.local/agentbus.json` is found with the existing `repoconfig.Find` from the session's directory; persistent subscribe/unsubscribe validate before changing the bus or the file.
+
+3. **Registration, restart, `/clear`, and tabs:**
+   - **Restart / crash reclaim:** a live non-TUI top-level row with the same key is reused (owner updated, `binding_epoch` incremented in `sessions` and `session_bindings`), keeping its subscriptions and inbox.
+   - **Stale-owner fencing:** keyed `sessionRow`s (ADR 0022) carry `sessionKey` and `bindingEpoch`; `restore()` re-inserts only while `session_bindings` still matches `(session_key, owner, binding_epoch)`, and otherwise forgets the row.
+   - **Resume after clean exit (`agy -r`, `claude --resume`):** `SessionStart` finds the key in live `sessions`, then `session_bindings`, and suggests that name when free.
+   - **`/clear` and `/new` on single-conversation CLIs (`claude`, `codex`, `agy`):** recognized by `source == "clear"` (Claude Code, Codex) or by a new key arriving from a process that holds a live keyed row under another key (`agy`). `register` keeps the process's name, retires the predecessor's binding (bumping its epoch), and leaves other processes alone.
+   - **Tabs sharing one process (ADR 0025 decision 8 amendment):** different keys coexist as distinct top-level sessions (`repo-a` and `repo-b`, or `repo-a` and `repo-a2`) with independent cursors, names, and waits. Telling `/clear` apart from a new tab in such apps is unverified and is on the desktop/IDE check list.
+   - **Subagents** never write `hook_handoffs` or `session_bindings` and never trigger reclaim or `/clear`.
+
+4. **In-place migration and mixed versions:** the DDL, `min_compatible_schema`, and `user_version = 17` commit in one `BEGIN IMMEDIATE` transaction that re-checks `user_version`, so simultaneous openers serialize and an interrupted migration rolls back. Running schema 16 processes keep their rows and register keyless rows (the new columns' defaults cannot collide with the partial index). A schema 16 binary started afterward is refused at `Open()`, which `brew upgrade` / `scoop update` make moot by replacing the binary on disk.
+
+5. **Hook resolution and waits:**
+   - Claude Code and Codex hooks resolve by `session_key`, falling back to the harness-PID lookup only when the row found that way is keyless, so agents running before the upgrade keep their `stop-hook` and `unpark`. Antigravity hooks resolve only by key. Grok Build and manual shell use keep the PID / `cwd` lookup.
+   - `acquireWaitLock` stops killing other identities' waits by harness PID. Protocol and skill text tell agents to pass `-as <your as>` to `agentbus wait` and `agentbus park`; both still work without it.
+
+## Consequences
+
+- Parallel agents work the same way across terminals, `tmux` panes, and shared-process desktop and IDE apps (`repo-a`, `repo-b`, `repo-a2`), with independent waits, cursors, and repo configs.
+- Restarts, resumes, compactions, and `/clear` keep the intended display name, and no repository path appears in model instructions.
+- Upgrading the binary does not interrupt running agents; they gain keyed behavior on their next restart.
+- Grok Build keeps working through the harness-PID fallback.
+- A later breaking schema change has a mechanism (`min_compatible_schema`) to make running processes restart.

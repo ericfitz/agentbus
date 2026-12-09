@@ -175,7 +175,7 @@ func result(v any, err error) (*mcp.CallToolResult, any, error) {
 
 // NewServer registers every tool on a server without a transport.
 func NewServer(b *bus.Bus, cfg config.Config) *mcp.Server {
-	return newServer(b, cfg, nil)
+	return newServer(context.Background(), b, cfg, nil)
 }
 
 // defaultContextFor computes register's default context from os.Getwd's
@@ -394,9 +394,10 @@ func unparkOnToolCall(b *bus.Bus, log *slog.Logger) mcp.Middleware {
 	}
 }
 
-// newServer is NewServer plus an optional logger, used by Run so a Getwd
+// newServer is NewServer plus an exit context (a canceled exit ends any
+// waiting receive) and an optional logger, used by Run so a Getwd
 // failure is recorded in the log instead of silently defaulting.
-func newServer(b *bus.Bus, cfg config.Config, log *slog.Logger) *mcp.Server {
+func newServer(exit context.Context, b *bus.Bus, cfg config.Config, log *slog.Logger) *mcp.Server {
 	s := mcp.NewServer(&mcp.Implementation{Name: "agentbus", Version: Version}, nil)
 	// Claude Code lists MCP prompts as slash commands (/agentbus:config), so
 	// this is the in-harness bootstrap with no files written; Codex does not
@@ -632,7 +633,17 @@ func newServer(b *bus.Bus, cfg config.Config, log *slog.Logger) *mcp.Server {
 		})
 	mcp.AddTool(s, &mcp.Tool{Name: "receive", Description: "Agentbus: receive new messages on your subscribed channels. Pass ack with the batch token from your previous receive to acknowledge it; an unacknowledged batch is redelivered. wait_seconds (up to receive_max_wait_seconds) waits for messages when none are available; a larger value is rejected, and three consecutive empty waited receives return a polling error. To wait longer, run `agentbus wait` in a background shell instead of calling receive again. Messages delivered through a tag subscription carry matched_tags. tags/ in expired means your tag subscriptions lapsed from inactivity; re-subscribe with tags or re-register."},
 		func(ctx context.Context, req *mcp.CallToolRequest, in receiveIn) (*mcp.CallToolResult, any, error) {
-			return result(b.Receive(in.As, in.ReceiveInput))
+			// A drained server cancels exit; the wait must end with it.
+			wctx, stop := context.WithCancel(ctx)
+			defer stop()
+			go func() {
+				select {
+				case <-exit.Done():
+					stop()
+				case <-wctx.Done():
+				}
+			}()
+			return result(b.ReceiveContext(wctx, in.As, in.ReceiveInput))
 		})
 	mcp.AddTool(s, &mcp.Tool{Name: "history", Description: "Agentbus: read a channel's retained messages by sequence range without touching your cursor. tags filters to messages carrying all of the given tags; a tag ending in * matches every tag with that prefix (env:*)."},
 		func(ctx context.Context, req *mcp.CallToolRequest, in historyIn) (*mcp.CallToolResult, any, error) {
@@ -776,7 +787,7 @@ func Run(ctx context.Context, cfg config.Config) error {
 	}()
 	defer cancel()
 	log.Info("agentbus mcp started", "version", Version, "config", cfg.Path, "data", cfg.DataDirectory)
-	err = newServer(b, cfg, log).Run(ctx, &mcp.StdioTransport{})
+	err = newServer(ctx, b, cfg, log).Run(ctx, &mcp.StdioTransport{})
 	if eerr := b.EndSessions(); eerr != nil {
 		log.Warn("end sessions failed", "err", eerr)
 	}

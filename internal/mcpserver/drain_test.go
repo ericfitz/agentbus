@@ -157,3 +157,54 @@ func TestWatchDrain(t *testing.T) {
 		}
 	})
 }
+
+// A drained server blocked inside receive with wait_seconds must exit on the
+// linger rule, not when the wait ends (up to receive_max_wait_seconds later).
+func TestDrainedServerExitsWhileReceiveWaits(t *testing.T) {
+	dir := t.TempDir()
+	writeConfig(t, dir, `{}`)
+	cfg := config.Default()
+	cfg.DataDirectory = dir
+	hb, err := bus.Open(cfg, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = hb.Close() })
+	p := spawn(t, dir)
+	if _, e := p.call(t, "register", map[string]any{"name": "Sam"}); e != "" {
+		t.Fatal(e)
+	}
+	if _, _, err := hb.StartDrain("1"); err != nil {
+		t.Fatal(err)
+	}
+	if _, e := p.call(t, "send", map[string]any{"as": "Sam", "channel": bus.DMChannel(bus.CoordinatorName), "content": "ready"}); e != "" {
+		t.Fatal(e)
+	}
+	if st, err := hb.ForceDrain(); err != nil || st.Phase != bus.DrainFinal {
+		t.Fatalf("%+v %v", st, err)
+	}
+	out, e := p.call(t, "receive", map[string]any{"as": "Sam"}) // hands out the final DM
+	if e != "" {
+		t.Fatal(e)
+	}
+	batch, _ := out["batch"].(string)
+	if batch == "" {
+		t.Fatalf("no batch token: %v", out)
+	}
+	exited := make(chan struct{})
+	go func() {
+		_ = p.cs.Wait()
+		close(exited)
+	}()
+	// Acks the final DM and then waits the full 60 s for more.
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
+		defer cancel()
+		_, _ = p.cs.CallTool(ctx, &mcp.CallToolParams{Name: "receive", Arguments: map[string]any{"as": "Sam", "ack": batch, "wait_seconds": 60}})
+	}()
+	select {
+	case <-exited:
+	case <-time.After(25 * time.Second):
+		t.Fatal("the drained server was still running 25 s after its final DM was read, with a receive wait in flight")
+	}
+}

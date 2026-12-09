@@ -1,6 +1,7 @@
 package bus
 
 import (
+	"context"
 	"database/sql"
 	"errors"
 	"fmt"
@@ -224,6 +225,12 @@ func tokenIncludesOwn(token string) bool {
 }
 
 func (b *Bus) Receive(as string, in ReceiveInput) (ReceiveResult, error) {
+	return b.ReceiveContext(context.Background(), as, in)
+}
+
+// ReceiveContext is Receive whose wait_seconds wait ends early, with ctx.Err(),
+// when ctx is canceled (a drained MCP server must not stay up inside a wait).
+func (b *Bus) ReceiveContext(ctx context.Context, as string, in ReceiveInput) (ReceiveResult, error) {
 	if err := b.auth(b.db, as); err != nil {
 		return ReceiveResult{}, err
 	}
@@ -266,7 +273,11 @@ func (b *Bus) Receive(as string, in ReceiveInput) (ReceiveResult, error) {
 			return res, nil
 		}
 		in.Ack = "" // applied on the first pass only
-		time.Sleep(receivePollInterval)
+		select {
+		case <-ctx.Done():
+			return ReceiveResult{}, ctx.Err()
+		case <-time.After(receivePollInterval):
+		}
 	}
 }
 

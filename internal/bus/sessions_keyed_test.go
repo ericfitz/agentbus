@@ -39,7 +39,7 @@ func handoffCount(t *testing.T, b *Bus, key string) int {
 
 func putHandoff(t *testing.T, b *Bus, key string) HookHandoff {
 	t.Helper()
-	if err := b.PutHookHandoff(HookHandoff{SessionKey: key, AuthorizedRoot: "/r", SuggestedName: "repo", Harness: procs.Ref{Pid: 1, Start: 1}}); err != nil {
+	if err := b.PutHookHandoff(HookHandoff{SessionKey: key, AuthorizedRoot: testRoot(), SuggestedName: "repo", Harness: procs.Ref{Pid: 1, Start: 1}}); err != nil {
 		t.Fatal(err)
 	}
 	h, ok, err := b.HookHandoffFor(key)

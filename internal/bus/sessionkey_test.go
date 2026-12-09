@@ -2,6 +2,7 @@ package bus
 
 import (
 	"errors"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -23,8 +24,16 @@ func TestValidSessionKey(t *testing.T) {
 	}
 }
 
+// testRoot is an absolute path on every OS; "/r" has no volume on Windows.
+func testRoot() string {
+	if runtime.GOOS == "windows" {
+		return `C:\r`
+	}
+	return "/r"
+}
+
 func goodHandoff() HookHandoff {
-	return HookHandoff{SessionKey: "K1", AuthorizedRoot: "/r", RelCwd: "sub/dir", SuggestedName: "Sam", Source: "resume", Harness: procs.Ref{Pid: 42, Start: 7}}
+	return HookHandoff{SessionKey: "K1", AuthorizedRoot: testRoot(), RelCwd: "sub/dir", SuggestedName: "Sam", Source: "resume", Harness: procs.Ref{Pid: 42, Start: 7}}
 }
 
 func TestHookHandoffLifecycle(t *testing.T) {

@@ -41,11 +41,13 @@ func normalizeVersion(v string) string {
 }
 
 type registerIn struct {
-	Name    string `json:"name" jsonschema:"persistent identity name, for example Sam"`
-	Parent  string `json:"parent,omitempty" jsonschema:"display name of the parent identity when registering a subagent"`
-	Context string `json:"context,omitempty" jsonschema:"repository hint; defaults to the working directory basename"`
-	Resume  *bool  `json:"resume,omitempty" jsonschema:"default true; false drops this name's existing subscriptions, inbox included, so only messages sent after this register are delivered"`
-	Rename  bool   `json:"rename,omitempty" jsonschema:"true to replace this session's current top-level name with name; without it such a register is refused"`
+	Name       string `json:"name,omitempty" jsonschema:"persistent identity name, for example Sam; may be omitted when session_key names a hook handoff that carries one"`
+	Parent     string `json:"parent,omitempty" jsonschema:"display name of the parent identity when registering a subagent"`
+	Context    string `json:"context,omitempty" jsonschema:"repository hint; defaults to the working directory basename"`
+	Resume     *bool  `json:"resume,omitempty" jsonschema:"default true; false drops this name's existing subscriptions, inbox included, so only messages sent after this register are delivered"`
+	Rename     bool   `json:"rename,omitempty" jsonschema:"true to replace this session's current top-level name with name; without it such a register is refused"`
+	Cwd        string `json:"cwd,omitempty" jsonschema:"absolute project directory whose .local/agentbus.json supplies this session's channels; overrides the hook handoff's directory"`
+	SessionKey string `json:"session_key,omitempty" jsonschema:"the conversation ID the SessionStart hook injected; pass it exactly as given"`
 }
 
 // asIn field is deliberately omitempty even though every non-register tool
@@ -66,12 +68,14 @@ type subscribeIn struct {
 	From       string   `json:"from,omitempty" jsonschema:"now (default) or oldest"`
 	Persistent bool     `json:"persistent,omitempty" jsonschema:"also add the channel to this repository's .local/agentbus.json so register subscribes it in later sessions"`
 	Tags       []string `json:"tags,omitempty" jsonschema:"instead of channel: 1-10 tags or prefix patterns (a tag ending in * matches every tag with that prefix: env:*) that must all match a message for it to be delivered (an AND set); subscribe again with another set for OR"`
+	Cwd        string   `json:"cwd,omitempty" jsonschema:"absolute project directory for persistent=true; defaults to the directory recorded at register"`
 }
 type unsubscribeIn struct {
 	As         string   `json:"as,omitempty"`
 	Channel    string   `json:"channel,omitempty"`
 	Persistent bool     `json:"persistent,omitempty" jsonschema:"also remove the channel from this repository's .local/agentbus.json"`
 	Tags       []string `json:"tags,omitempty" jsonschema:"instead of channel: 1-10 tags or prefix patterns (a tag ending in * matches every tag with that prefix: env:*) that must all match a message for it to be delivered (an AND set); subscribe again with another set for OR"`
+	Cwd        string   `json:"cwd,omitempty" jsonschema:"absolute project directory for persistent=true; defaults to the directory recorded at register"`
 }
 type sendIn struct {
 	As string `json:"as,omitempty"`
@@ -279,25 +283,6 @@ func applyPersistent(b *bus.Bus, cwd string, reg *bus.Registration) {
 	}
 }
 
-// persistFile returns the repository file for persistent subscribe and
-// unsubscribe: the nearest .local/agentbus.json above cwd, or a new one at
-// the nearest git root (identity = that directory's basename) when none
-// exists. Outside a git repository it fails.
-func persistFile(cwd string) (*repoconfig.File, error) {
-	f, err := repoconfig.Find(cwd)
-	if err != nil || f != nil {
-		return f, err
-	}
-	for dir := cwd; ; dir = filepath.Dir(dir) {
-		if _, err := os.Stat(filepath.Join(dir, ".git")); err == nil {
-			return repoconfig.Create(dir, filepath.Base(dir))
-		}
-		if filepath.Dir(dir) == dir || dir == "" {
-			return nil, errors.New("not inside a git repository; nothing to persist to")
-		}
-	}
-}
-
 // persistErr wraps a repo-file problem in the bus's error envelope so the
 // agent sees the same {code,message,retryable} shape as every other failure.
 // A filesystem failure (unreadable or unwritable file) is internal and
@@ -398,21 +383,71 @@ func newServer(b *bus.Bus, cfg config.Config, log *slog.Logger) *mcp.Server {
 	s.AddReceivingMiddleware(wrapSchemaErrorsInEnvelope, unparkOnToolCall(b, log))
 	cwd, err := os.Getwd()
 	defaultContext := defaultContextFor(cwd, err, log)
+	dirs := &projectDirs{}
+	// prepPersist validates a persistent subscribe or unsubscribe up to the
+	// point of changing anything: the directory (explicit cwd, else the one
+	// recorded at register for as, else where the server started), the
+	// channel or tag names, and the repository file.
+	prepPersist := func(explicit, as, channel string, tags []string) (persistTarget, error) {
+		dir := explicit
+		if dir == "" {
+			if d, ok := dirs.get(as); ok {
+				dir = d
+			} else {
+				dir = cwd
+			}
+		}
+		if err := validDir(dir); err != nil {
+			return persistTarget{}, err
+		}
+		if channel != "" {
+			if err := bus.ChannelNameRule(channel); err != nil {
+				return persistTarget{}, &bus.Error{Code: "validation", Message: fmt.Sprintf("channel %q: %v", channel, err)}
+			}
+		} else if _, err := bus.NormalizeTagPatterns(tags); err != nil {
+			return persistTarget{}, err
+		}
+		f, createAt, err := locatePersistFile(dir)
+		return persistTarget{f: f, createAt: createAt}, err
+	}
 
-	mcp.AddTool(s, &mcp.Tool{Name: "register", Description: "Agentbus: register your identity for this session. Idempotent: calling it again from the same session returns the same name. Subscribes you to the repository's persistent chat channels (.local/agentbus.json; default general) and reports them in subscribed. Memory channels are never pushed to you: they are returned in memory_channels for you to search, and register drops any memory subscription you still hold. A tasks or tasks/... entry in the file is skipped (task lists are no longer a default) and reported in ignored_channels; remove it from the file yourself, and subscribe to the effort list you are working on if any. Returns the display name to pass as `as` on every other Agentbus call, plus pending message counts if the name was resumed and the other live identities in others. Also creates your direct-message inbox dm/<as>, which receive reads like any subscribed channel. Also applies the file's tag_subscriptions (sets of tags to follow across channels) and reports them in tag_subscriptions. Also returns the repository's own approved tags (.local/agentbus.json tags) in repo_tags, and entries that are not valid tags in ignored_tags; use repo_tags and the using-agentbus vocabulary before inventing a tag. A subagent must pass parent: a register under a new top-level name while this session holds one is refused unless rename=true, which ends the previous name. Names held by the human TUI are refused. After relying on a memory call memory_feedback with USED; correct a wrong memory with edit_memory, or flag it INCORRECT when you do not know the right answer."},
+	mcp.AddTool(s, &mcp.Tool{Name: "register", Description: "Agentbus: register your identity for this session. Idempotent: calling it again from the same session returns the same name. Subscribes you to the repository's persistent chat channels (.local/agentbus.json; default general) and reports them in subscribed. Memory channels are never pushed to you: they are returned in memory_channels for you to search, and register drops any memory subscription you still hold. A tasks or tasks/... entry in the file is skipped (task lists are no longer a default) and reported in ignored_channels; remove it from the file yourself, and subscribe to the effort list you are working on if any. Returns the display name to pass as `as` on every other Agentbus call, plus pending message counts if the name was resumed and the other live identities in others. Pass session_key exactly as the SessionStart hook gave it; when a hook handoff exists for it, name may be omitted and the repository directory comes from the handoff. Pass cwd (an absolute directory) when you have no handoff and your project is not where this server started. Also creates your direct-message inbox dm/<as>, which receive reads like any subscribed channel. Also applies the file's tag_subscriptions (sets of tags to follow across channels) and reports them in tag_subscriptions. Also returns the repository's own approved tags (.local/agentbus.json tags) in repo_tags, and entries that are not valid tags in ignored_tags; use repo_tags and the using-agentbus vocabulary before inventing a tag. A subagent must pass parent: a register under a new top-level name while this session holds one is refused unless rename=true, which ends the previous name. Names held by the human TUI are refused. After relying on a memory call memory_feedback with USED; correct a wrong memory with edit_memory, or flag it INCORRECT when you do not know the right answer."},
 		func(ctx context.Context, req *mcp.CallToolRequest, in registerIn) (*mcp.CallToolResult, any, error) {
-			if in.Name != "" && in.Name == cfg.TUIName {
-				return nil, nil, &bus.Error{Code: "validation", Message: fmt.Sprintf("name %q is the human TUI identity (tui_name); register under another name, e.g. %q", in.Name, in.Name+"-home")}
+			if in.Cwd != "" {
+				if err := validDir(in.Cwd); err != nil {
+					return nil, nil, err
+				}
+			}
+			// A hook handoff may supply the name and the project directory;
+			// read it before the name checks so they run on the resolved name.
+			// A subagent never reads or consumes one.
+			name := in.Name
+			var ho bus.HookHandoff
+			var hasHO bool
+			if in.Parent == "" && in.SessionKey != "" {
+				if !bus.ValidSessionKey(in.SessionKey) {
+					return nil, nil, &bus.Error{Code: "validation", Message: "invalid session_key: 1-128 characters of A-Z, a-z, 0-9, _ and -"}
+				}
+				var err error
+				if ho, hasHO, err = b.HookHandoffFor(in.SessionKey); err != nil {
+					return nil, nil, err
+				}
+				if hasHO && name == "" {
+					name = ho.SuggestedName
+				}
+			}
+			if name != "" && name == cfg.TUIName {
+				return nil, nil, &bus.Error{Code: "validation", Message: fmt.Sprintf("name %q is the human TUI identity (tui_name); register under another name, e.g. %q", name, name+"-home")}
 			}
 			// Any name a live TUI holds is the human's too, whatever -as or
 			// -config it was started with (ADR 0025 decision 9).
 			if in.Parent == "" {
-				tui, err := b.LiveTUISession(in.Name)
+				tui, err := b.LiveTUISession(name)
 				if err != nil {
 					return nil, nil, err
 				}
 				if tui {
-					return nil, nil, &bus.Error{Code: "validation", Message: fmt.Sprintf("name %q is held by a running TUI (the human); register under another name, e.g. %q", in.Name, in.Name+"-home")}
+					return nil, nil, &bus.Error{Code: "validation", Message: fmt.Sprintf("name %q is held by a running TUI (the human); register under another name, e.g. %q", name, name+"-home")}
 				}
 			}
 			if in.Rename && in.Parent != "" {
@@ -421,20 +456,44 @@ func newServer(b *bus.Bus, cfg config.Config, log *slog.Logger) *mcp.Server {
 			if in.Context == bus.TUIContext {
 				return nil, nil, &bus.Error{Code: "validation", Message: fmt.Sprintf("context %q is reserved for agentbus tui; pass another context or omit it", bus.TUIContext)}
 			}
+			// Project directory: an explicit cwd, else the handoff's, else (for
+			// a subagent) its parent's, else where this server started.
+			dir, ctxDefault := cwd, defaultContext
+			switch {
+			case in.Cwd != "":
+				dir = in.Cwd
+			case hasHO:
+				dir = filepath.Join(ho.AuthorizedRoot, ho.RelCwd)
+			case in.Parent != "":
+				if d, ok := dirs.get(in.Parent); ok {
+					dir = d
+				}
+			}
+			if dir != cwd {
+				ctxDefault = defaultContextFor(dir, nil, log)
+			}
 			c := in.Context
 			if c == "" {
-				c = defaultContext
+				c = ctxDefault
 			}
 			resume := in.Resume == nil || *in.Resume
-			var harness, harnessVersion string
+			opts := bus.RegisterOptions{Name: name, Parent: in.Parent, Context: c, Resume: resume, Rename: in.Rename, SessionKey: in.SessionKey}
 			if ci := req.ClientInfo(); ci != nil {
-				harness, harnessVersion = ci.Name, ci.Version
+				opts.Harness, opts.HarnessVersion = ci.Name, ci.Version
 			}
-			reg, err := b.RegisterWithClient(in.Name, in.Parent, c, resume, in.Rename, harness, harnessVersion)
+			if hasHO {
+				opts.ConsumeHandoff = ho.CreatedAt
+				if ho.Harness == b.Harness() {
+					opts.Clear = ho.Source == "clear"
+					opts.ClearOnNewKey = noSourceSingleConversationCLI(harnessComm(b.Harness().Pid))
+				}
+			}
+			reg, err := b.RegisterSession(opts)
 			if err != nil {
 				return nil, nil, err
 			}
-			applyPersistent(b, cwd, &reg)
+			dirs.set(reg.Sender, dir)
+			applyPersistent(b, dir, &reg)
 			return result(reg, nil)
 		})
 	mcp.AddTool(s, &mcp.Tool{Name: "create_channel", Description: "Agentbus: create a named channel of kind ordinary or memory. Idempotent when the kind matches. A name prefixed general/, memory/, or tasks/ implies its kind; a task list is tasks/<effort>, created by whoever starts the effort. A project's chat and memory channels are general/<repo> and memory/<repo>. Maintenance deletes a non-default channel that holds no messages and has no live subscriber, and send does not recreate it, so create a channel right before its first send."},
@@ -450,6 +509,16 @@ func newServer(b *bus.Bus, cfg config.Config, log *slog.Logger) *mcp.Server {
 			if (in.Channel == "") == (len(in.Tags) == 0) {
 				return nil, nil, &bus.Error{Code: "validation", Message: "pass channel or tags, not both"}
 			}
+			// persistent=true validates everything, and locates the repository
+			// file, before the bus or the file changes, so a bad request
+			// changes neither.
+			var tgt persistTarget
+			if in.Persistent {
+				var err error
+				if tgt, err = prepPersist(in.Cwd, in.As, in.Channel, in.Tags); err != nil {
+					return nil, nil, err
+				}
+			}
 			if len(in.Tags) > 0 {
 				if err := b.SubscribeTags(in.As, in.Tags); err != nil {
 					return nil, nil, err
@@ -457,9 +526,9 @@ func newServer(b *bus.Bus, cfg config.Config, log *slog.Logger) *mcp.Server {
 				norm, _ := bus.NormalizeTagPatterns(in.Tags)
 				out := map[string]any{"subscribed_tags": norm}
 				if in.Persistent {
-					f, err := persistFile(cwd)
+					f, err := tgt.file()
 					if err != nil {
-						return nil, nil, persistErr(err)
+						return nil, nil, err
 					}
 					if _, err := f.AddTagSet(in.Tags); err != nil {
 						return nil, nil, persistErr(err)
@@ -473,9 +542,9 @@ func newServer(b *bus.Bus, cfg config.Config, log *slog.Logger) *mcp.Server {
 			}
 			out := map[string]any{"subscribed": in.Channel}
 			if in.Persistent {
-				f, err := persistFile(cwd)
+				f, err := tgt.file()
 				if err != nil {
-					return nil, nil, persistErr(err)
+					return nil, nil, err
 				}
 				if _, err := f.AddChannel(in.Channel); err != nil {
 					return nil, nil, persistErr(err)
@@ -489,6 +558,13 @@ func newServer(b *bus.Bus, cfg config.Config, log *slog.Logger) *mcp.Server {
 			if (in.Channel == "") == (len(in.Tags) == 0) {
 				return nil, nil, &bus.Error{Code: "validation", Message: "pass channel or tags, not both"}
 			}
+			var tgt persistTarget
+			if in.Persistent {
+				var err error
+				if tgt, err = prepPersist(in.Cwd, in.As, in.Channel, in.Tags); err != nil {
+					return nil, nil, err
+				}
+			}
 			if len(in.Tags) > 0 {
 				if err := b.UnsubscribeTags(in.As, in.Tags); err != nil {
 					return nil, nil, err
@@ -496,9 +572,9 @@ func newServer(b *bus.Bus, cfg config.Config, log *slog.Logger) *mcp.Server {
 				norm, _ := bus.NormalizeTagPatterns(in.Tags)
 				out := map[string]any{"unsubscribed_tags": norm}
 				if in.Persistent {
-					f, err := persistFile(cwd)
+					f, err := tgt.file()
 					if err != nil {
-						return nil, nil, persistErr(err)
+						return nil, nil, err
 					}
 					if _, err := f.RemoveTagSet(in.Tags); err != nil {
 						return nil, nil, persistErr(err)
@@ -512,9 +588,9 @@ func newServer(b *bus.Bus, cfg config.Config, log *slog.Logger) *mcp.Server {
 			}
 			out := map[string]any{"unsubscribed": in.Channel}
 			if in.Persistent {
-				f, err := persistFile(cwd)
+				f, err := tgt.file()
 				if err != nil {
-					return nil, nil, persistErr(err)
+					return nil, nil, err
 				}
 				if _, err := f.RemoveChannel(in.Channel); err != nil {
 					return nil, nil, persistErr(err)

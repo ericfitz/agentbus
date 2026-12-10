@@ -47,10 +47,7 @@ func (b *Bus) upgradeStop(as string) bool {
 	if !guarded {
 		return false
 	}
-	if b.advanceDrain() != nil {
-		return false
-	}
-	r, err := readDrainRow(b.db)
+	r, err := b.advanceDrain()
 	if err != nil || r.finalAt == 0 {
 		return false
 	}
@@ -77,10 +74,7 @@ func (b *Bus) upgradeStop(as string) bool {
 // participant that has replied ready; or a drain has a final_at and the live
 // row of as was registered at or before it (an old row).
 func (b *Bus) DrainSilencesStop(as string) bool {
-	if b.advanceDrain() != nil {
-		return false
-	}
-	r, err := readDrainRow(b.db)
+	r, err := b.advanceDrain()
 	if err != nil {
 		return false
 	}

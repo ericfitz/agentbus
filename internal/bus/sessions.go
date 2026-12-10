@@ -263,7 +263,7 @@ func (b *Bus) RegisterSession(o RegisterOptions) (Registration, error) {
 	}
 	// A drain that is due moves on before the gate reads it, so a stale
 	// drain nobody polled does not refuse a register.
-	if err := b.advanceDrain(); err != nil {
+	if _, err := b.advanceDrain(); err != nil {
 		return Registration{}, err
 	}
 	now := b.nowMs()

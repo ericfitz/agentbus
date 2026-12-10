@@ -50,8 +50,8 @@ func (b *Bus) dmReadable(as, channel string) bool {
 // meaning (mirrors Subscribe's "now" cursor).
 func (b *Bus) ensureInbox(tx *sql.Tx, display string, now, cursor int64) error {
 	ch := DMChannel(display)
-	if _, err := tx.Exec("INSERT OR IGNORE INTO channels(name,kind,created_seq,evicted_before_seq) VALUES(?,'ordinary',(SELECT coalesce(max(seq),0) FROM messages),0)", ch); err != nil {
-		return internal(err)
+	if err := ensureOrdinaryChannel(tx, ch); err != nil {
+		return err
 	}
 	if _, err := tx.Exec("INSERT OR IGNORE INTO subscriptions(sender,channel,cursor_seq,last_activity) VALUES(?,?,?,?)", display, ch, cursor, now); err != nil {
 		return internal(err)

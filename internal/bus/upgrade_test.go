@@ -1949,3 +1949,177 @@ func TestKeylessRestartRefusedForKeyedParticipantName(t *testing.T) {
 	_, err := otherBus(t, b.cfg).Register("grok", "", "repo", true)
 	wantUpgradeRefusal(t, err, DrainFinal)
 }
+
+// The seam cancels the drain and starts another between readDrainStatus's
+// reads and its consistency check: the status must be the second drain's, with
+// its participants only.
+func TestReadDrainStatusDoesNotMixDrains(t *testing.T) {
+	b := newTestBus(t)
+	_ = agentOn(t, b.cfg, "old", "K1")
+	if _, started, err := b.StartDrain("1"); err != nil || !started {
+		t.Fatalf("%v %v", started, err)
+	}
+	fired := false
+	b.afterDrainStatusRead = func() {
+		if fired {
+			return
+		}
+		fired = true
+		if _, canceled, err := b.CancelDrain(); err != nil || !canceled {
+			t.Errorf("cancel: %v %v", canceled, err)
+		}
+		if _, err := b.db.Exec("DELETE FROM sessions WHERE sender='old'"); err != nil {
+			t.Error(err)
+		}
+		_ = agentOn(t, b.cfg, "fresh", "K2")
+		if _, started, err := b.StartDrain("2"); err != nil || !started {
+			t.Errorf("second start: %v %v", started, err)
+		}
+	}
+	st, err := b.readDrainStatus()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !fired {
+		t.Fatal("seam did not run")
+	}
+	if st.ID != 2 || len(st.Participants) != 1 || st.Participants[0].Sender != "fresh" {
+		t.Fatalf("mixed or stale status: %+v", st)
+	}
+}
+
+// One upgradeStop pass with no drain reads the drain row once.
+func TestUpgradeStopReadsDrainRowOnce(t *testing.T) {
+	b := newTestBus(t)
+	b.GuardUpgrade()
+	before := drainRowReads.Load()
+	if b.upgradeStop("repo") {
+		t.Fatal("no drain: must not stop")
+	}
+	if n := drainRowReads.Load() - before; n != 1 {
+		t.Fatalf("drain row reads = %d, want 1", n)
+	}
+}
+
+// An unknown phase in the row is the internal error readDrainRow gives; no
+// ForceDrain branch of its own handles it.
+func TestForceDrainUnknownPhase(t *testing.T) {
+	b := newTestBus(t)
+	ctx := context.Background()
+	conn, err := b.db.Conn(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := conn.ExecContext(ctx, "PRAGMA ignore_check_constraints=1"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := conn.ExecContext(ctx, "INSERT INTO upgrade_drain(id, drain_id, phase, started_at, deadline_at, final_at, ended_at, started_build) VALUES (1, 1, 'bogus', 1, 2, 0, 0, '') ON CONFLICT(id) DO UPDATE SET phase='bogus'"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := conn.ExecContext(ctx, "PRAGMA ignore_check_constraints=0"); err != nil {
+		t.Fatal(err)
+	}
+	if err := conn.Close(); err != nil {
+		t.Fatal(err)
+	}
+	_, err = b.ForceDrain()
+	var be *Error
+	if !errors.As(err, &be) || be.Code != "internal" || !strings.Contains(be.Message, "unknown upgrade drain phase") {
+		t.Fatalf("want internal unknown-phase error, got %v", err)
+	}
+}
+
+// Two processes start a drain at once with nobody to wait for: every call
+// succeeds and the phase ends none. The id grows by one or two a round (the
+// second start may follow the first's completion).
+func TestZeroParticipantDrainConcurrentStarts(t *testing.T) {
+	a := newTestBus(t)
+	c := otherBus(t, a.cfg)
+	lastID := int64(0)
+	for round := range 20 {
+		var wg sync.WaitGroup
+		errs := make([]error, 2)
+		for i, bb := range []*Bus{a, c} {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				_, _, errs[i] = bb.StartDrain("1")
+			}()
+		}
+		wg.Wait()
+		for i, err := range errs {
+			if err != nil {
+				t.Fatalf("round %d call %d: %v", round, i, err)
+			}
+		}
+		st, err := a.DrainStatus()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if st.Phase != DrainNone {
+			t.Fatalf("round %d: phase %s", round, st.Phase)
+		}
+		if grew := st.ID - lastID; grew < 1 || grew > 2 {
+			t.Fatalf("round %d: id grew by %d", round, grew)
+		}
+		lastID = st.ID
+	}
+}
+
+// A name registered again from a new process after final_at is not told the
+// upgrade is in progress while another old row keeps the drain final; its
+// WaitAbove blocks, then returns the next message.
+func TestWaitAboveRestartedAgentNotStopped(t *testing.T) {
+	fastPoll(t)
+	b := newTestBus(t)
+	_ = agentOn(t, b.cfg, "repo", "K1")
+	_ = agentOn(t, b.cfg, "api", "K2") // an old row keeps final open
+	apiSend := otherBus(t, b.cfg)
+	if _, err := apiSend.RegisterSession(RegisterOptions{Name: "sender", Context: "repo", Resume: true, SessionKey: "K3"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := b.StartDrain("1"); err != nil {
+		t.Fatal(err)
+	}
+	st, err := b.ForceDrain()
+	if err != nil || st.Phase != DrainFinal {
+		t.Fatalf("%+v %v", st, err)
+	}
+	time.Sleep(3 * time.Millisecond)
+	re := otherBus(t, b.cfg)
+	re.openedAt = st.FinalAt + 1
+	later := time.UnixMilli(st.FinalAt + 5000)
+	re.Now = func() time.Time { return later }
+	if _, err := re.RegisterSession(RegisterOptions{Name: "repo", Context: "repo", Resume: true, SessionKey: "K1"}); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := b.DrainStatus(); err != nil || got.Phase != DrainFinal {
+		t.Fatalf("api's old row must keep final: %+v %v", got, err)
+	}
+	var head int64
+	if err := b.db.QueryRow("SELECT coalesce(max(seq),0) FROM messages").Scan(&head); err != nil {
+		t.Fatal(err)
+	}
+	re.GuardUpgrade()
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	type result struct {
+		msgs []Message
+		err  error
+	}
+	ch := make(chan result, 1)
+	go func() {
+		msgs, _, err := re.WaitAbove(ctx, "repo", nil, false, nil, head)
+		ch <- result{msgs, err}
+	}()
+	select {
+	case r := <-ch:
+		t.Fatalf("WaitAbove returned before any message: %+v", r)
+	case <-time.After(100 * time.Millisecond):
+	}
+	sendTo(t, apiSend, "sender", DMChannel("repo"), "hello", nil)
+	r := <-ch
+	if r.err != nil || len(r.msgs) != 1 || r.msgs[0].Content != "hello" {
+		t.Fatalf("want the next message, got %+v", r)
+	}
+}

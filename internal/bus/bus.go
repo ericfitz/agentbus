@@ -63,6 +63,9 @@ type Bus struct {
 	// afterPeek is a test seam: Wait and WaitAbove call it right after each
 	// peek, so a test can change the world between the peek and what follows.
 	afterPeek func()
+	// afterDrainStatusRead is a test seam: readDrainStatus calls it after its
+	// third read, before the consistency check.
+	afterDrainStatusRead func()
 	// remembered is the row this process last wrote for each name it
 	// registered, so it can put a swept row back (ADR 0022). Guarded by
 	// rememberedMu: Heartbeat runs on a background goroutine.

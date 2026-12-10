@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"runtime"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/ericfitz/agentbus/internal/procs"
@@ -76,9 +77,13 @@ type DrainStatus struct {
 	FinalAt      int64              `json:"final_at,omitempty"`
 	EndedAt      int64              `json:"ended_at,omitempty"`
 	StartedBuild string             `json:"started_build,omitempty"`
-	Participants []DrainParticipant `json:"participants"`
+	Participants []DrainParticipant `json:"participants"`  // after a completed or canceled drain, still that drain's rows until the next start
 	LiveSessions int                `json:"live_sessions"` // live session rows of any kind, the TUI's included
 }
+
+// drainRowReads counts readDrainRow calls; a test reads its delta to pin how
+// many drain-row reads one poll makes.
+var drainRowReads atomic.Int64
 
 // drainRow is the upgrade_drain row.
 type drainRow struct {
@@ -88,6 +93,7 @@ type drainRow struct {
 }
 
 func readDrainRow(q queryRower) (drainRow, error) {
+	drainRowReads.Add(1)
 	var r drainRow
 	var phase string
 	err := q.QueryRow("SELECT drain_id, phase, started_at, deadline_at, final_at, ended_at, started_build FROM upgrade_drain WHERE id=1").
@@ -160,6 +166,15 @@ func (b *Bus) coordinatorSend(tx *sql.Tx, channel, subject, content string, tags
 	return seq, nil
 }
 
+// ensureOrdinaryChannel creates the ordinary channel name inside tx if it is
+// missing; an existing row is left alone.
+func ensureOrdinaryChannel(tx *sql.Tx, name string) error {
+	if _, err := tx.Exec("INSERT OR IGNORE INTO channels(name,kind,created_seq,evicted_before_seq) VALUES(?,'ordinary',(SELECT coalesce(max(seq),0) FROM messages),0)", name); err != nil {
+		return internal(err)
+	}
+	return nil
+}
+
 // OpenedAt is the unix millisecond time this process opened the bus.
 func (b *Bus) OpenedAt() int64 { return b.openedAt }
 
@@ -186,10 +201,7 @@ var FinalExitGrace = 60 * time.Second
 // subscription's cursor or pending batch end is at or past a nonzero
 // final_dm_seq. graceLeft is FinalExitGrace minus the time since final_at.
 func (b *Bus) DrainExit() (drained, delivered bool, graceLeft time.Duration, err error) {
-	if err := b.advanceDrain(); err != nil {
-		return false, false, 0, err
-	}
-	r, err := readDrainRow(b.db)
+	r, err := b.advanceDrain()
 	if err != nil {
 		return false, false, 0, err
 	}
@@ -300,9 +312,11 @@ func (b *Bus) recordDrainOwned() error {
 }
 
 // DrainStatus advances the drain when a transition is due, then reports it.
-// It needs no registration.
+// It needs no registration. A completed drain is phase none with EndedAt set;
+// a canceled one is phase none with FinalAt and EndedAt 0. After either,
+// Participants still lists that drain's rows until the next start.
 func (b *Bus) DrainStatus() (DrainStatus, error) {
-	if err := b.advanceDrain(); err != nil {
+	if _, err := b.advanceDrain(); err != nil {
 		return DrainStatus{}, err
 	}
 	return b.readDrainStatus()
@@ -314,9 +328,7 @@ type partRow struct {
 	reply   string
 }
 
-func (b *Bus) readParticipants(q interface {
-	Query(query string, args ...any) (*sql.Rows, error)
-}) ([]partRow, error) {
+func (b *Bus) readParticipants(q querier) ([]partRow, error) {
 	rows, err := q.Query("SELECT sender, ready_at, ready_text FROM upgrade_participants ORDER BY sender")
 	if err != nil {
 		return nil, internal(err)
@@ -356,44 +368,64 @@ func (b *Bus) liveRows(q dbOrTx) (map[string]int64, error) {
 	return out, internal(rows.Err())
 }
 
+// readDrainStatus reads one drain. It reads the row, the participants and
+// the live rows with no transaction, then reads the row again: if the drain
+// id, phase or final_at moved, the three reads straddled a transition and it
+// starts over, at most three times, then returns the last result.
 func (b *Bus) readDrainStatus() (DrainStatus, error) {
-	r, err := readDrainRow(b.db)
-	if err != nil {
-		return DrainStatus{}, err
-	}
-	parts, err := b.readParticipants(b.db)
-	if err != nil {
-		return DrainStatus{}, err
-	}
-	live, err := b.liveRows(b.db)
-	if err != nil {
-		return DrainStatus{}, err
-	}
-	st := DrainStatus{
-		ID: r.id, Phase: r.phase, StartedAt: r.startedAt, DeadlineAt: r.deadlineAt,
-		FinalAt: r.finalAt, EndedAt: r.endedAt, StartedBuild: r.build,
-		Participants: []DrainParticipant{}, LiveSessions: len(live),
-	}
-	for _, p := range parts {
-		at, isLive := live[p.sender]
-		st.Participants = append(st.Participants, DrainParticipant{
-			Sender: p.sender, Ready: p.readyAt > 0, ReadyAt: p.readyAt, Reply: p.reply,
-			Live: isLive, Old: isLive && r.finalAt > 0 && at <= r.finalAt,
-		})
+	var st DrainStatus
+	for range 3 {
+		r, err := readDrainRow(b.db)
+		if err != nil {
+			return DrainStatus{}, err
+		}
+		parts, err := b.readParticipants(b.db)
+		if err != nil {
+			return DrainStatus{}, err
+		}
+		live, err := b.liveRows(b.db)
+		if err != nil {
+			return DrainStatus{}, err
+		}
+		if b.afterDrainStatusRead != nil {
+			b.afterDrainStatusRead()
+		}
+		st = DrainStatus{
+			ID: r.id, Phase: r.phase, StartedAt: r.startedAt, DeadlineAt: r.deadlineAt,
+			FinalAt: r.finalAt, EndedAt: r.endedAt, StartedBuild: r.build,
+			Participants: []DrainParticipant{}, LiveSessions: len(live),
+		}
+		for _, p := range parts {
+			at, isLive := live[p.sender]
+			st.Participants = append(st.Participants, DrainParticipant{
+				Sender: p.sender, Ready: p.readyAt > 0, ReadyAt: p.readyAt, Reply: p.reply,
+				Live: isLive, Old: isLive && r.finalAt > 0 && at <= r.finalAt,
+			})
+		}
+		again, err := readDrainRow(b.db)
+		if err != nil {
+			return DrainStatus{}, err
+		}
+		if again.id == r.id && again.phase == r.phase && again.finalAt == r.finalAt {
+			break
+		}
 	}
 	return st, nil
 }
 
 // advanceDrain applies every transition that is due. It reads without a
 // transaction (every Begin takes the write lock) and opens one only when a
-// transition is due; a transition another process makes first is a no-op.
-func (b *Bus) advanceDrain() error {
+// transition is due; a transition another process makes first is a no-op. It
+// returns the drain row it ended on, so a caller needs no read of its own.
+func (b *Bus) advanceDrain() (drainRow, error) {
 	// Each pass either moves the phase on or returns; the bound only guards
 	// against a bug looping forever.
+	var r drainRow
+	var err error
 	for range 4 {
-		r, err := readDrainRow(b.db)
+		r, err = readDrainRow(b.db)
 		if err != nil {
-			return err
+			return drainRow{}, err
 		}
 		switch r.phase {
 		case DrainDraining:
@@ -401,7 +433,7 @@ func (b *Bus) advanceDrain() error {
 			if !due {
 				st, err := b.readDrainStatus()
 				if err != nil {
-					return err
+					return drainRow{}, err
 				}
 				due = true
 				for _, p := range st.Participants {
@@ -412,29 +444,30 @@ func (b *Bus) advanceDrain() error {
 				}
 			}
 			if !due {
-				return nil
+				return r, nil
 			}
 			if err := b.flipFinal(r.id); err != nil {
-				return err
+				return drainRow{}, err
 			}
 		case DrainFinal:
 			st, err := b.readDrainStatus()
 			if err != nil {
-				return err
+				return drainRow{}, err
 			}
 			for _, p := range st.Participants {
 				if p.Old {
-					return nil
+					return r, nil
 				}
 			}
 			if err := b.endFinal(r.id); err != nil {
-				return err
+				return drainRow{}, err
 			}
 		default:
-			return nil
+			return r, nil
 		}
 	}
-	return nil
+	// The last pass made a transition: report the row it left.
+	return readDrainRow(b.db)
 }
 
 // flipFinal moves draining to final for drain id. The one caller whose update
@@ -523,7 +556,7 @@ func (b *Bus) StartDrain(build string) (DrainStatus, bool, error) {
 func (b *Bus) startDrain(build string) (bool, error) {
 	// A leftover final drain whose old processes are gone completes first, so
 	// this call can start the next one.
-	if err := b.advanceDrain(); err != nil {
+	if _, err := b.advanceDrain(); err != nil {
 		return false, err
 	}
 	tx, err := b.db.Begin()
@@ -579,8 +612,8 @@ WHERE upgrade_drain.phase = 'none'`, now, now+int64(minutes)*int64(time.Minute/t
 	if _, err := tx.Exec("DELETE FROM upgrade_participants"); err != nil {
 		return false, internal(err)
 	}
-	if _, err := tx.Exec("INSERT OR IGNORE INTO channels(name,kind,created_seq,evicted_before_seq) VALUES(?,'ordinary',(SELECT coalesce(max(seq),0) FROM messages),0)", DMChannel(CoordinatorName)); err != nil {
-		return false, internal(err)
+	if err := ensureOrdinaryChannel(tx, DMChannel(CoordinatorName)); err != nil {
+		return false, err
 	}
 	if _, err := b.coordinatorSend(tx, "general", noticeSubject, noticeContent, upgradeTags); err != nil {
 		return false, err
@@ -601,10 +634,7 @@ WHERE upgrade_drain.phase = 'none'`, now, now+int64(minutes)*int64(time.Minute/t
 // ForceDrain ends the wait now: draining becomes final. It is a validation
 // error when no drain is running and changes nothing in final.
 func (b *Bus) ForceDrain() (DrainStatus, error) {
-	if err := b.advanceDrain(); err != nil {
-		return DrainStatus{}, err
-	}
-	r, err := readDrainRow(b.db)
+	r, err := b.advanceDrain()
 	if err != nil {
 		return DrainStatus{}, err
 	}
@@ -616,8 +646,6 @@ func (b *Bus) ForceDrain() (DrainStatus, error) {
 			return DrainStatus{}, err
 		}
 	case DrainFinal:
-	default:
-		return DrainStatus{}, errf("internal", false, "unknown upgrade drain phase %q", r.phase)
 	}
 	return b.DrainStatus()
 }
@@ -882,10 +910,7 @@ func (b *Bus) clearPredecessorIsParticipant(tx *sql.Tx, o RegisterOptions) (bool
 // top-level row of harness h, is in the participant set). The caller treats
 // an error as no drain.
 func (b *Bus) DrainAdmitsHook(sessionKey string, h procs.Ref) (phase DrainPhase, admit bool, err error) {
-	if err := b.advanceDrain(); err != nil {
-		return DrainNone, true, err
-	}
-	r, err := readDrainRow(b.db)
+	r, err := b.advanceDrain()
 	if err != nil {
 		return DrainNone, true, err
 	}

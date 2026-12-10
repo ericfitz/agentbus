@@ -120,8 +120,7 @@ func dmSeq(t *testing.T, b *Bus, name string) int64 {
 func TestStartDrainNotifies(t *testing.T) {
 	b := newTestBus(t)
 	repo := agentOn(t, b.cfg, "repo", "")
-	api := agentOn(t, b.cfg, "api", "")
-	_ = api
+	agentOn(t, b.cfg, "api", "")
 	agentCtxOn(t, b.cfg, "eric", "", TUIContext)
 	if _, err := repo.Register("impl", "repo", "repo", true); err != nil {
 		t.Fatal(err)

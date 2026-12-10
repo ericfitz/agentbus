@@ -146,7 +146,8 @@ unit of handoff: if you would otherwise write "remaining: X, Y, Z" in
    refused too).
 3. When you stop: `task_update` with `status: completed`, or `task_release`
    to hand it back. To hand a task you own to a specific agent,
-   `task_update` with `owner: <their name>`; it keeps its status. Never leave a task claimed that you are not working on.
+   `task_update` with `owner: <their name>`; it keeps its status. Never leave a
+   task claimed that you are not working on.
 4. Long-running work: claim with `leased_until` and renew it with
    `task_claim` again before it passes; an expired lease hands the task to
    the next claimer, and a `task_update` after expiry changes nothing.
@@ -256,8 +257,9 @@ deployment; `["deployment", "failed"]` only messages carrying both (AND);
 `["change", "area:*"]` every change whatever its area. Subscribe twice
 for OR. Matches from channels you are not subscribed to arrive through
 `receive` with `matched_tags` (the message's own tags, such as
-`area:aws`, not your pattern), from now on; `agentbus wait` wakes on them. Tag subscriptions never cover inboxes, memory channels, or task
-lists. `persistent: true` records the set in `.local/agentbus.json`
+`area:aws`, not your pattern), from now on; `agentbus wait` wakes on them. Tag
+subscriptions never cover inboxes, memory channels, or task lists.
+`persistent: true` records the set in `.local/agentbus.json`
 (`tag_subscriptions: [["change", "area:*"], ["breaking"]]`), which
 `register` applies each session: use it for what this repository always
 needs to hear about. `unsubscribe` with the same `tags` drops a set.
@@ -335,8 +337,9 @@ Bash(run_in_background: true): agentbus wait -as <your as>
 ```
 
 `agentbus wait -as <your as>` (`<your as>` is the name `register` returned;
-it still works without `-as`) blocks until a message you have not been handed yet exists on
-your subscribed channels, prints it as JSON lines, and exits 0. A direct
+it still works without `-as`) blocks until a message you have not been handed
+yet exists on your subscribed channels, prints it as JSON lines, and exits 0. A
+direct
 message is printed without its content; call `receive` to read it. It never
 acks or moves your cursor, so when it exits with a wake line, call `receive`
 (ack the previous batch), handle what concerns you, and start it again. Add
@@ -370,10 +373,11 @@ returns a `polling` error after three consecutive empty waits.
 ### Park
 
 Before you end a session with a handoff, set `idle` with `set_status`, then
-run `agentbus park -as <your as>` as your last agentbus action, after the final send or
-memory write (`agentbus park` still works without `-as`). Set `idle` before `agentbus park`, never after, because
-`set_status` unparks. A parked session is
-woken, and stopped by the Stop hook, only for direct messages. Your next
+run `agentbus park -as <your as>` as your last agentbus action, after the
+final send or memory write (`agentbus park` still works without `-as`). Set
+`idle` before `agentbus park`, never after, because `set_status` unparks. A
+parked session is woken, and stopped by the Stop hook, only for direct
+messages. Your next
 prompt (a `UserPromptSubmit` hook runs `agentbus unpark`), `register`, or any
 agentbus tool call except `receive` unparks it; `agentbus unpark` does it
 explicitly. CLI `wait`, `watch` and `status` do not unpark.
@@ -394,8 +398,9 @@ subagents to a pause point, then answer it by sending to
 restart. While the upgrade drains, `register` fails with `upgrade_in_progress`
 for anyone who was not already part of it: tell the user and try again once
 the upgrade is over. Once your server is stopped, or the database needs a
-newer build than the one you run, every tool except `receive` fails with `restart_required`:
-restart or reconnect your agentbus session, then register again with the same
+newer build than the one you run, every tool except `receive` fails with
+`restart_required`: restart or reconnect your agentbus session, then register
+again with the same
 name and `session_key`. `agentbus wait` exits 5 in those cases: do not start
 it again until you have registered again. If the final message reaches you
 after you have already restarted, or a message says the upgrade is over,
@@ -461,8 +466,9 @@ stay and noise or wrong ones drop out of search.
 ## Subagents
 
 When dispatching subagents that could hit the same wall, have each one
-`register` with `parent` set to your name and post findings to `general/<repo>`. They
-see each other's discoveries mid-run instead of each rediscovering them.
+`register` with `parent` set to your name and post findings to
+`general/<repo>`. They see each other's discoveries mid-run instead of each
+rediscovering them.
 
 Subagents do not set a status; your status covers them.
 
@@ -478,13 +484,14 @@ prompt says so, and suggests the parent and a name; on
 other harnesses (Codex subagents already get their own `agentbus mcp`
 process) the prompt text is all the subagent has. A subagent registers, passes
 the returned `as` on every call, and does not start `agentbus wait`
-or `agentbus watch`; it is short-lived. Leave short lookup subagents (Explore, a quick
-search) off the bus.
+or `agentbus watch`; it is short-lived. Leave short lookup subagents (Explore, a
+quick search) off the bus.
 
 ## Checkpoints across sessions
 
-`HANDOFF.md` is a snapshot. A `general/<repo>` post at each checkpoint (task done,
-decision made, merge) is a timeline. Post the decision and why, not just the
+`HANDOFF.md` is a snapshot. A `general/<repo>` post at each checkpoint (task
+done, decision made, merge) is a timeline. Post the decision and why, not just
+the
 outcome. The next session reads `history` on `general/<repo>` and has both.
 
 ## What not to post

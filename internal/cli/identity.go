@@ -220,8 +220,8 @@ func sessionIdentityFor(b *bus.Bus, h procs.Ref, herr error, cwd string, warn io
 // hookSessionIdentity is the session a Claude Code, Codex or Grok hook runs
 // for (spec 3.5). Without a valid hi.SessionID it is SessionIdentity (Grok
 // Build, manual use). With one it is the live row holding that key; when
-// there is none, the harness's live row, but only a keyless (pre-upgrade)
-// one: a keyed row belongs to its own conversation and is never borrowed,
+// there is none, the harness's live row, but only a keyless one (a row
+// registered by a harness with no session hook): a keyed row belongs to its own conversation and is never borrowed,
 // so the result is "". When the harness holds no row or cannot be found,
 // the working-directory fallback with its other-harness guard applies.
 func hookSessionIdentity(b *bus.Bus, hi HookInput, cwd string, warn io.Writer) string {

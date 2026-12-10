@@ -36,8 +36,12 @@ var migrations = map[int]func(tx *sql.Tx) error{
 	12: addTables,                               // statuses (issue #43)
 	13: reindexTaskText,                         // FTS indexes task rows by subject and description (#52)
 	14: addMemoryHygiene,                        // memory_access serve, use, flag and prune columns (#53)
-	15: addLeaseHolder,                          // leases holder_version, holder_kind, holder_pid, holder_owner, last_tick_at (maintenance lease takeover)
-	16: addSessionKeys,                          // sessions.session_key, .binding_epoch; session_bindings, hook_handoffs, meta.min_compatible_schema (session-key spec 3.1)
+	// leases holder_version, holder_kind, holder_pid, holder_owner, last_tick_at
+	// (maintenance lease takeover)
+	15: addLeaseHolder,
+	// sessions.session_key, .binding_epoch; session_bindings, hook_handoffs,
+	// meta.min_compatible_schema (session-key spec 3.1)
+	16: addSessionKeys,
 }
 
 // addTables is the step for a version that only adds tables: the schema DDL
@@ -70,7 +74,9 @@ func migrate(db *sql.DB, from int) error {
 }
 
 // migrateHook is a test seam: it is called with "enter" before a step's
-// transaction begins and with "locked" once the write lock is held.
+// transaction begins and with "locked" once the write lock is held. A test that
+// sets it must not call t.Parallel, and no parallel test may call Open while it
+// is set, because every Open that migrates calls it.
 var migrateHook = func(string) {}
 
 func runMigration(ctx context.Context, conn *sql.Conn, v int, step func(*sql.Tx) error) error {

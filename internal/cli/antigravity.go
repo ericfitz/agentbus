@@ -15,8 +15,9 @@ import (
 
 // Antigravity hook adapters (spec 4.3). Antigravity hooks resolve only by
 // session key (rootConversationId): no process or working-directory fallback
-// and no pre-upgrade keyless-row check, since no pre-upgrade server speaks to
-// Antigravity. Any invalid, missing or malformed input prints nothing and
+// and no keyless-row check: a keyless row is one registered by a harness with
+// no session hook, and Antigravity has a session key (min_compatible_schema is
+// 17, so no pre-upgrade server exists). Any invalid, missing or malformed input prints nothing and
 // changes nothing. Diagnostics never contain stdin, subjects or message
 // bodies.
 

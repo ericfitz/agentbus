@@ -31,7 +31,8 @@ process, restarts, resumes and `/clear` keep their names.
   cancellation, whether or not its session is live, so an agent that left
   during the drain is released when it returns. A closing line on `general`
   announces a finished drain. A drained server exits about a minute after the
-  final phase starts at the latest, even inside a waiting `receive`.
+  final phase starts at the latest, even inside a waiting `receive`; one whose
+  agent has already restarted in another process exits after about 3 s.
 - A drain cannot wedge: the deadline is stored in the database and forces the
   final phase by itself, and a crashed command leaves state that the next
   `agentbus upgrade` attaches to.
@@ -67,8 +68,10 @@ process, restarts, resumes and `/clear` keep their names.
 ## Fixes
 
 - A `receive` or another read that met a busy database returned `internal:
-  database is locked (SQLITE_BUSY)`. The bus now retries twice more (about
-  15 s at most) before it reports the error (#65).
+  database is locked (SQLITE_BUSY)`. The bus now retries twice more, at the
+  start of a transaction and on a standalone read, before it reports the
+  error (about 15 s in all, #65). A statement inside a transaction is never
+  retried.
 - agentbus no longer asks the terminal for its background color at start. On
   a terminal that does not answer (`expect`, `script`, some CI ptys) every
   command, the TUI included, used to wait 5 s (#74). The trade-off: agentbus no
@@ -91,6 +94,12 @@ process, restarts, resumes and `/clear` keep their names.
   when its identity has no live session on two consecutive polls. Top-level
   waits from one harness no longer replace each other; only a newer wait for
   the same identity does.
+
+## Windows packages
+
+The Windows zips and `install.ps1` are in this release, and the Scoop
+bucket is updated. This version is submitted to winget (`ericfitz.agentbus`);
+it reaches `winget upgrade` after Microsoft's review.
 
 ## Upgrading
 

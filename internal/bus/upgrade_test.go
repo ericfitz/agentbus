@@ -1739,3 +1739,67 @@ func TestDrainExitNoRowKeepsGrace(t *testing.T) {
 		t.Fatalf("drained=%v delivered=%v left=%v err=%v", d, dl, left, err)
 	}
 }
+
+// A row owned by another process but registered before final_at is not a
+// restart: the grace stays.
+func TestDrainExitForeignOlderRowKeepsGrace(t *testing.T) {
+	b := newTestBus(t)
+	a := agentOn(t, b.cfg, "Sam", "")
+	if _, _, err := b.StartDrain("1"); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, _, err := a.DrainExit(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := b.ForceDrain(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := b.db.Exec("UPDATE sessions SET owner='someone-else' WHERE sender='Sam'"); err != nil {
+		t.Fatal(err)
+	}
+	d, dl, left, err := a.DrainExit()
+	if err != nil || !d || dl || left <= 0 {
+		t.Fatalf("drained=%v delivered=%v left=%v err=%v", d, dl, left, err)
+	}
+}
+
+// Names recorded in one drain must not leak into the next: after the old
+// row is gone, the server's current row decides.
+func TestDrainExitRecordedNamesResetPerDrain(t *testing.T) {
+	b := newTestBus(t)
+	a := agentOn(t, b.cfg, "Sam", "")
+	if _, _, err := b.StartDrain("1"); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, _, err := a.DrainExit(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := b.ForceDrain(); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := b.CancelDrain(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := b.db.Exec("DELETE FROM sessions WHERE sender='Sam'"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.RegisterSession(RegisterOptions{Name: "Tom", Context: "repo", Resume: true}); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := b.StartDrain("1"); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, _, err := a.DrainExit(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := b.ForceDrain(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.Receive("Tom", ReceiveInput{}); err != nil {
+		t.Fatal(err)
+	}
+	d, dl, _, err := a.DrainExit()
+	if err != nil || !d || !dl {
+		t.Fatalf("drain 2: drained=%v delivered=%v err=%v", d, dl, err)
+	}
+}

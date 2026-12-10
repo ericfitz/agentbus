@@ -193,7 +193,8 @@ func (b *Bus) DrainExit() (drained, delivered bool, graceLeft time.Duration, err
 	if err != nil {
 		return false, false, 0, err
 	}
-	if r.phase != DrainNone || r.finalAt > 0 {
+	b.resetDrainOwned(r.id)
+	if r.phase != DrainNone {
 		if err := b.recordDrainOwned(); err != nil {
 			return false, false, 0, err
 		}
@@ -255,6 +256,17 @@ WHERE s.owner = ?`, b.owner)
 		}
 	}
 	return true, owned > 0 && delivered, graceLeft, nil
+}
+
+// resetDrainOwned empties the recorded names when drain id is not the drain
+// they were recorded in.
+func (b *Bus) resetDrainOwned(id int64) {
+	b.guardMu.Lock()
+	defer b.guardMu.Unlock()
+	if b.drainOwnedID != id {
+		b.drainOwnedID = id
+		b.drainOwned = nil
+	}
 }
 
 // recordDrainOwned remembers the participant names whose rows this process

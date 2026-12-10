@@ -166,7 +166,7 @@ func TestWaitCanceledProducesNoOutput(t *testing.T) {
 	cancel()
 	var out bytes.Buffer
 	err := Wait(ctx, WaitOptions{Config: cfg, As: "Pat", IdentitySource: SourceAs}, &out)
-	if err != ErrWaitReplaced || out.Len() != 0 {
+	if !errors.Is(err, ErrWaitReplaced) || out.Len() != 0 {
 		t.Fatalf("err = %v, out = %q; want ErrWaitReplaced and no output", err, out.String())
 	}
 }
@@ -185,7 +185,7 @@ func TestWaitCanceledMidWait(t *testing.T) {
 	cancel()
 	select {
 	case err := <-res:
-		if err != ErrWaitReplaced || out.Len() != 0 {
+		if !errors.Is(err, ErrWaitReplaced) || out.Len() != 0 {
 			t.Fatalf("err = %v, out = %q", err, out.String())
 		}
 	case <-time.After(5 * time.Second):

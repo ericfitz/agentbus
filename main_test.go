@@ -994,20 +994,29 @@ func drainingFloor16Dir(t *testing.T) string {
 
 func rawExecData(t *testing.T, dataDir string, stmts ...string) {
 	t.Helper()
+	if err := execRawData(dataDir, stmts...); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// execRawData runs stmts on the bus database in dataDir and returns the first
+// error. It never touches a *testing.T, so a spawned goroutine can use it.
+func execRawData(dataDir string, stmts ...string) error {
 	dsn, err := bus.SQLiteDSN(dataDir)
 	if err != nil {
-		t.Fatal(err)
+		return err
 	}
 	raw, err := sql.Open("sqlite", dsn)
 	if err != nil {
-		t.Fatal(err)
+		return err
 	}
 	defer func() { _ = raw.Close() }()
 	for _, q := range stmts {
 		if _, err := raw.Exec(q); err != nil {
-			t.Fatalf("%s: %v", q, err)
+			return fmt.Errorf("%s: %w", q, err)
 		}
 	}
+	return nil
 }
 
 func TestFloorGuardExitCodes(t *testing.T) {
@@ -1028,13 +1037,17 @@ func TestFloorGuardExitCodes(t *testing.T) {
 func TestWaitWaitsOutFloorGuard(t *testing.T) {
 	dataDir := drainingFloor16Dir(t)
 	start := time.Now()
+	lifted := make(chan error, 1)
 	go func() {
 		time.Sleep(300 * time.Millisecond)
-		rawExecData(t, dataDir, "UPDATE upgrade_drain SET phase='none' WHERE id=1")
+		lifted <- execRawData(dataDir, "UPDATE upgrade_drain SET phase='none' WHERE id=1")
 	}()
 	r := execBinData(t, dataDir, "", 30*time.Second, "wait", "-as", "Sam", "-no-harness-watch", "-timeout", "20s")
 	if r.code != 0 || !strings.Contains(r.stdout, `"channel":"dm/Sam"`) {
 		t.Fatalf("%+v, want exit 0 and Sam's unread direct message", r)
+	}
+	if err := <-lifted; err != nil {
+		t.Fatal(err)
 	}
 	if n := strings.Count(r.stderr, "still draining"); n != 1 {
 		t.Fatalf("stderr %q has the refusal %d times, want once", r.stderr, n)

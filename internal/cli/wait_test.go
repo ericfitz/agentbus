@@ -142,7 +142,7 @@ func TestWaitFilterStillAppliesToOrdinaryChannels(t *testing.T) {
 
 	var out bytes.Buffer
 	err = Wait(context.Background(), WaitOptions{Config: cfg, As: "Pat", IdentitySource: SourceAs, Filter: "@Pat", Timeout: 300 * time.Millisecond}, &out)
-	if err != ErrWaitTimeout {
+	if !errors.Is(err, ErrWaitTimeout) {
 		t.Fatalf("non-matching content on an ordinary channel must still time out: %v", err)
 	}
 }
@@ -342,20 +342,40 @@ func drainingAtFloor16(t *testing.T, setup func(*bus.Bus)) config.Config {
 // rawExec runs statements on a connection that bypasses Open.
 func rawExec(t *testing.T, cfg config.Config, stmts ...string) {
 	t.Helper()
+	if err := execRaw(cfg, stmts...); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// execRaw runs stmts on the bus database and returns the first error. It
+// never touches a *testing.T, so a spawned goroutine can use it.
+func execRaw(cfg config.Config, stmts ...string) error {
 	dsn, err := bus.SQLiteDSN(cfg.DataDirectory)
 	if err != nil {
-		t.Fatal(err)
+		return err
 	}
 	db, err := sql.Open("sqlite", dsn)
 	if err != nil {
-		t.Fatal(err)
+		return err
 	}
 	defer func() { _ = db.Close() }()
 	for _, q := range stmts {
 		if _, err := db.Exec(q); err != nil {
-			t.Fatalf("%s: %v", q, err)
+			return fmt.Errorf("%s: %w", q, err)
 		}
 	}
+	return nil
+}
+
+// liftGuardAfter ends the drain after d on a spawned goroutine and returns a
+// channel that yields the outcome, for the test goroutine to check.
+func liftGuardAfter(cfg config.Config, d time.Duration) <-chan error {
+	done := make(chan error, 1)
+	go func() {
+		time.Sleep(d)
+		done <- execRaw(cfg, "UPDATE upgrade_drain SET phase='none' WHERE id=1")
+	}()
+	return done
 }
 
 func fastPoll(t *testing.T) {
@@ -369,12 +389,12 @@ func TestAwaitDrainGuardReturnsWhenGuardLifts(t *testing.T) {
 	fastPoll(t)
 	cfg := drainingAtFloor16(t, nil)
 	start := time.Now()
-	go func() {
-		time.Sleep(50 * time.Millisecond)
-		rawExec(t, cfg, "UPDATE upgrade_drain SET phase='none' WHERE id=1")
-	}()
+	lifted := liftGuardAfter(cfg, 50*time.Millisecond)
 	var warn bytes.Buffer
 	if err := AwaitDrainGuard(context.Background(), cfg, 0, &warn); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-lifted; err != nil {
 		t.Fatal(err)
 	}
 	if time.Since(start) < 50*time.Millisecond {
@@ -435,11 +455,11 @@ func TestWaitIdentityAfterGuardIsTheSessionName(t *testing.T) {
 	if name != "myrepo" || source != SourceCwd {
 		t.Fatalf("while guarded: %q, %q, want the cwd name and SourceCwd", name, source)
 	}
-	go func() {
-		time.Sleep(50 * time.Millisecond)
-		rawExec(t, cfg, "UPDATE upgrade_drain SET phase='none' WHERE id=1")
-	}()
+	lifted := liftGuardAfter(cfg, 50*time.Millisecond)
 	if err := AwaitDrainGuard(context.Background(), cfg, 0, io.Discard); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-lifted; err != nil {
 		t.Fatal(err)
 	}
 	name, source = WaitIdentitySource(cfg, cwd, io.Discard)

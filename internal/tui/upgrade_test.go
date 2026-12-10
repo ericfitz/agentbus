@@ -236,7 +236,7 @@ func TestFinalScreenUnix(t *testing.T) {
 		t.Fatalf("view:\n%s", v)
 	}
 	body := f.m.finalText()
-	for _, want := range []string{"waiting for the new binary at " + p + ".", f.m.install.Hint(),
+	for _, want := range []string{"waiting for the new binary at " + p + ".", f.m.install.HintSentence(),
 		"This TUI restarts by itself when the new build appears. r restarts now (use it if you installed before starting this TUI). q quits; esc keeps this build running (not upgraded)."} {
 		if !strings.Contains(body, want) {
 			t.Fatalf("body lacks %q:\n%s", want, body)

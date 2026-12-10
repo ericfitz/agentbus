@@ -30,15 +30,9 @@ func DetectInstall(osName, exe, home string, getenv func(string) string) Install
 		return unknown
 	}
 	win := osName == "windows"
-	norm := func(p string) string {
-		if win {
-			return strings.ToLower(strings.ReplaceAll(p, "/", `\`))
-		}
-		return p
-	}
-	e := norm(exe)
+	e := strings.ToLower(strings.ReplaceAll(exe, "/", `\`))
 	switch {
-	case strings.Contains(exe, "/Cellar/agentbus/"):
+	case !win && strings.Contains(exe, "/Cellar/agentbus/"):
 		return InstallMechanism{"homebrew", "brew upgrade agentbus"}
 	case win && strings.Contains(e, `\scoop\apps\agentbus\`):
 		return InstallMechanism{"scoop", "scoop update agentbus"}
@@ -47,14 +41,14 @@ func DetectInstall(osName, exe, home string, getenv func(string) string) Install
 	}
 	var dir, want string
 	if win {
-		dir = e[:max(strings.LastIndex(e, `\`), 0)]
+		dir = winClean(path.Dir(strings.ReplaceAll(e, `\`, "/")))
 		want = getenv("AGENTBUS_INSTALL_DIR")
 		if want == "" {
 			if la := getenv("LocalAppData"); la != "" {
 				want = la + `\Programs\agentbus`
 			}
 		}
-		if want != "" && dir == strings.TrimRight(norm(want), `\`) {
+		if want != "" && dir == winClean(want) {
 			return InstallMechanism{"install.ps1", installPs1Cmd}
 		}
 		return unknown
@@ -70,12 +64,28 @@ func DetectInstall(osName, exe, home string, getenv func(string) string) Install
 	return unknown
 }
 
-// Hint is the one-line instruction for upgrading.
+// winClean lower-cases a Windows path, accepts either separator and cleans it
+// ("." and ".." elements, repeated and trailing separators), returning it with
+// backslashes. It works on any host OS.
+func winClean(p string) string {
+	c := path.Clean(strings.ReplaceAll(strings.ToLower(p), `\`, "/"))
+	return strings.ReplaceAll(c, "/", `\`)
+}
+
+// Hint is the one-line instruction for upgrading, lower case so it reads right
+// after a colon.
 func (m InstallMechanism) Hint() string {
 	if m.Command == "" {
-		return "See docs/install.md (https://github.com/ericfitz/agentbus/blob/main/docs/install.md) to install the new version"
+		return "see docs/install.md (https://github.com/ericfitz/agentbus/blob/main/docs/install.md) to install the new version"
 	}
-	return "Run `" + m.Command + "`"
+	return "run `" + m.Command + "`"
+}
+
+// HintSentence is Hint with the first letter capitalized, for a sentence of
+// its own.
+func (m InstallMechanism) HintSentence() string {
+	h := m.Hint()
+	return strings.ToUpper(h[:1]) + h[1:]
 }
 
 // CurrentInstall detects the mechanism of the running executable, with
@@ -85,9 +95,28 @@ func CurrentInstall() InstallMechanism {
 	if err != nil {
 		return InstallMechanism{Name: "unknown"}
 	}
-	if r, err := filepath.EvalSymlinks(exe); err == nil {
-		exe = r
-	}
 	home, _ := os.UserHomeDir()
-	return DetectInstall(runtime.GOOS, exe, home, os.Getenv)
+	return currentInstall(runtime.GOOS, exe, home, os.Getenv, filepath.EvalSymlinks)
+}
+
+// currentInstall resolves symlinks in exe, home and AGENTBUS_INSTALL_DIR with
+// eval (a path that cannot be resolved keeps its given form) so that a
+// symlinked home or install directory still matches.
+func currentInstall(goos, exe, home string, getenv func(string) string, eval func(string) (string, error)) InstallMechanism {
+	resolve := func(p string) string {
+		if p == "" {
+			return p
+		}
+		if r, err := eval(p); err == nil {
+			return r
+		}
+		return p
+	}
+	env := func(k string) string {
+		if k == "AGENTBUS_INSTALL_DIR" {
+			return resolve(getenv(k))
+		}
+		return getenv(k)
+	}
+	return DetectInstall(goos, resolve(exe), resolve(home), env)
 }

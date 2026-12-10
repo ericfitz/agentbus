@@ -987,3 +987,14 @@ func TestWaitWaitsOutFloorGuard(t *testing.T) {
 		t.Fatalf("guard left on: %+v, want exit 1", r)
 	}
 }
+
+// TestUpgradeTwoModesExit2: any two of -status, -force and -cancel is a usage
+// error (exit 2) that names all three flags, whatever the pair.
+func TestUpgradeTwoModesExit2(t *testing.T) {
+	for _, pair := range [][]string{{"-status", "-force"}, {"-status", "-cancel"}, {"-force", "-cancel"}, {"-status", "-force", "-cancel"}} {
+		r := execBinIn(t, "", append([]string{"upgrade"}, pair...)...)
+		if r.code != 2 || !strings.Contains(r.stderr, "use at most one of -status, -force and -cancel") {
+			t.Errorf("%v: got %+v, want exit 2 with the usage message", pair, r)
+		}
+	}
+}

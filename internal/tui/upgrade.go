@@ -347,7 +347,7 @@ func (m Model) finalText() string {
 	if m.bin.path == "" {
 		where = "this TUI could not find its own binary, so it cannot restart itself."
 	}
-	s := "Agentbus upgrade in progress, " + where + "\n\n" + m.install.Hint() +
+	s := "Agentbus upgrade in progress, " + where + "\n\n" + m.install.HintSentence() +
 		"\n\nThis TUI restarts by itself when the new build appears. r restarts now (use it if you installed before starting this TUI). q quits; esc keeps this build running (not upgraded)."
 	if m.finalErr != "" {
 		s += "\n\n" + m.theme.Style(m.theme.Warn).Render(m.finalErr)

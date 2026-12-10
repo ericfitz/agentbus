@@ -1,6 +1,9 @@
 package cli
 
 import (
+	"os"
+	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -32,6 +35,11 @@ func TestDetectInstall(t *testing.T) {
 		{"install.ps1 env dir", "windows", `D:\tools\agentbus.exe`, `C:\Users\e`, map[string]string{"AGENTBUS_INSTALL_DIR": `D:\Tools`}, "install.ps1", ps1Cmd},
 		{"windows no LocalAppData", "windows", `C:\Users\e\AppData\Local\Programs\agentbus\agentbus.exe`, `C:\Users\e`, nil, "unknown", ""},
 		{"windows does not use .local/bin", "windows", `C:\Users\e\.local\bin\agentbus.exe`, `C:\Users\e`, nil, "unknown", ""},
+		{"windows ignores Cellar", "windows", `C:\x\Cellar\agentbus\1\agentbus.exe`, `C:\Users\p`, nil, "unknown", ""},
+		{"windows ignores Cellar slashes", "windows", `C:/x/Cellar/agentbus/1/agentbus.exe`, `C:\Users\p`, nil, "unknown", ""},
+		{"windows env dir slashes case trailing", "windows", `C:\Users\p\AppData\Local\Programs\agentbus\agentbus.exe`, `C:\Users\p`, map[string]string{"AGENTBUS_INSTALL_DIR": `c:/users/P/AppData/Local/Programs/agentbus/`}, "install.ps1", ps1Cmd},
+		{"windows env dir dotdot", "windows", `C:\Users\p\AppData\Local\Programs\agentbus\agentbus.exe`, `C:\Users\p`, map[string]string{"AGENTBUS_INSTALL_DIR": `C:\Users\p\AppData\Local\Programs\x\..\agentbus`}, "install.ps1", ps1Cmd},
+		{"darwin home trailing slash", "darwin", "/Users/p/.local/bin/agentbus", "/Users/p/", nil, "install.sh", shCmd},
 		{"unknown", "linux", "/tmp/x/agentbus", "/home/e", nil, "unknown", ""},
 		{"scoop path on linux", "linux", "/home/e/scoop/apps/agentbus/agentbus", "/home/e", nil, "unknown", ""},
 		{"empty", "linux", "", "/home/e", nil, "unknown", ""},
@@ -45,13 +53,83 @@ func TestDetectInstall(t *testing.T) {
 			}
 			h := m.Hint()
 			if tc.wantCmd != "" {
-				if want := "Run `" + tc.wantCmd + "`"; h != want {
+				if want := "run `" + tc.wantCmd + "`"; h != want {
 					t.Errorf("Hint = %q, want %q", h, want)
 				}
 			} else if !strings.Contains(h, "docs/install.md") {
 				t.Errorf("Hint = %q, want docs/install.md", h)
 			}
 		})
+	}
+}
+
+func TestHintForms(t *testing.T) {
+	brew := InstallMechanism{"homebrew", "brew upgrade agentbus"}
+	if got, want := brew.Hint(), "run `brew upgrade agentbus`"; got != want {
+		t.Errorf("Hint = %q, want %q", got, want)
+	}
+	if got, want := brew.HintSentence(), "Run `brew upgrade agentbus`"; got != want {
+		t.Errorf("HintSentence = %q, want %q", got, want)
+	}
+	unk := InstallMechanism{Name: "unknown"}
+	if got := unk.Hint(); !strings.HasPrefix(got, "see docs/install.md (") || !strings.HasSuffix(got, "to install the new version") {
+		t.Errorf("unknown Hint = %q", got)
+	}
+	if got := unk.HintSentence(); !strings.HasPrefix(got, "See docs/install.md (") || !strings.HasSuffix(got, "to install the new version") {
+		t.Errorf("unknown HintSentence = %q", got)
+	}
+}
+
+func TestCurrentInstallResolvesSymlinkedDirs(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("unix path logic")
+	}
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	realHome := filepath.Join(root, "real")
+	bin := filepath.Join(realHome, ".local", "bin")
+	if err := os.MkdirAll(bin, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	exe := filepath.Join(bin, "agentbus")
+	homeLink := filepath.Join(root, "homelink")
+	if err := os.Symlink(realHome, homeLink); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+	none := func(string) string { return "" }
+	if m := currentInstall("linux", exe, homeLink, none, filepath.EvalSymlinks); m.Name != "install.sh" {
+		t.Errorf("symlinked home: got %+v, want install.sh", m)
+	}
+	if m := currentInstall("linux", exe, homeLink, none, func(p string) (string, error) { return p, nil }); m.Name != "unknown" {
+		t.Errorf("sanity (no resolution): got %+v, want unknown", m)
+	}
+	dirLink := filepath.Join(root, "dirlink")
+	if err := os.Symlink(bin, dirLink); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+	env := func(k string) string {
+		if k == "AGENTBUS_INSTALL_DIR" {
+			return dirLink
+		}
+		return ""
+	}
+	if m := currentInstall("linux", exe, "/nonexistent-home", env, filepath.EvalSymlinks); m.Name != "install.sh" {
+		t.Errorf("symlinked install dir: got %+v, want install.sh", m)
+	}
+	dangling := filepath.Join(root, "dangling")
+	if err := os.Symlink(filepath.Join(root, "missing"), dangling); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+	env = func(k string) string {
+		if k == "AGENTBUS_INSTALL_DIR" {
+			return dangling
+		}
+		return ""
+	}
+	if m := currentInstall("linux", exe, homeLink, env, filepath.EvalSymlinks); m.Name != "unknown" {
+		t.Errorf("dangling install dir: got %+v, want unknown", m)
 	}
 }
 

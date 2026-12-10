@@ -602,9 +602,12 @@ func run(cmd string, args []string) int {
 		}
 		o := cli.UpgradeOptions{Build: mcpserver.Version, OS: runtime.GOOS, Install: cli.CurrentInstall(), Poll: time.Second}
 		modes := 0
-		for mode, set := range map[string]bool{"status": *status, "force": *force, "cancel": *cancelDrain} {
-			if set {
-				o.Mode = mode
+		for _, m := range []struct {
+			name string
+			set  bool
+		}{{"status", *status}, {"force", *force}, {"cancel", *cancelDrain}} {
+			if m.set {
+				o.Mode = m.name
 				modes++
 			}
 		}

@@ -74,7 +74,7 @@ func TestUpgradeUnixFlow(t *testing.T) {
 	peer := peerBus(t, cfg, "repo")
 	other := peerBus(t, cfg, "api") // keeps the drain draining after repo replies
 	out, done := runUpgrade(ctxT(t), upgradeOpts(cfg, "darwin", homebrew))
-	waitFor(t, out, "Install the new version now, while agents pause: Run `brew upgrade agentbus`")
+	waitFor(t, out, "Install the new version now, while agents pause: run `brew upgrade agentbus`")
 	waitFor(t, out, "pending  repo")
 	if strings.Contains(out.String(), "ready") {
 		t.Fatalf("ready before the peer replied:\n%s", out.String())
@@ -138,7 +138,7 @@ func TestUpgradeWindowsFlow(t *testing.T) {
 		t.Fatal(err)
 	}
 	waitDone(t, done)
-	for _, want := range []string{"best effort", "Run `scoop update agentbus`"} {
+	for _, want := range []string{"best effort", "run `scoop update agentbus`"} {
 		if !strings.Contains(out.String(), want) {
 			t.Errorf("missing %q:\n%s", want, out.String())
 		}

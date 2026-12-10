@@ -60,6 +60,9 @@ process, restarts, resumes and `/clear` keep their names.
 
 ## Fixes
 
+- A `receive` or another read that met a busy database returned `internal:
+  database is locked (SQLITE_BUSY)`. The bus now retries twice more (about
+  15 s at most) before it reports the error (#65).
 - agentbus no longer asks the terminal for its background color at start. On
   a terminal that does not answer (`expect`, `script`, some CI ptys) every
   command, the TUI included, used to wait 5 s (#74). The trade-off: agentbus no

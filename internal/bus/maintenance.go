@@ -119,8 +119,8 @@ func (b *Bus) claimLease(now int64, owner string, expires int64, hVer, hKind, hO
 // SQL statements stay non-context: the deadline is enforced between chunks
 // and for HTTP; a SQL statement may overrun it. busy_timeout (5 s) bounds
 // only how long a statement waits for the lock, not how long it runs once
-// it has it (incremental_vacuum in particular). Harmless: every step is
-// idempotent.
+// it has it (incremental_vacuum in particular). A Begin waits up to three
+// times that (busyretry.go). Harmless: every step is idempotent.
 func (b *Bus) Tick(ctx context.Context) {
 	if b.incompatible.Load() != 0 {
 		return

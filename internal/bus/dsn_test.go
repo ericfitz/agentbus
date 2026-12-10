@@ -62,3 +62,18 @@ func TestTestBinaryRunsWithSynchronousOff(t *testing.T) {
 		t.Fatalf("PRAGMA synchronous = %d, want 0 (OFF)", s)
 	}
 }
+
+// busyTimeoutMs is a seam of the DSN (#65 tests shorten it); the default is
+// the shipped 5000, pinned by TestProductionDSN.
+func TestSQLiteDSNUsesBusyTimeoutSeam(t *testing.T) {
+	saved := busyTimeoutMs
+	busyTimeoutMs = 50
+	t.Cleanup(func() { busyTimeoutMs = saved })
+	dsn, err := SQLiteDSN(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(dsn, "_pragma=busy_timeout(50)") {
+		t.Fatalf("dsn = %q, want busy_timeout(50)", dsn)
+	}
+}

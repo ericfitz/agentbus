@@ -21,7 +21,6 @@ import (
 
 	"github.com/ericfitz/agentbus/internal/config"
 	"github.com/ericfitz/agentbus/internal/procs"
-	_ "modernc.org/sqlite"
 )
 
 const (
@@ -216,7 +215,7 @@ func SQLiteDSN(dataDir string) (string, error) {
 	u := url.URL{
 		Scheme:   "file",
 		Path:     sqliteURIPath(filepath.ToSlash(abs)),
-		RawQuery: "_txlock=immediate&_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=foreign_keys(1)" + dsnTestPragmas,
+		RawQuery: "_txlock=immediate&_pragma=busy_timeout(" + strconv.Itoa(busyTimeoutMs) + ")&_pragma=journal_mode(WAL)&_pragma=foreign_keys(1)" + dsnTestPragmas,
 	}
 	return u.String(), nil
 }
@@ -244,7 +243,7 @@ func Open(cfg config.Config, log *slog.Logger) (*Bus, error) {
 	if err != nil {
 		return nil, err
 	}
-	db, err := sql.Open("sqlite", dsn)
+	db, err := openDB(dsn)
 	if err != nil {
 		return nil, err
 	}

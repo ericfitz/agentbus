@@ -1666,3 +1666,76 @@ func TestRegisteredAtUnchangedWithoutDrain(t *testing.T) {
 		t.Fatalf("registered_at %d, want %d", at, fixed.UnixMilli())
 	}
 }
+
+// A server whose participant row was taken over by its restarted session has
+// nothing left to deliver: it exits after the linger, not after 60 s (#73).
+func TestDrainExitDeliveredAfterTakeover(t *testing.T) {
+	b := newTestBus(t)
+	a := agentOn(t, b.cfg, "Sam", "KT")
+	if _, _, err := b.StartDrain("1"); err != nil {
+		t.Fatal(err)
+	}
+	if d, dl, _, err := a.DrainExit(); err != nil || d || dl {
+		t.Fatalf("draining: drained=%v delivered=%v err=%v", d, dl, err)
+	}
+	if _, err := b.ForceDrain(); err != nil {
+		t.Fatal(err)
+	}
+	if d, dl, _, err := a.DrainExit(); err != nil || !d || dl {
+		t.Fatalf("final, owned: drained=%v delivered=%v err=%v", d, dl, err)
+	}
+	time.Sleep(5 * time.Millisecond)
+	nb := otherBus(t, b.cfg)
+	if _, err := nb.RegisterSession(RegisterOptions{Name: "Sam", Context: "repo", Resume: true, SessionKey: "KT"}); err != nil {
+		t.Fatalf("takeover in phase final: %v", err)
+	}
+	d, dl, left, err := a.DrainExit()
+	if err != nil || !d || !dl || left <= 0 {
+		t.Fatalf("after takeover: drained=%v delivered=%v left=%v err=%v", d, dl, left, err)
+	}
+}
+
+// A final DM with final_dm_seq 0 was never recorded, so it counts as
+// undelivered however the cursor stands.
+func TestDrainExitNotDeliveredWhenFinalDMSeqIsZero(t *testing.T) {
+	b := newTestBus(t)
+	a := agentOn(t, b.cfg, "Sam", "")
+	if _, _, err := b.StartDrain("1"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := b.ForceDrain(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.Receive("Sam", ReceiveInput{}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := b.db.Exec("UPDATE upgrade_participants SET final_dm_seq=0"); err != nil {
+		t.Fatal(err)
+	}
+	d, dl, left, err := a.DrainExit()
+	if err != nil || !d || dl || left <= 0 {
+		t.Fatalf("drained=%v delivered=%v left=%v err=%v", d, dl, left, err)
+	}
+}
+
+// A recorded name whose row vanished with no successor keeps the 60 s grace.
+func TestDrainExitNoRowKeepsGrace(t *testing.T) {
+	b := newTestBus(t)
+	a := agentOn(t, b.cfg, "Sam", "")
+	if _, _, err := b.StartDrain("1"); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, _, err := a.DrainExit(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := b.ForceDrain(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := b.db.Exec("DELETE FROM sessions WHERE sender='Sam'"); err != nil {
+		t.Fatal(err)
+	}
+	d, dl, left, err := a.DrainExit()
+	if err != nil || !d || dl || left <= 0 {
+		t.Fatalf("drained=%v delivered=%v left=%v err=%v", d, dl, left, err)
+	}
+}

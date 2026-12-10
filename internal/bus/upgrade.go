@@ -193,6 +193,11 @@ func (b *Bus) DrainExit() (drained, delivered bool, graceLeft time.Duration, err
 	if err != nil {
 		return false, false, 0, err
 	}
+	if r.phase != DrainNone || r.finalAt > 0 {
+		if err := b.recordDrainOwned(); err != nil {
+			return false, false, 0, err
+		}
+	}
 	if r.finalAt == 0 || b.OpenedAt() > r.finalAt {
 		return false, false, 0, nil
 	}
@@ -220,7 +225,66 @@ WHERE s.owner = ?`, b.owner)
 	if err := rows.Err(); err != nil {
 		return false, false, 0, internal(err)
 	}
+	// A recorded name whose row now belongs to another owner, registered
+	// after final_at, has restarted elsewhere: nothing is left to deliver.
+	// A name with no row keeps the full grace. Names this process still
+	// owns were judged above.
+	b.guardMu.Lock()
+	names := make([]string, 0, len(b.drainOwned))
+	for n := range b.drainOwned {
+		names = append(names, n)
+	}
+	b.guardMu.Unlock()
+	for _, n := range names {
+		var owner string
+		var regAt int64
+		err := b.db.QueryRow("SELECT owner, registered_at FROM sessions WHERE sender=?", n).Scan(&owner, &regAt)
+		if errors.Is(err, sql.ErrNoRows) {
+			delivered = false
+			continue
+		}
+		if err != nil {
+			return false, false, 0, internal(err)
+		}
+		if owner == b.owner {
+			continue
+		}
+		owned++
+		if regAt <= r.finalAt {
+			delivered = false
+		}
+	}
 	return true, owned > 0 && delivered, graceLeft, nil
+}
+
+// recordDrainOwned remembers the participant names whose rows this process
+// owns, so DrainExit can tell a restarted session from a vanished one.
+func (b *Bus) recordDrainOwned() error {
+	rows, err := b.db.Query("SELECT s.sender FROM sessions s JOIN upgrade_participants p ON p.sender = s.sender WHERE s.owner = ?", b.owner)
+	if err != nil {
+		return internal(err)
+	}
+	defer func() { _ = rows.Close() }()
+	var names []string
+	for rows.Next() {
+		var n string
+		if err := rows.Scan(&n); err != nil {
+			return internal(err)
+		}
+		names = append(names, n)
+	}
+	if err := rows.Err(); err != nil {
+		return internal(err)
+	}
+	b.guardMu.Lock()
+	defer b.guardMu.Unlock()
+	if b.drainOwned == nil {
+		b.drainOwned = map[string]struct{}{}
+	}
+	for _, n := range names {
+		b.drainOwned[n] = struct{}{}
+	}
+	return nil
 }
 
 // DrainStatus advances the drain when a transition is due, then reports it.

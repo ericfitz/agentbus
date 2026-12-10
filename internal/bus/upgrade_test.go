@@ -2123,3 +2123,12 @@ func TestWaitAboveRestartedAgentNotStopped(t *testing.T) {
 		t.Fatalf("want the next message, got %+v", r)
 	}
 }
+
+// The drain notice says where to reply: a DM to agentbus-upgrade, not general.
+func TestDrainNoticeNamesTheDMReply(t *testing.T) {
+	for _, want := range []string{"sending to dm/agentbus-upgrade", "A reply on general does not count"} {
+		if !strings.Contains(noticeContent, want) {
+			t.Errorf("noticeContent lacks %q: %q", want, noticeContent)
+		}
+	}
+}

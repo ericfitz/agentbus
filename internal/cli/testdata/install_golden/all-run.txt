@@ -38,11 +38,11 @@ agy mcp add agentbus -- agentbus mcp
 .codex/config.toml dbc67e010973
 .codex/config.toml.bak 97d1bb60bb7a
 .codex/hooks.json 62f84ff43b6a
-.codex/prompts/agentbus.md c47c910c53b0
+.codex/prompts/agentbus.md 7016742cc04c
 .gemini/config/hooks.json fa055d104b63
 .gemini/config/mcp_config.json 96faed0be941
 .gemini/config/skills/using-agentbus/SKILL.md 8a80d42a665d
-.grok/commands/agentbus.md c47c910c53b0
+.grok/commands/agentbus.md 7016742cc04c
 .grok/config.toml 657568740f66
 .grok/hooks/agentbus.json f92df386a73b
 .grok/rules/agentbus.md d53c46fbc18a

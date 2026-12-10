@@ -221,3 +221,44 @@ func TestHarnessMismatchMessage(t *testing.T) {
 		t.Fatalf("equal pids must name the start times: %q", got)
 	}
 }
+
+// The middleware fails open: anything it cannot read as a tools/call, and
+// every other method, reaches the next handler even on a drained server.
+func TestRefuseWhenDrainedFallsThrough(t *testing.T) {
+	cfg := config.Default()
+	cfg.DataDirectory = t.TempDir()
+	e := sessionAndBus(t, cfg)
+	reg, res := call(t, e.cs, "register", map[string]any{"name": "Sam"})
+	mustOK(t, reg, res)
+	if _, _, err := e.hb.StartDrain("1"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.hb.ForceDrain(); err != nil {
+		t.Fatal(err)
+	}
+	if !e.b.Drained() {
+		t.Fatal("setup: the server's bus is not drained")
+	}
+	var calls int
+	next := func(context.Context, string, mcp.Request) (mcp.Result, error) {
+		calls++
+		return &mcp.CallToolResult{}, nil
+	}
+	h := refuseWhenDrained(e.b)(next)
+	// Control: a well-formed tools/call is refused and next is not called.
+	raw := &mcp.ServerRequest[*mcp.CallToolParamsRaw]{Params: &mcp.CallToolParamsRaw{Name: "send"}}
+	got, err := h(context.Background(), "tools/call", raw)
+	if err != nil || calls != 0 {
+		t.Fatalf("control: calls=%d err=%v", calls, err)
+	}
+	wantRestartRequired(t, got.(*mcp.CallToolResult), "send")
+	// Parameters of another type under tools/call.
+	other := &mcp.ServerRequest[*mcp.ListToolsParams]{Params: &mcp.ListToolsParams{}}
+	if _, err := h(context.Background(), "tools/call", other); err != nil || calls != 1 {
+		t.Fatalf("other params: calls=%d err=%v", calls, err)
+	}
+	// Another method.
+	if _, err := h(context.Background(), "tools/list", other); err != nil || calls != 2 {
+		t.Fatalf("tools/list: calls=%d err=%v", calls, err)
+	}
+}

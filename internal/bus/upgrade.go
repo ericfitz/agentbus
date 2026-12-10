@@ -119,7 +119,7 @@ func parseDrainPhase(s string) (DrainPhase, error) {
 // Message texts. The two final DMs share their tail.
 const (
 	noticeSubject = "Agentbus upgrade: drain started"
-	noticeContent = "Agentbus is shutting down for an upgrade. Every agent: reach a pause point and reply to the direct message agentbus-upgrade sent you. New sessions cannot register until the upgrade finishes."
+	noticeContent = "Agentbus is shutting down for an upgrade. Every agent: reach a pause point, then reply to the direct message agentbus-upgrade sent you by sending to dm/agentbus-upgrade. A reply on general does not count. New sessions cannot register until the upgrade finishes."
 
 	drainDMSubject = "Agentbus upgrade: pause and reply"
 

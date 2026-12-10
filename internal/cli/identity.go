@@ -78,6 +78,8 @@ func IdentityHook(cfg *config.Config, hi HookInput, cwd string, out, warn io.Wri
 	defer func() { _ = b.Close() }()
 	h, herr := findHarness()
 	if herr != nil {
+		// A zero Ref matches no participant's harness, so during a drain a
+		// key that no participant holds is refused: this fails closed.
 		h = procs.Ref{}
 	}
 	if drainRefuses(b, hi.SessionID, h) {
@@ -387,7 +389,8 @@ const protocol = `Then follow this protocol:
   subagents to a pause point, then answer it by sending to
   dm/agentbus-upgrade with reply_to set to its seq. After that call only
   receive, and keep your wait running until the final message tells you to
-  restart.
+  restart. If the final message reaches you after you have already restarted,
+  or a message says the upgrade is over, ignore the drain message and carry on.
 - Give every send a subject: a one-line summary of the message. The TUI
   shows it as the message's title, and search matches it.
 - Tag what you send so others can find it and triage it without reading

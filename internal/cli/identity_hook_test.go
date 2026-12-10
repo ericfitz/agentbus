@@ -99,3 +99,24 @@ func TestIdentityHookFailsOpenOnFloorGuard(t *testing.T) {
 		t.Fatalf("warn = %q, want the refusal", warn.String())
 	}
 }
+
+// When the harness cannot be found the hook passes a zero Ref, which matches
+// no participant: during a drain a key no participant holds is refused.
+func TestIdentityHookDrainUnknownHarnessFailsClosed(t *testing.T) {
+	cfg, cwd, first, _, b := twoSessions(t)
+	keyRow(t, cfg, first, "K1")
+	if _, _, err := b.StartDrain("1"); err != nil {
+		t.Fatal(err)
+	}
+	setHarness(t, procs.Ref{}, procs.ErrGone)
+	var out bytes.Buffer
+	if err := identity(&cfg, cwd, &out, io.Discard); err != nil || out.String() != upgradeHookLine {
+		t.Fatalf("identity: %q %v", out.String(), err)
+	}
+	if got := runIdentityHook(t, cfg, HookInput{Cwd: cwd, SessionID: "KNEW", Source: "startup"}); got != upgradeHookLine {
+		t.Fatalf("unknown key: %q", got)
+	}
+	if n := handoffCount(t, cfg); n != 0 {
+		t.Fatalf("%d handoffs written for a refused start", n)
+	}
+}

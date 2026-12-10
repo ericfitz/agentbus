@@ -272,6 +272,8 @@ func (b *Bus) RegisterSession(o RegisterOptions) (Registration, error) {
 		return Registration{}, internal(err)
 	}
 	defer func() { _ = tx.Rollback() }()
+	// Unlike Open, which fails open, a register that cannot read the drain row
+	// fails: it would otherwise write an unclamped registered_at.
 	regAt, err := b.registeredAtFor(tx, now)
 	if err != nil {
 		return Registration{}, err

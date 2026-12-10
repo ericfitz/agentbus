@@ -1501,17 +1501,29 @@ func TestFinishPostsClosingLine(t *testing.T) {
 	}
 }
 
-// aheadDrain forces a drain whose final_at is an hour ahead of the real
-// clock, as if the clock had stepped back an hour since the flip. It returns
-// the bus that ran the drain (holding one old row, "api") and the status.
-func aheadDrain(t *testing.T) (*Bus, DrainStatus) {
+// registerSam registers "sam" on b, keyed with key or keyless when key is "".
+func registerSam(t *testing.T, b *Bus, key string) {
 	t.Helper()
-	cfg := newTestBus(t).cfg
-	a := otherBus(t, cfg)
-	a.Now = func() time.Time { return time.Now().Add(time.Hour) }
-	if _, err := a.RegisterSession(RegisterOptions{Name: "api", Context: "repo", Resume: true, SessionKey: "K1"}); err != nil {
+	var err error
+	if key == "" {
+		_, err = b.Register("sam", "", "repo", true)
+	} else {
+		_, err = b.RegisterSession(RegisterOptions{Name: "sam", Context: "repo", Resume: true, SessionKey: key})
+	}
+	if err != nil {
 		t.Fatal(err)
 	}
+}
+
+// aheadDrain forces a drain whose final_at is an hour ahead of the real
+// clock, as if the clock had stepped back an hour since the flip. Bus A,
+// whose clock runs an hour ahead, registers sam (keyed with key, or keyless)
+// before the drain and is returned with the final status.
+func aheadDrain(t *testing.T, key string) (*Bus, DrainStatus) {
+	t.Helper()
+	a := otherBus(t, newTestBus(t).cfg)
+	a.Now = func() time.Time { return time.Now().Add(time.Hour) }
+	registerSam(t, a, key)
 	if _, _, err := a.StartDrain("1"); err != nil {
 		t.Fatal(err)
 	}
@@ -1523,7 +1535,7 @@ func aheadDrain(t *testing.T) (*Bus, DrainStatus) {
 }
 
 func TestOpenAfterFinalNotDrainedWhenFinalAtIsAhead(t *testing.T) {
-	a, st := aheadDrain(t)
+	a, st := aheadDrain(t, "K1")
 	b := otherBus(t, a.cfg)
 	if b.OpenedAt() <= st.FinalAt {
 		t.Fatalf("openedAt %d is not after final_at %d", b.OpenedAt(), st.FinalAt)
@@ -1536,33 +1548,106 @@ func TestOpenAfterFinalNotDrainedWhenFinalAtIsAhead(t *testing.T) {
 	}
 }
 
+// TestRegisterAfterFinalIsNotOldWhenFinalAtIsAhead covers each of the four
+// registered_at writes: keyed and keyless, insert and update.
 func TestRegisterAfterFinalIsNotOldWhenFinalAtIsAhead(t *testing.T) {
-	a, st := aheadDrain(t)
+	for _, c := range []struct {
+		name string
+		key  string // key A registers sam with
+		do   func(t *testing.T, a, b *Bus)
+	}{
+		{"keyed insert", "K1", func(t *testing.T, a, b *Bus) {
+			if err := a.EndSessions(); err != nil {
+				t.Fatal(err)
+			}
+			registerSam(t, b, "K2")
+		}},
+		{"keyed reuse update", "K1", func(t *testing.T, a, b *Bus) { registerSam(t, b, "K1") }},
+		{"keyless insert", "", func(t *testing.T, a, b *Bus) {
+			if err := a.EndSessions(); err != nil {
+				t.Fatal(err)
+			}
+			registerSam(t, b, "")
+		}},
+		{"keyless update", "", func(t *testing.T, a, b *Bus) {
+			if err := a.EndSessions(); err != nil {
+				t.Fatal(err)
+			}
+			registerSam(t, b, "")
+			registerSam(t, b, "")
+		}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			a, st := aheadDrain(t, c.key)
+			b := otherBus(t, a.cfg)
+			c.do(t, a, b)
+			var at int64
+			if err := b.db.QueryRow("SELECT registered_at FROM sessions WHERE sender='sam'").Scan(&at); err != nil {
+				t.Fatal(err)
+			}
+			if at <= st.FinalAt {
+				t.Fatalf("registered_at %d is not after final_at %d", at, st.FinalAt)
+			}
+			got, err := b.DrainStatus()
+			if err != nil {
+				t.Fatal(err)
+			}
+			seen := false
+			for _, p := range got.Participants {
+				if p.Sender == "sam" {
+					seen = true
+					if p.Old || !p.Live {
+						t.Fatalf("sam: %+v", p)
+					}
+				}
+			}
+			if !seen {
+				t.Fatalf("sam is not a participant: %+v", got.Participants)
+			}
+			if got.Phase != DrainNone {
+				t.Fatalf("phase %s, want none", got.Phase)
+			}
+		})
+	}
+}
+
+// A completed drain keeps its final_at; a process that opens and registers
+// after it while the clock is behind is clamped to final_at+1. The next
+// drain must treat that process and row as old.
+func TestNextDrainCoversProcessClampedByThePreviousOne(t *testing.T) {
+	a, st1 := aheadDrain(t, "K1")
 	if err := a.EndSessions(); err != nil {
 		t.Fatal(err)
 	}
-	b := otherBus(t, a.cfg)
-	if _, err := b.RegisterSession(RegisterOptions{Name: "sam", Context: "repo", Resume: true, SessionKey: "K2"}); err != nil {
+	if got, err := a.DrainStatus(); err != nil || got.Phase != DrainNone || got.FinalAt != st1.FinalAt {
+		t.Fatalf("drain 1 did not complete with its final_at kept: %+v %v", got, err)
+	}
+	p := otherBus(t, a.cfg)
+	registerSam(t, p, "K2")
+	if _, _, err := p.StartDrain("2"); err != nil {
 		t.Fatal(err)
 	}
-	var at int64
-	if err := b.db.QueryRow("SELECT registered_at FROM sessions WHERE sender='sam'").Scan(&at); err != nil {
-		t.Fatal(err)
+	st2, err := p.ForceDrain()
+	if err != nil || st2.Phase != DrainFinal {
+		t.Fatalf("%+v %v", st2, err)
 	}
-	if at <= st.FinalAt {
-		t.Fatalf("registered_at %d is not after final_at %d", at, st.FinalAt)
+	if st2.FinalAt <= st1.FinalAt {
+		t.Fatalf("final_at went backward: %d then %d", st1.FinalAt, st2.FinalAt)
 	}
-	got, err := b.DrainStatus()
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, p := range got.Participants {
-		if p.Sender == "sam" && (p.Old || !p.Live) {
-			t.Fatalf("sam: %+v", p)
+	found := false
+	for _, q := range st2.Participants {
+		if q.Sender == "sam" {
+			found = true
+			if !q.Live || !q.Old {
+				t.Fatalf("sam: %+v", q)
+			}
 		}
 	}
-	if got.Phase != DrainNone {
-		t.Fatalf("phase %s, want none", got.Phase)
+	if !found {
+		t.Fatalf("sam is not a participant: %+v", st2.Participants)
+	}
+	if !p.Drained() {
+		t.Fatal("the process clamped by the previous drain is not drained by the next")
 	}
 }
 

@@ -369,7 +369,7 @@ func (b *Bus) flipFinal(id int64) error {
 		return internal(err)
 	}
 	defer func() { _ = tx.Rollback() }()
-	res, err := tx.Exec("UPDATE upgrade_drain SET phase='final', final_at=? WHERE id=1 AND phase='draining' AND drain_id=?", b.nowMs(), id)
+	res, err := tx.Exec("UPDATE upgrade_drain SET phase='final', final_at=max(?, started_at) WHERE id=1 AND phase='draining' AND drain_id=?", b.nowMs(), id)
 	if err != nil {
 		return internal(err)
 	}
@@ -455,7 +455,15 @@ func (b *Bus) startDrain(build string) (bool, error) {
 		return false, internal(err)
 	}
 	defer func() { _ = tx.Rollback() }()
-	now := b.nowMs()
+	// The drain clock is monotonic across drains (ADR 0037 ruling 3): a
+	// process or row clamped to the previous final_at+1 must not outlast the
+	// next flip, so this drain starts no earlier than that, and flipFinal
+	// sets final_at no earlier than started_at.
+	prev, err := readDrainRow(tx)
+	if err != nil {
+		return false, err
+	}
+	now := max(b.nowMs(), prev.finalAt+1)
 	minutes := b.cfg.UpgradeDrainMinutes
 	res, err := tx.Exec(`INSERT INTO upgrade_drain(id, drain_id, phase, started_at, deadline_at, final_at, ended_at, started_build)
 VALUES (1, 1, 'draining', ?, ?, 0, 0, ?)

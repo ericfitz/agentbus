@@ -1874,9 +1874,17 @@ func TestKeylessRestartRefusedWhileDraining(t *testing.T) {
 
 func TestClearOnBindingOnlyKeyChecksPredecessor(t *testing.T) {
 	for _, c := range []struct {
-		name   string
-		predOK bool
-	}{{"predecessor not a participant", false}, {"predecessor a participant", true}} {
+		name    string
+		predOK  bool // alpha, this process's newest row, is a participant
+		opts    RegisterOptions
+		refused bool
+	}{
+		{"predecessor not a participant", false, RegisterOptions{Clear: true}, true},
+		{"predecessor not a participant, clear on new key", false, RegisterOptions{ClearOnNewKey: true}, true},
+		{"predecessor a participant", true, RegisterOptions{Clear: true}, false},
+		{"predecessor a participant, clear on new key", true, RegisterOptions{ClearOnNewKey: true}, false},
+		{"rename names another row", true, RegisterOptions{Clear: true, Rename: true}, true},
+	} {
 		t.Run(c.name, func(t *testing.T) {
 			b := newTestBus(t)
 			a := agentOn(t, b.cfg, "alpha", "K0")
@@ -1890,14 +1898,54 @@ func TestClearOnBindingOnlyKeyChecksPredecessor(t *testing.T) {
 			if !c.predOK {
 				mustExec(t, a.db, "DELETE FROM upgrade_participants WHERE sender='alpha'")
 			}
-			_, err := a.RegisterSession(RegisterOptions{Name: "ghost", Context: "repo", Resume: true, SessionKey: "K9", Clear: true})
-			if !c.predOK {
+			o := c.opts
+			o.Name, o.Context, o.Resume, o.SessionKey = "ghost", "repo", true, "K9"
+			reg, err := a.RegisterSession(o)
+			if c.refused {
 				wantUpgradeRefusal(t, err, DrainDraining)
+				var n int
+				if e := a.db.QueryRow("SELECT count(*) FROM sessions WHERE sender='alpha' AND session_key='K0'").Scan(&n); e != nil || n != 1 {
+					t.Fatalf("alpha was rekeyed by a refused register: %d %v", n, e)
+				}
 				return
 			}
 			if err != nil {
 				t.Fatalf("admitted case refused: %v", err)
 			}
+			var sender string
+			if e := a.db.QueryRow("SELECT sender FROM sessions WHERE session_key='K9'").Scan(&sender); e != nil {
+				t.Fatal(e)
+			}
+			if sender != reg.Sender || sender != "alpha" {
+				t.Fatalf("K9 is held by %q, registration as %q; want the predecessor alpha rekeyed", sender, reg.Sender)
+			}
 		})
 	}
+}
+
+// A keyed participant's name stays refused for a keyless register in final:
+// the name is bound to its session key, and its own --resume would then be
+// refused while the keyless process holds the row.
+func TestKeylessRestartRefusedForKeyedParticipantName(t *testing.T) {
+	b := newTestBus(t)
+	a := agentOn(t, b.cfg, "grok", "K1")
+	c := otherBus(t, b.cfg)
+	if _, err := c.Register("other", "", "repo", true); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := a.StartDrain("1"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.ForceDrain(); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.EndSessions(); err != nil {
+		t.Fatal(err)
+	}
+	mustExec(t, a.db, "INSERT OR IGNORE INTO session_bindings(session_key,sender,owner,binding_epoch,updated_at) VALUES('K1','grok','',1,1)")
+	if st, err := c.DrainStatus(); err != nil || st.Phase != DrainFinal {
+		t.Fatalf("phase %+v %v, want final", st, err)
+	}
+	_, err := otherBus(t, b.cfg).Register("grok", "", "repo", true)
+	wantUpgradeRefusal(t, err, DrainFinal)
 }

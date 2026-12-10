@@ -832,9 +832,11 @@ func (b *Bus) drainGate(tx *sql.Tx, o RegisterOptions, keyed bool) error {
 		return refuse
 	}
 	var rows int
-	if err := tx.QueryRow("SELECT count(*) FROM sessions WHERE sender=?", o.Name).Scan(&rows); err != nil {
+	if err := tx.QueryRow("SELECT (SELECT count(*) FROM sessions WHERE sender=?) + (SELECT count(*) FROM session_bindings WHERE sender=?)", o.Name, o.Name).Scan(&rows); err != nil {
 		return internal(err)
 	}
+	// A name bound to a session key belongs to that conversation: its own
+	// --resume would be refused while a keyless process holds the row.
 	if rows > 0 {
 		return refuse
 	}

@@ -16,6 +16,7 @@ import (
 	"github.com/ericfitz/agentbus/internal/cli"
 	"github.com/ericfitz/agentbus/internal/config"
 	"github.com/ericfitz/agentbus/internal/mcpserver"
+	"github.com/ericfitz/agentbus/internal/termquery"
 	"github.com/ericfitz/agentbus/internal/tui"
 )
 
@@ -51,6 +52,9 @@ const waitRestartLine = "agentbus: upgrade in progress or this build is too old;
 const usage = "usage: agentbus <install|config|uninstall|mcp|tui|status|upgrade|reset|delete-channel|identity|subscribe|unsubscribe|wait|watch (deprecated)|park|unpark|set-status|statuses|export-memories|stop-hook|subagent-hook|version> [flags]"
 
 func main() {
+	// Undo the CI marker the termquery package set at init so it does not
+	// leak into children or change color detection (#74).
+	termquery.Restore()
 	// Bare agentbus is help: winget validation runs the executable with no
 	// arguments and needs exit 0.
 	cmd := "help"

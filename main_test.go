@@ -23,6 +23,7 @@ import (
 	"github.com/ericfitz/agentbus/internal/bus"
 	"github.com/ericfitz/agentbus/internal/config"
 	"github.com/ericfitz/agentbus/internal/procs"
+	"github.com/ericfitz/agentbus/internal/termquery"
 )
 
 var (
@@ -55,6 +56,9 @@ func testBinary(t *testing.T) string {
 }
 
 func TestMain(m *testing.M) {
+	// The test binary links the termquery init but never runs main; child
+	// processes must not inherit its CI marker (#74).
+	termquery.Restore()
 	code := m.Run()
 	if binPath != "" {
 		_ = os.RemoveAll(filepath.Dir(binPath))
@@ -784,5 +788,54 @@ func TestUpgradeDetachExits130(t *testing.T) {
 	}
 	if r := execBinIn(t, "", "upgrade", "-h"); !strings.Contains(r.stderr+r.stdout, "exits 130") {
 		t.Fatalf("help lacks exit 130: %+v", r)
+	}
+}
+
+// TestNoTerminalQueryAtStart: on a terminal that answers nothing, agentbus
+// must not wait for a reply to a color query (issue #74).
+func TestNoTerminalQueryAtStart(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("no pty via script on Windows")
+	}
+	script, err := exec.LookPath("script")
+	if err != nil {
+		t.Skip("script not available")
+	}
+	bin := testBinary(t)
+	var cmd *exec.Cmd
+	switch runtime.GOOS {
+	case "linux":
+		cmd = exec.Command(script, "-qec", bin+" version", "/dev/null")
+	case "darwin", "freebsd", "netbsd", "openbsd", "dragonfly":
+		cmd = exec.Command(script, "-q", "/dev/null", bin, "version")
+	default:
+		t.Skipf("script syntax unknown on %s", runtime.GOOS)
+	}
+	home := t.TempDir()
+	var env []string
+	for _, e := range os.Environ() {
+		if !strings.HasPrefix(e, "CI=") { // with CI set the test passes without the fix
+			env = append(env, e)
+		}
+	}
+	cmd.Env = append(env, "TERM=xterm-256color", "HOME="+home, "USERPROFILE="+home,
+		"AGENTBUS_DATA_DIR="+filepath.Join(home, "data"))
+	cmd.Stdin = nil
+	start := time.Now()
+	out, err := cmd.Output()
+	elapsed := time.Since(start)
+	if err != nil {
+		t.Fatalf("script agentbus version: %v\n%s", err, out)
+	}
+	if want := strings.TrimSpace(execBin(t, "version").stdout); want == "" || !strings.Contains(string(out), want) {
+		t.Errorf("stdout lacks the version line %q: %q", want, out)
+	}
+	for _, q := range []string{"\x1b]11;?", "\x1b[6n"} {
+		if strings.Contains(string(out), q) {
+			t.Errorf("stdout contains terminal query %q: %q", q, out)
+		}
+	}
+	if elapsed >= 2*time.Second {
+		t.Errorf("took %v, want under 2s", elapsed)
 	}
 }

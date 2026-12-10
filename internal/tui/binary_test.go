@@ -54,7 +54,7 @@ func TestInvokedBinaryFallsBackToExecutable(t *testing.T) {
 	}
 }
 
-func TestBinaryChangedSymlinkSwap(t *testing.T) {
+func TestInvokedBinarySymlinkNotResolved(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("symlinks need privileges on Windows")
 	}
@@ -81,8 +81,8 @@ func TestBinaryChangedSymlinkSwap(t *testing.T) {
 	if b.path != link {
 		t.Fatalf("path %q was symlink-resolved, want %q", b.path, link)
 	}
-	if b.changed() {
-		t.Fatal("changed before the swap")
+	if cur, err := os.Stat(link); err != nil || !sameFile(b.info, cur) {
+		t.Fatalf("same file before the swap: err=%v", err)
 	}
 	if err := os.Remove(link); err != nil {
 		t.Fatal(err)
@@ -90,35 +90,7 @@ func TestBinaryChangedSymlinkSwap(t *testing.T) {
 	if err := os.Symlink(filepath.Join(dir, "v2", "agentbus"), link); err != nil {
 		t.Fatal(err)
 	}
-	if !b.changed() || b.path != link {
-		t.Fatalf("after the swap: changed=%v path=%q", b.changed(), b.path)
-	}
-}
-
-func TestBinaryChangedInPlace(t *testing.T) {
-	p := filepath.Join(t.TempDir(), "agentbus")
-	writeExe(t, p, "old")
-	b, err := invokedBinary(p)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if b.changed() {
-		t.Fatal("untouched file reported changed")
-	}
-	if err := os.WriteFile(p, []byte("a different build"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	later := time.Now().Add(time.Hour)
-	if err := os.Chtimes(p, later, later); err != nil {
-		t.Fatal(err)
-	}
-	if !b.changed() {
-		t.Fatal("rewritten file not reported changed")
-	}
-	if err := os.Remove(p); err != nil {
-		t.Fatal(err)
-	}
-	if b.changed() {
-		t.Fatal("removed file reported changed (a stat error means false)")
+	if cur, err := os.Stat(link); err != nil || sameFile(b.info, cur) {
+		t.Fatalf("after the swap the link still names the old file: err=%v", err)
 	}
 }

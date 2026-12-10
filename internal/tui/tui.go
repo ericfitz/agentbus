@@ -3,6 +3,7 @@ package tui
 import (
 	"fmt"
 	"io"
+	"log/slog"
 	"os"
 	"runtime"
 
@@ -44,18 +45,29 @@ func Run(cfg config.Config, as string, stderr io.Writer) error {
 	final, runErr := p.Run()
 	closeErr := c.close()
 	stopHangup()
+	return afterRun(final, runErr, closeErr, log, reexec)
+}
+
+// afterRun is the tail of Run, once the program has quit and the bus is
+// closed. A run error wins. A close error does not stop a requested restart:
+// the restart is what the user asked for, and a failed EndSessions or Close
+// costs at most a session row that expires, so it is logged at Warn. Without a
+// restart request the close error is returned. The restart replaces this
+// process with the new build (it registers as the TUI again) and returns only
+// on failure.
+func afterRun(final tea.Model, runErr, closeErr error, log *slog.Logger, reexecFn func(path string, args, env []string) error) error {
 	if runErr != nil {
 		return runErr
 	}
-	if closeErr != nil {
+	fm, ok := final.(Model)
+	if !ok || fm.reexec == "" {
 		return closeErr
 	}
-	// The program has quit and the bus is closed: replace this process with
-	// the new build (it registers as the TUI again). Returns only on failure.
-	if fm, ok := final.(Model); ok && fm.reexec != "" {
-		if err := reexec(fm.reexec, os.Args, os.Environ()); err != nil {
-			return fmt.Errorf("restart on the new build: %w (run agentbus tui again)", err)
-		}
+	if closeErr != nil {
+		log.Warn("tui: closing the bus failed; restarting anyway", "err", closeErr)
+	}
+	if err := reexecFn(fm.reexec, os.Args, os.Environ()); err != nil {
+		return fmt.Errorf("restart on the new build: %w (run agentbus tui again)", err)
 	}
 	return nil
 }

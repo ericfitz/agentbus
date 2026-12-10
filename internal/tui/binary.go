@@ -41,6 +41,10 @@ func invokedBinary(args0 string) (binaryID, error) {
 			return binaryID{path: p, info: info}, nil
 		}
 	}
+	// os.Executable on Linux returns the symlink-resolved /proc/self/exe
+	// target, so a restart through this path would follow the old Cellar or
+	// versioned directory, not the link the user invoked; this is why the
+	// invoked path is preferred above.
 	exe, err := os.Executable()
 	if err != nil {
 		return binaryID{}, fmt.Errorf("find the running binary: %w", err)
@@ -56,20 +60,6 @@ func invokedBinary(args0 string) (binaryID, error) {
 // modification time.
 func sameFile(a, b os.FileInfo) bool {
 	return os.SameFile(a, b) && a.Size() == b.Size() && a.ModTime().Equal(b.ModTime())
-}
-
-// changed reports whether the path now names another file, or the same file
-// with a different size or modification time. False on any stat error (a
-// file being replaced may be briefly absent).
-func (b binaryID) changed() bool {
-	if b.info == nil {
-		return false
-	}
-	cur, err := os.Stat(b.path)
-	if err != nil {
-		return false
-	}
-	return !sameFile(b.info, cur)
 }
 
 // runVersion runs `<path> version`; a new build must start before the TUI

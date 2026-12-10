@@ -247,11 +247,8 @@ func run(cmd string, args []string) int {
 		// Before the identity: WaitIdentitySource falls back to the cwd name
 		// when Open fails, so a refused Open would pick the wrong name.
 		guardStart := time.Now()
-		switch err := cli.AwaitDrainGuard(ctx, cfg, o.Timeout, os.Stderr); {
-		case errors.Is(err, cli.ErrWaitTimeout):
-			return 1
-		case errors.Is(err, cli.ErrWaitReplaced):
-			return 3 // a signal: silent, as in a wait
+		if code, stop := guardExit(cli.AwaitDrainGuard(ctx, cfg, o.Timeout, os.Stderr), os.Stderr); stop {
+			return code
 		}
 		if o.Timeout > 0 { // -timeout covers the time spent in the guard
 			if o.Timeout -= time.Since(guardStart); o.Timeout <= 0 {
@@ -318,8 +315,8 @@ func run(cmd string, args []string) int {
 		defer stop()
 		// Before the identity: WaitIdentitySource falls back to the cwd name
 		// when Open fails, so a refused Open would pick the wrong name.
-		if err := cli.AwaitDrainGuard(ctx, cfg, 0, os.Stderr); err != nil {
-			return 3 // a signal (ErrWaitReplaced; no timeout here): silent, as in a wait
+		if code, stop := guardExit(cli.AwaitDrainGuard(ctx, cfg, 0, os.Stderr), os.Stderr); stop {
+			return code
 		}
 		if o.As == "" {
 			cwd, err := os.Getwd()
@@ -706,4 +703,20 @@ func run(cmd string, args []string) int {
 		fmt.Fprintf(os.Stderr, "unknown command %q\n", cmd)
 		return 2
 	}
+}
+
+// guardExit maps AwaitDrainGuard's result to an exit: stop is false when the
+// guard lifted (nil). A timeout exits 1 and a signal (ErrWaitReplaced) exits
+// 3, both silent, as in a wait; any other error is reported and exits 1.
+func guardExit(err error, stderr io.Writer) (code int, stop bool) {
+	switch {
+	case err == nil:
+		return 0, false
+	case errors.Is(err, cli.ErrWaitTimeout):
+		return 1, true
+	case errors.Is(err, cli.ErrWaitReplaced):
+		return 3, true
+	}
+	_, _ = fmt.Fprintln(stderr, "agentbus:", err)
+	return 1, true
 }

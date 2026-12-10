@@ -22,6 +22,7 @@ import (
 	"time"
 
 	"github.com/ericfitz/agentbus/internal/bus"
+	"github.com/ericfitz/agentbus/internal/cli"
 	"github.com/ericfitz/agentbus/internal/config"
 	"github.com/ericfitz/agentbus/internal/procs"
 	"github.com/ericfitz/agentbus/internal/termquery"
@@ -1069,6 +1070,30 @@ func TestUpgradeTwoModesExit2(t *testing.T) {
 		r := execBinIn(t, "", append([]string{"upgrade"}, pair...)...)
 		if r.code != 2 || !strings.Contains(r.stderr, "use at most one of -status, -force and -cancel") {
 			t.Errorf("%v: got %+v, want exit 2 with the usage message", pair, r)
+		}
+	}
+}
+
+func TestGuardExit(t *testing.T) {
+	for _, c := range []struct {
+		name     string
+		err      error
+		code     int
+		stop     bool
+		wantWarn bool
+	}{
+		{"lifted", nil, 0, false, false},
+		{"timeout", fmt.Errorf("x: %w", cli.ErrWaitTimeout), 1, true, false},
+		{"signal", fmt.Errorf("x: %w", cli.ErrWaitReplaced), 3, true, false},
+		{"other", errors.New("boom"), 1, true, true},
+	} {
+		var buf bytes.Buffer
+		code, stop := guardExit(c.err, &buf)
+		if code != c.code || stop != c.stop || (buf.Len() > 0) != c.wantWarn {
+			t.Errorf("%s: got %d %v %q", c.name, code, stop, buf.String())
+		}
+		if c.wantWarn && buf.String() != "agentbus: boom\n" {
+			t.Errorf("%s: stderr %q", c.name, buf.String())
 		}
 	}
 }

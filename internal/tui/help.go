@@ -58,7 +58,7 @@ func (m Model) helpLines() []string {
 		{"↑ / ↓ (board)", "previous / next agent while the board has focus"},
 		{"→ / ← (board)", "show / hide the selected agent's full text and problem"},
 		{"enter (board)", "history; pgup/pgdn g/G scroll, esc back"},
-		{"U", "upgrade: start or watch the coordinated-upgrade drain (y starts; F then y forces; C then y cancels)"},
+		{"U", "upgrade: start or watch the coordinated-upgrade drain (y starts; F then y forces; C then y cancels; j/k pgup/pgdn scroll a long participant list)"},
 		{"h", "health and config"},
 		{"?", "this help"},
 		{"q", "quit"},

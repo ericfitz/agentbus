@@ -2,6 +2,7 @@ package tui
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -515,5 +516,193 @@ func TestFinalScreenOldDrainResultIgnored(t *testing.T) {
 	}
 	if f.pump(f.update(old)) || f.m.reexec != "" {
 		t.Fatal("the old drain's result restarted the TUI")
+	}
+}
+
+// setDrain puts a drain with n participants straight into the model, the way
+// a status tick would, and opens the overlay on it.
+func (f *fixture) setDrain(n int, phase bus.DrainPhase) {
+	st := bus.DrainStatus{ID: 7, Phase: phase}
+	for i := range n {
+		st.Participants = append(st.Participants, bus.DrainParticipant{Sender: fmt.Sprintf("agent%02d", i), Live: true})
+	}
+	f.m.status.Upgrade = st
+	f.m.mode = modeUpgrade
+	f.m.upgrade.scroll = 0
+}
+
+func TestUpgradeErrorsReachToast(t *testing.T) {
+	for _, name := range []string{"start", "force", "cancel"} {
+		t.Run(name, func(t *testing.T) {
+			f := newFixture(t)
+			f.setDrain(1, bus.DrainDraining)
+			before := f.m.status.Upgrade
+			f.send(upgradeMsg{err: errors.New(name + " failed")})
+			if want := "upgrade: " + name + " failed"; !strings.Contains(f.m.toast, want) {
+				t.Fatalf("toast = %q, want %q", f.m.toast, want)
+			}
+			if f.m.status.Upgrade.ID != before.ID || f.m.status.Upgrade.Phase != before.Phase {
+				t.Fatalf("an error changed the drain: %+v", f.m.status.Upgrade)
+			}
+		})
+	}
+}
+
+func TestUpgradeConfirmClearedByAnyOtherKey(t *testing.T) {
+	check := func(ask string, others []string, confirm string) {
+		for _, k := range others {
+			f := newFixture(t)
+			f.setDrain(2, bus.DrainDraining)
+			f.key(ask)
+			if f.m.upgrade.confirm != confirm {
+				t.Fatalf("%s did not ask: confirm %q", ask, f.m.upgrade.confirm)
+			}
+			if cmd := f.m.updateUpgrade(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune(k)}); cmd != nil && k != "esc" {
+				t.Fatalf("%s then %s returned a command", ask, k)
+			}
+			// The other asking key replaces the question; no key keeps the old one.
+			if f.m.upgrade.confirm == confirm {
+				t.Fatalf("%s then %s left confirm %q", ask, k, f.m.upgrade.confirm)
+			}
+			if k != "C" && k != "F" && f.m.upgrade.confirm != "" {
+				t.Fatalf("%s then %s left confirm %q", ask, k, f.m.upgrade.confirm)
+			}
+		}
+	}
+	check("F", []string{"x", "C", "j"}, confirmForce)
+	check("C", []string{"x", "F"}, confirmCancel)
+	for _, ask := range []string{"F", "C"} {
+		f := newFixture(t)
+		f.setDrain(2, bus.DrainDraining)
+		f.key(ask)
+		f.key("esc")
+		if f.m.upgrade.confirm != "" || f.m.mode != modeNormal {
+			t.Fatalf("%s then esc: confirm %q mode %v", ask, f.m.upgrade.confirm, f.m.mode)
+		}
+	}
+}
+
+func TestUpgradeOverlayScrolls(t *testing.T) {
+	f := newFixture(t)
+	f.m.height = 20
+	f.setDrain(40, bus.DrainDraining)
+	visible, n := f.m.upgradeRows()
+	if n != 40 || visible >= n || visible < 3 {
+		t.Fatalf("visible %d of %d", visible, n)
+	}
+	v := ansi.Strip(f.m.View())
+	if !strings.Contains(v, "drain #7") || !strings.Contains(v, "agent00") || strings.Contains(v, "agent39") ||
+		!strings.Contains(v, fmt.Sprintf("1-%d of 40", visible)) || !strings.Contains(v, "j/k scroll") || !strings.Contains(v, "esc close") {
+		t.Fatalf("top view:\n%s", v)
+	}
+	f.key("j")
+	if f.m.upgrade.scroll != 1 || !strings.Contains(ansi.Strip(f.m.View()), fmt.Sprintf("2-%d of 40", visible+1)) {
+		t.Fatalf("j: scroll %d", f.m.upgrade.scroll)
+	}
+	f.key("k")
+	f.key("k")
+	if f.m.upgrade.scroll != 0 {
+		t.Fatalf("k past the top: scroll %d", f.m.upgrade.scroll)
+	}
+	for range 10 {
+		f.send(tea.KeyMsg{Type: tea.KeyPgDown})
+	}
+	if f.m.upgrade.scroll != n-visible {
+		t.Fatalf("pgdown scroll %d, want %d", f.m.upgrade.scroll, n-visible)
+	}
+	if v := ansi.Strip(f.m.View()); !strings.Contains(v, "agent39") || strings.Contains(v, "agent00") || !strings.Contains(v, "40 of 40") {
+		t.Fatalf("bottom view:\n%s", v)
+	}
+	f.send(tea.KeyMsg{Type: tea.KeyDown})
+	if f.m.upgrade.scroll != n-visible {
+		t.Fatalf("down past the end: scroll %d", f.m.upgrade.scroll)
+	}
+	f.send(tea.KeyMsg{Type: tea.KeyPgUp})
+	if f.m.upgrade.scroll != n-2*visible {
+		t.Fatalf("pgup scroll %d, want %d", f.m.upgrade.scroll, n-2*visible)
+	}
+	// A status with fewer participants clamps the offset.
+	f.m.upgrade.scroll = n - visible
+	f.send(statusMsg{st: bus.Status{Upgrade: bus.DrainStatus{ID: 7, Phase: bus.DrainDraining, Participants: f.m.status.Upgrade.Participants[:visible+2]}}})
+	if f.m.upgrade.scroll != 2 {
+		t.Fatalf("status did not clamp: scroll %d", f.m.upgrade.scroll)
+	}
+	// Reopening starts at the top.
+	f.m.mode = modeNormal
+	f.m.openUpgrade()
+	if f.m.upgrade.scroll != 0 {
+		t.Fatalf("open left scroll %d", f.m.upgrade.scroll)
+	}
+
+	g := newFixture(t)
+	g.m.height = 20
+	g.setDrain(3, bus.DrainDraining)
+	gv := ansi.Strip(g.m.View())
+	if strings.Contains(gv, " of 3") || strings.Contains(gv, "j/k scroll") || !strings.Contains(gv, "agent02") {
+		t.Fatalf("short table shows scroll chrome:\n%s", gv)
+	}
+	g.key("j")
+	if g.m.upgrade.scroll != 0 {
+		t.Fatalf("scrolled a table that fits: %d", g.m.upgrade.scroll)
+	}
+}
+
+func TestStaleStatusDoesNotOverrideDrainResult(t *testing.T) {
+	f := newFixture(t)
+	f.m.mode = modeNormal
+	cmd := f.m.statusCmd() // requested at gen 0, before the drain started
+	stale := cmd().(statusMsg)
+	stale.st.Upgrade = bus.DrainStatus{}
+	f.send(upgradeMsg{st: bus.DrainStatus{ID: 1, Phase: bus.DrainDraining}})
+	f.send(stale)
+	if got := f.m.status.Upgrade; got.Phase != bus.DrainDraining || got.ID != 1 {
+		t.Fatalf("stale status overrode the drain: %+v", got)
+	}
+	// A status requested after the action applies normally.
+	fresh := f.m.statusCmd()().(statusMsg)
+	fresh.st.Upgrade = bus.DrainStatus{}
+	f.send(fresh)
+	if f.m.status.Upgrade.Phase != bus.DrainNone && f.m.status.Upgrade.Phase != "" {
+		t.Fatalf("fresh status ignored: %+v", f.m.status.Upgrade)
+	}
+}
+
+func TestDrainedAskedOncePerDrain(t *testing.T) {
+	f := newFixture(t)
+	f.m.mode = modeNormal
+	calls := 0
+	f.m.drained = func() bool { calls++; return true }
+	final := func(id int64) {
+		f.send(statusMsg{st: bus.Status{Upgrade: bus.DrainStatus{ID: id, Phase: bus.DrainFinal, FinalAt: 5}}, upgradeGen: f.m.upgradeGen})
+	}
+	for range 10 {
+		final(1)
+	}
+	if calls != 1 || f.m.mode != modeUpgradeFinal {
+		t.Fatalf("calls %d mode %v after ten statuses of one drain", calls, f.m.mode)
+	}
+	f.key("esc") // leave the final screen (dismisses drain 1)
+	final(2)
+	final(2)
+	if calls != 2 {
+		t.Fatalf("calls %d after a new drain ID, want 2", calls)
+	}
+	// Cancel (FinalAt 0) clears the answer; the same ID final again asks again.
+	f.send(statusMsg{st: bus.Status{}, upgradeGen: f.m.upgradeGen})
+	f.m.finalSeen = 0
+	final(2)
+	if calls != 3 {
+		t.Fatalf("calls %d after cancel then final, want 3", calls)
+	}
+	// A false answer is cached too and keeps the final screen closed.
+	g := newFixture(t)
+	g.m.mode = modeNormal
+	n := 0
+	g.m.drained = func() bool { n++; return false }
+	for range 5 {
+		g.send(statusMsg{st: bus.Status{Upgrade: bus.DrainStatus{ID: 3, Phase: bus.DrainFinal, FinalAt: 5}}})
+	}
+	if n != 1 || g.m.mode == modeUpgradeFinal {
+		t.Fatalf("false: calls %d mode %v", n, g.m.mode)
 	}
 }

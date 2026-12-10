@@ -148,6 +148,11 @@ type Model struct {
 	health     healthState
 	helpScroll int
 	upgrade    upgradeState
+	upgradeGen int         // bumped by each start, force or cancel result; a status requested before it must not override it
+	drained    func() bool // Bus.Drained, replaced in tests
+	// drainedFor is the drain ID drainedIs answers for (0: none yet).
+	drainedFor int64
+	drainedIs  bool
 	install    cli.InstallMechanism // how this agentbus was installed, for the upgrade overlay's hint
 	// The final phase: bin is the file this TUI started from (set by Run),
 	// finalSeen the drain ID already handled, reexec the path to restart on
@@ -225,6 +230,7 @@ func New(c *client, th Theme) Model {
 		startedAt:    wallNow(),
 		install:      cli.CurrentInstall(),
 		goos:         runtime.GOOS,
+		drained:      func() bool { return c.b.Drained() },
 	}
 }
 
@@ -1415,7 +1421,12 @@ func (m *Model) onStatus(msg statusMsg) tea.Cmd {
 	}
 	now := m.clock()
 	m.trackStatus(now, msg.st.EmbeddingBacklog, msg.st.Maintenance.IntervalSeconds)
+	prevUpgrade := m.status.Upgrade
 	m.status = msg.st
+	if msg.upgradeGen < m.upgradeGen {
+		m.status.Upgrade = prevUpgrade // asked before a drain action landed
+	}
+	m.clampUpgradeScroll()
 	finalCmd := m.checkFinal()
 	for _, s := range msg.st.Sessions {
 		m.sessionsSeen[s.Sender] = now
@@ -1539,15 +1550,15 @@ func (m *Model) subscribeCmd(ch bus.Channel, from string) tea.Cmd {
 }
 
 func (m *Model) statusCmd() tea.Cmd {
-	c := m.c
+	c, gen := m.c, m.upgradeGen
 	return func() tea.Msg {
 		st, err := c.b.StatusReport()
 		if err != nil {
-			return statusMsg{st: st, err: err}
+			return statusMsg{st: st, err: err, upgradeGen: gen}
 		}
 		tags, err := c.b.TagSubscriptions(c.as)
 		board, berr := c.b.Board()
-		return statusMsg{st: st, tags: tags, err: err, board: board, boardErr: berr}
+		return statusMsg{st: st, tags: tags, err: err, board: board, boardErr: berr, upgradeGen: gen}
 	}
 }
 

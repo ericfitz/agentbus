@@ -31,6 +31,9 @@ type (
 		// the previous board in place and does not discard the rest.
 		board    []bus.BoardEntry
 		boardErr error
+		// upgradeGen is Model.upgradeGen when the status was requested; an
+		// older one does not override the drain a later action reported.
+		upgradeGen int
 	}
 	historyMsg struct {
 		channel string

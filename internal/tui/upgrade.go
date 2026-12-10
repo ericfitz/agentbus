@@ -8,6 +8,8 @@ import (
 	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/lipgloss"
+	"github.com/charmbracelet/x/ansi"
 	"github.com/ericfitz/agentbus/internal/bus"
 	"github.com/ericfitz/agentbus/internal/cli"
 	"github.com/ericfitz/agentbus/internal/mcpserver"
@@ -24,12 +26,14 @@ const (
 // and arrives with every status tick (Model.status.Upgrade).
 type upgradeState struct {
 	confirm string // "", confirmForce or confirmCancel
+	scroll  int    // first participant row shown; clamped by clampUpgradeScroll
 }
 
 // openUpgrade shows the overlay and refreshes the drain right away.
 func (m *Model) openUpgrade() tea.Cmd {
 	m.mode = modeUpgrade
 	m.upgrade.confirm = ""
+	m.upgrade.scroll = 0
 	return m.statusCmd()
 }
 
@@ -47,12 +51,24 @@ func (m *Model) updateUpgrade(msg tea.Msg) tea.Cmd {
 	if k == "" {
 		return nil
 	}
+	defer m.clampUpgradeScroll()
 	pending := m.upgrade.confirm
 	m.upgrade.confirm = "" // any key but the one that asks again clears it
 	phase := m.status.Upgrade.Phase
 	switch {
 	case k == "esc":
 		m.mode = modeNormal
+	case k == "j" || k == "down":
+		m.upgrade.scroll++
+	case k == "k" || k == "up":
+		m.upgrade.scroll--
+	case k == "pgdown" || k == "pgup":
+		page, _ := m.upgradeRows()
+		page = max(page, 1)
+		if k == "pgup" {
+			page = -page
+		}
+		m.upgrade.scroll += page
 	case k == "y" && pending == confirmForce && phase == bus.DrainDraining:
 		return m.drainCmd(func(b *bus.Bus) (bus.DrainStatus, error) { return b.ForceDrain() })
 	case k == "y" && pending == confirmCancel && phase != bus.DrainNone:
@@ -79,7 +95,41 @@ func (m *Model) onUpgrade(msg upgradeMsg) tea.Cmd {
 		return m.showToast("upgrade: " + errText(msg.err))
 	}
 	m.status.Upgrade = msg.st
+	m.upgradeGen++ // a status requested before this result must not undo it
+	m.clampUpgradeScroll()
 	return nil
+}
+
+// upgradeInstall is the install line under the table ("" on Windows).
+func (m Model) upgradeInstall() string {
+	if runtime.GOOS == "windows" {
+		return ""
+	}
+	return "Install the new version now: " + m.install.Hint()
+}
+
+// upgradeRows is how many participant rows fit in the overlay body, and how
+// many there are. When rows are hidden the last body line is the range line.
+func (m Model) upgradeRows() (visible, n int) {
+	n = len(m.status.Upgrade.Participants)
+	w, h := m.overlaySize()
+	if m.toast != "" {
+		h-- // overlay gives a line to the toast
+	}
+	avail := h - 4 - 2 // the box's own lines, then the head and its blank line
+	if t := m.upgradeInstall(); t != "" {
+		avail -= 1 + lipgloss.Height(lipgloss.NewStyle().Width(w-4).Render(t))
+	}
+	if n <= avail {
+		return n, n
+	}
+	return max(avail-1, 1), n
+}
+
+// clampUpgradeScroll keeps the first shown row in [0, n-visible].
+func (m *Model) clampUpgradeScroll() {
+	visible, n := m.upgradeRows()
+	m.upgrade.scroll = max(0, min(m.upgrade.scroll, n-visible))
 }
 
 // upgradeBadge is `UPGRADE <phase> <done>/<n>` while a drain runs, else "".
@@ -107,9 +157,19 @@ func (m Model) viewUpgrade() string {
 	if len(st.Participants) == 0 {
 		b.WriteString(m.theme.Style(m.theme.Dim).Render("no participants") + "\n")
 	}
-	_ = cli.WriteDrainTable(&b, st) // a strings.Builder never fails
-	if runtime.GOOS != "windows" {
-		b.WriteString("\nInstall the new version now: " + m.install.Hint() + "\n")
+	visible, n := m.upgradeRows()
+	first := max(0, min(m.upgrade.scroll, n-visible))
+	w, _ := m.overlaySize()
+	for _, p := range st.Participants[first : first+visible] {
+		// One line per row, so the row count above is the height used.
+		b.WriteString(ansi.Truncate(cli.DrainLine(p, st.Phase), w-4, "…") + "\n")
+	}
+	hidden := visible < n
+	if hidden {
+		b.WriteString(m.theme.Style(m.theme.Dim).Render(fmt.Sprintf("%d-%d of %d", first+1, first+visible, n)) + "\n")
+	}
+	if t := m.upgradeInstall(); t != "" {
+		b.WriteString("\n" + t + "\n")
 	}
 	var footer string
 	switch {
@@ -121,6 +181,9 @@ func (m Model) viewUpgrade() string {
 		footer = m.hints("F", "force", "C", "cancel", "esc", "close")
 	default:
 		footer = m.hints("C", "cancel", "esc", "close")
+	}
+	if hidden && m.upgrade.confirm == "" {
+		footer = m.hints("j/k", "scroll") + "  " + footer
 	}
 	return m.overlay("upgrade", m.theme.Warn, strings.TrimRight(b.String(), "\n"), footer)
 }
@@ -137,6 +200,9 @@ func binaryTick() tea.Cmd {
 // dismissed, and leaves it when the drain is canceled.
 func (m *Model) checkFinal() tea.Cmd {
 	st := m.status.Upgrade
+	if st.FinalAt == 0 {
+		m.drainedFor, m.drainedIs = 0, false // canceled, or the next drain not yet final
+	}
 	if m.mode == modeUpgradeFinal {
 		if st.FinalAt == 0 {
 			m.mode = modeNormal
@@ -144,7 +210,7 @@ func (m *Model) checkFinal() tea.Cmd {
 		}
 		return nil
 	}
-	if st.FinalAt == 0 || st.ID == m.finalSeen || !m.c.b.Drained() {
+	if st.FinalAt == 0 || st.ID == m.finalSeen || !m.drainedNow(st.ID) {
 		return nil
 	}
 	m.mode = modeUpgradeFinal
@@ -153,6 +219,19 @@ func (m *Model) checkFinal() tea.Cmd {
 		return nil // nothing to wait for (Windows), or no file to watch
 	}
 	return binaryTick()
+}
+
+// drainedNow is Bus.Drained for drain id, asked once per drain: after final
+// the answer cannot change (openedAt and final_at are fixed), and each ask
+// is a DB read on the UI goroutine. A new drain has a new ID and asks again;
+// FinalAt == 0 (cancel, or the next start) clears it in checkFinal. A read
+// error inside Drained reads as false and is cached too until the drain ID
+// changes; the final screen is also reached by restarting the TUI.
+func (m *Model) drainedNow(id int64) bool {
+	if m.drainedFor != id {
+		m.drainedFor, m.drainedIs = id, m.drained()
+	}
+	return m.drainedIs
 }
 
 // versionCmd runs `<path> version` off the update loop; auto marks a check

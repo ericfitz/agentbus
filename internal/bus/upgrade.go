@@ -783,38 +783,28 @@ func (b *Bus) drainGate(tx *sql.Tx, o RegisterOptions, keyed bool) error {
 				if err != nil && !errors.Is(err, sql.ErrNoRows) {
 					return internal(err)
 				}
+				// registerKeyed takes case 4 here too (no row holds the key) and
+				// rekeys this process's newest row, which must be a participant.
+				if o.Clear || o.ClearOnNewKey {
+					ok, err := b.clearPredecessorIsParticipant(tx, o)
+					if err != nil {
+						return err
+					}
+					if !ok {
+						return refuse
+					}
+				}
 			}
 			return nil
 		}
 		if !o.Clear && !o.ClearOnNewKey {
 			return refuse
 		}
-		// registerKeyed takes case 4 only when no row holds the key.
-		var held int
-		if err := tx.QueryRow("SELECT count(*) FROM sessions WHERE instr(sender,'/')=0 AND context<>? AND session_key=?", TUIContext, o.SessionKey).Scan(&held); err != nil {
-			return internal(err)
-		}
-		if held > 0 {
-			return refuse
-		}
-		// The same predecessor registerKeyed picks (case 4).
-		q := "SELECT sender FROM sessions WHERE instr(sender,'/')=0 AND context<>? AND owner=?"
-		if !o.Clear {
-			q += " AND session_key<>''"
-		}
-		var pred string
-		err = tx.QueryRow(q+" ORDER BY registered_at DESC, sender LIMIT 1", TUIContext, b.owner).Scan(&pred)
-		if errors.Is(err, sql.ErrNoRows) {
-			return refuse
-		}
-		if err != nil {
-			return internal(err)
-		}
-		ok, err := isParticipant(tx, pred)
+		ok, err := b.clearPredecessorIsParticipant(tx, o)
 		if err != nil {
 			return err
 		}
-		if !ok || (o.Rename && o.Name != pred) {
+		if !ok {
 			return refuse
 		}
 		return nil
@@ -824,10 +814,64 @@ func (b *Bus) drainGate(tx *sql.Tx, o RegisterOptions, keyed bool) error {
 	if err := tx.QueryRow("SELECT count(*) FROM sessions s JOIN upgrade_participants p ON p.sender=s.sender WHERE s.sender=? AND s.owner=? AND instr(s.sender,'/')=0", o.Name, b.owner).Scan(&n); err != nil {
 		return internal(err)
 	}
-	if n == 0 {
+	if n > 0 {
+		return nil
+	}
+	if r.phase != DrainFinal {
+		return refuse
+	}
+	// Phase final: a participant restarted in a new process (a harness with
+	// no session hook) is admitted once no session row holds its name. While
+	// the old row lives under another owner the register would walk to name2,
+	// a non-participant, so the refusal stays.
+	ok, err := isParticipant(tx, o.Name)
+	if err != nil {
+		return err
+	}
+	if !ok {
+		return refuse
+	}
+	var rows int
+	if err := tx.QueryRow("SELECT count(*) FROM sessions WHERE sender=?", o.Name).Scan(&rows); err != nil {
+		return internal(err)
+	}
+	if rows > 0 {
 		return refuse
 	}
 	return nil
+}
+
+// clearPredecessorIsParticipant reports whether a Clear or ClearOnNewKey
+// register of a key no live row holds would rekey a participant: registerKeyed
+// takes case 4 only when no row holds the key, and rekeys this process's
+// newest top-level row. False when a row holds the key, there is no
+// predecessor, it is not a participant, or o.Rename names another row.
+func (b *Bus) clearPredecessorIsParticipant(tx *sql.Tx, o RegisterOptions) (bool, error) {
+	var held int
+	if err := tx.QueryRow("SELECT count(*) FROM sessions WHERE instr(sender,'/')=0 AND context<>? AND session_key=?", TUIContext, o.SessionKey).Scan(&held); err != nil {
+		return false, internal(err)
+	}
+	if held > 0 {
+		return false, nil
+	}
+	// The same predecessor registerKeyed picks (case 4).
+	q := "SELECT sender FROM sessions WHERE instr(sender,'/')=0 AND context<>? AND owner=?"
+	if !o.Clear {
+		q += " AND session_key<>''"
+	}
+	var pred string
+	err := tx.QueryRow(q+" ORDER BY registered_at DESC, sender LIMIT 1", TUIContext, b.owner).Scan(&pred)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, internal(err)
+	}
+	ok, err := isParticipant(tx, pred)
+	if err != nil || !ok {
+		return false, err
+	}
+	return !o.Rename || o.Name == pred, nil
 }
 
 // DrainAdmitsHook reports whether a SessionStart hook for sessionKey and

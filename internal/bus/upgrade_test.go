@@ -1803,3 +1803,101 @@ func TestDrainExitRecordedNamesResetPerDrain(t *testing.T) {
 		t.Fatalf("drain 2: drained=%v delivered=%v err=%v", d, dl, err)
 	}
 }
+
+// keylessDrain registers "grok" (A) and "other" (C), both keyless, starts a
+// drain and, when final is set, forces it to final. C's row keeps the phase
+// final once A is gone: register advances the drain first, and with one
+// participant left the phase would already be none.
+func keylessDrain(t *testing.T, final bool) (a, c *Bus) {
+	t.Helper()
+	b := newTestBus(t)
+	a, c = otherBus(t, b.cfg), otherBus(t, b.cfg)
+	for bb, n := range map[*Bus]string{a: "grok", c: "other"} {
+		if _, err := bb.Register(n, "", "repo", true); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, _, err := a.StartDrain("1"); err != nil {
+		t.Fatal(err)
+	}
+	if final {
+		if _, err := a.ForceDrain(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return a, c
+}
+
+func TestKeylessParticipantRestartAdmittedInFinal(t *testing.T) {
+	a, c := keylessDrain(t, true)
+	if err := a.EndSessions(); err != nil {
+		t.Fatal(err)
+	}
+	b := otherBus(t, c.cfg)
+	if st, err := b.DrainStatus(); err != nil || st.Phase != DrainFinal {
+		t.Fatalf("phase %+v %v, want final", st, err)
+	}
+	got, err := b.Register("grok", "", "repo", true)
+	if err != nil || got.Sender != "grok" {
+		t.Fatalf("restart refused or renamed: %+v %v", got, err)
+	}
+}
+
+func TestKeylessRestartRefusedWhileOldRowLives(t *testing.T) {
+	a, _ := keylessDrain(t, true)
+	b := otherBus(t, a.cfg)
+	_, err := b.Register("grok", "", "repo", true)
+	wantUpgradeRefusal(t, err, DrainFinal)
+	var n int
+	if err := b.db.QueryRow("SELECT count(*) FROM sessions WHERE sender='grok2'").Scan(&n); err != nil || n != 0 {
+		t.Fatalf("grok2 rows %d %v", n, err)
+	}
+}
+
+func TestKeylessNonParticipantRefusedInFinal(t *testing.T) {
+	a, _ := keylessDrain(t, true)
+	if err := a.EndSessions(); err != nil {
+		t.Fatal(err)
+	}
+	_, err := otherBus(t, a.cfg).Register("newbie", "", "repo", true)
+	wantUpgradeRefusal(t, err, DrainFinal)
+}
+
+func TestKeylessRestartRefusedWhileDraining(t *testing.T) {
+	a, _ := keylessDrain(t, false)
+	if err := a.EndSessions(); err != nil {
+		t.Fatal(err)
+	}
+	_, err := otherBus(t, a.cfg).Register("grok", "", "repo", true)
+	wantUpgradeRefusal(t, err, DrainDraining)
+}
+
+func TestClearOnBindingOnlyKeyChecksPredecessor(t *testing.T) {
+	for _, c := range []struct {
+		name   string
+		predOK bool
+	}{{"predecessor not a participant", false}, {"predecessor a participant", true}} {
+		t.Run(c.name, func(t *testing.T) {
+			b := newTestBus(t)
+			a := agentOn(t, b.cfg, "alpha", "K0")
+			agentOn(t, b.cfg, "keeper", "K1") // keeps the drain draining
+			if _, _, err := a.StartDrain("1"); err != nil {
+				t.Fatal(err)
+			}
+			// A key bound to a participant name that has no live row.
+			mustExec(t, a.db, "INSERT INTO upgrade_participants(sender,drain_dm_seq) VALUES('ghost',0)")
+			mustExec(t, a.db, "INSERT INTO session_bindings(session_key,sender,owner,binding_epoch,updated_at) VALUES('K9','ghost','',1,1)")
+			if !c.predOK {
+				mustExec(t, a.db, "DELETE FROM upgrade_participants WHERE sender='alpha'")
+			}
+			_, err := a.RegisterSession(RegisterOptions{Name: "ghost", Context: "repo", Resume: true, SessionKey: "K9", Clear: true})
+			if !c.predOK {
+				wantUpgradeRefusal(t, err, DrainDraining)
+				return
+			}
+			if err != nil {
+				t.Fatalf("admitted case refused: %v", err)
+			}
+		})
+	}
+}

@@ -33,9 +33,13 @@ process, restarts, resumes and `/clear` keep their names.
 - A drain cannot wedge: the deadline is stored in the database and forces the
   final phase by itself, and a crashed command leaves state that the next
   `agentbus upgrade` attaches to.
-- Open questions are recorded in ADR 0037: an early install combined with a
-  later migration that raises the compatibility floor (#71), and `/clear` in
-  `agy` versus a second tab in a host process of the same name (#72).
+- A newer build that would raise the compatibility floor does not open the
+  database while a drain is `draining` and its deadline has not passed
+  (#71, ADR 0037): hooks fail open, `agentbus wait` and `agentbus watch` wait
+  for the final phase, other commands exit 1. No release raises the floor
+  past schema 17 yet.
+- One open question is recorded in ADR 0037: `/clear` in `agy` versus a
+  second tab in a host process of the same name (#72).
 
 ## Session keys and Antigravity
 

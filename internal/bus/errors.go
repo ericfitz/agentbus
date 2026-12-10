@@ -2,7 +2,9 @@ package bus
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
+	"time"
 )
 
 // Error is the application error carried to the agent as a failed tool result.
@@ -40,6 +42,27 @@ type restartOpenError struct{ msg string }
 func (e *restartOpenError) Error() string { return e.msg }
 
 func (e *restartOpenError) Is(target error) bool { return target == ErrRestartRequired }
+
+// ErrUpgradeDraining matches, through errors.Is, the refusal Open returns
+// (a *DrainOpenError) when it would raise the database's compatibility floor
+// while an upgrade drain is draining (ADR 0037, floor guard). It does not
+// match ErrRestartRequired or ErrUpgradeInProgress.
+var ErrUpgradeDraining = errors.New("agentbus upgrade is draining")
+
+// DrainOpenError is Open's refusal under the floor guard. Floor is the
+// stored min_compatible_schema, NewFloor the one this build would write.
+type DrainOpenError struct {
+	DrainID, DeadlineAt int64 // DeadlineAt is Unix milliseconds
+	Floor, NewFloor     int
+}
+
+func (e *DrainOpenError) Error() string {
+	return fmt.Sprintf("an agentbus upgrade is still draining (deadline %s) and this build would raise the database's compatibility floor from %d to %d, which would stop agents before they pause; it opens the database when the drain reaches its final phase. To end the wait now, force the drain from the agentbus upgrade or TUI that is already running.",
+		time.UnixMilli(e.DeadlineAt).Format("15:04:05"), e.Floor, e.NewFloor)
+}
+
+// Is matches ErrUpgradeDraining only.
+func (e *DrainOpenError) Is(target error) bool { return target == ErrUpgradeDraining }
 
 // MaxErrorMessageBytes bounds a rendered error message so an oversized
 // caller-controlled string (a cursor, channel name, key, ...) interpolated

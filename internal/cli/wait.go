@@ -54,6 +54,45 @@ var ErrWaitMismatch = errors.New("session belongs to another harness process")
 // session must be restarted.
 var ErrWaitRestart = errors.New("agentbus is upgrading or this build is too old")
 
+// AwaitDrainGuard blocks while Open refuses with bus.ErrUpgradeDraining (the
+// floor guard, ADR 0037 ruling 16): it opens and closes the bus every
+// bus.WaitPollInterval and prints the refusal to warn once. It returns nil as
+// soon as Open succeeds or fails with any other error (the caller's own Open
+// reports that one), ErrWaitTimeout when timeout > 0 runs out, and
+// ErrWaitReplaced when ctx ends. `agentbus wait` and `watch` call it before
+// they resolve an identity, because the identity lookup falls back to the
+// cwd name when Open fails.
+func AwaitDrainGuard(ctx context.Context, cfg config.Config, timeout time.Duration, warn io.Writer) error {
+	var expired <-chan time.Time
+	if timeout > 0 {
+		timer := time.NewTimer(timeout)
+		defer timer.Stop()
+		expired = timer.C
+	}
+	warned := false
+	for {
+		b, err := bus.Open(cfg, slog.New(slog.NewTextHandler(io.Discard, nil)))
+		if err == nil {
+			_ = b.Close()
+			return nil
+		}
+		if !errors.Is(err, bus.ErrUpgradeDraining) {
+			return nil
+		}
+		if !warned {
+			warned = true
+			_, _ = fmt.Fprintln(warn, "agentbus:", err)
+		}
+		select {
+		case <-ctx.Done():
+			return ErrWaitReplaced
+		case <-expired:
+			return ErrWaitTimeout
+		case <-time.After(bus.WaitPollInterval):
+		}
+	}
+}
+
 // Wait blocks until at least one undelivered message is available for the
 // identity, writes each as one JSON line to out, and returns. It never
 // registers, acks, or advances a cursor: a following MCP receive returns the

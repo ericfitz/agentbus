@@ -120,7 +120,7 @@ type Bus struct {
 // minCompatible reads the min_compatible_schema floor from meta. found is
 // false when the table or the row is missing; any other read failure, an
 // unparsable value included, is err.
-func minCompatible(db *sql.DB) (v int, found bool, err error) {
+func minCompatible(db queryRower) (v int, found bool, err error) {
 	var s string
 	if err := db.QueryRow("SELECT value FROM meta WHERE key='min_compatible_schema'").Scan(&s); err != nil {
 		if errors.Is(err, sql.ErrNoRows) || strings.Contains(err.Error(), "no such table") {
@@ -133,6 +133,27 @@ func minCompatible(db *sql.DB) (v int, found bool, err error) {
 		return 0, false, fmt.Errorf("min_compatible_schema value %q is not an integer", s)
 	}
 	return n, true, nil
+}
+
+// floorGuard refuses an Open that would raise the min_compatible_schema floor
+// (this build's minCompatibleSchema is above the stored one) while the upgrade
+// drain is draining and its deadline has not passed (ADR 0037, ruling 16).
+// Anything it cannot read, a database without upgrade_drain included, is no
+// drain: it fails open. now is Unix milliseconds.
+func floorGuard(q queryRower, now int64) error {
+	floor, _, err := minCompatible(q)
+	if err != nil || floor >= minCompatibleSchema {
+		return nil
+	}
+	var id, deadline int64
+	var phase string
+	if err := q.QueryRow("SELECT drain_id, phase, deadline_at FROM upgrade_drain WHERE id=1").Scan(&id, &phase, &deadline); err != nil {
+		return nil
+	}
+	if DrainPhase(phase) != DrainDraining || now >= deadline {
+		return nil
+	}
+	return &DrainOpenError{DrainID: id, DeadlineAt: deadline, Floor: floor, NewFloor: minCompatibleSchema}
 }
 
 // checkCompatible records the floor in incompatible when a newer binary has
@@ -257,6 +278,12 @@ func Open(cfg config.Config, log *slog.Logger) (*Bus, error) {
 	if err := db.QueryRow("PRAGMA user_version").Scan(&uv); err != nil {
 		_ = db.Close()
 		return nil, err
+	}
+	if uv > 0 && uv <= schemaVersion {
+		if err := floorGuard(db, time.Now().UnixMilli()); err != nil {
+			_ = db.Close()
+			return nil, err
+		}
 	}
 	switch {
 	case uv > schemaVersion:

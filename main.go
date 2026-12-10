@@ -239,6 +239,25 @@ func run(cmd string, args []string) int {
 		}
 		o.Config = cfg
 		o.IdentitySource = cli.SourceAs
+		// Installed before the floor guard and the identity lookup, and so
+		// before Wait acquires the wait locks: the SIGTERM a replacing wait
+		// sends is always handled, never fatal.
+		ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT, syscall.SIGHUP)
+		defer stop()
+		// Before the identity: WaitIdentitySource falls back to the cwd name
+		// when Open fails, so a refused Open would pick the wrong name.
+		guardStart := time.Now()
+		switch err := cli.AwaitDrainGuard(ctx, cfg, o.Timeout, os.Stderr); {
+		case errors.Is(err, cli.ErrWaitTimeout):
+			return 1
+		case errors.Is(err, cli.ErrWaitReplaced):
+			return 3 // a signal: silent, as in a wait
+		}
+		if o.Timeout > 0 { // -timeout covers the time spent in the guard
+			if o.Timeout -= time.Since(guardStart); o.Timeout <= 0 {
+				return 1
+			}
+		}
 		if o.As == "" {
 			cwd, err := os.Getwd()
 			if err != nil {
@@ -250,10 +269,6 @@ func run(cmd string, args []string) int {
 				return 2
 			}
 		}
-		// Installed before Wait acquires the wait locks, so the
-		// SIGTERM a replacing wait sends is always handled, never fatal.
-		ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT, syscall.SIGHUP)
-		defer stop()
 		switch err := cli.Wait(ctx, o, os.Stdout); {
 		case errors.Is(err, cli.ErrWaitTimeout):
 			return 1
@@ -296,6 +311,16 @@ func run(cmd string, args []string) int {
 		}
 		o.Config = cfg
 		o.IdentitySource = cli.SourceAs
+		// Installed before the floor guard and the identity lookup, and so
+		// before Watch acquires the wait locks: the SIGTERM a replacing wait
+		// sends is always handled, never fatal.
+		ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT, syscall.SIGHUP)
+		defer stop()
+		// Before the identity: WaitIdentitySource falls back to the cwd name
+		// when Open fails, so a refused Open would pick the wrong name.
+		if err := cli.AwaitDrainGuard(ctx, cfg, 0, os.Stderr); err != nil {
+			return 3 // a signal (ErrWaitReplaced; no timeout here): silent, as in a wait
+		}
 		if o.As == "" {
 			cwd, err := os.Getwd()
 			if err != nil {
@@ -307,10 +332,6 @@ func run(cmd string, args []string) int {
 				return 2
 			}
 		}
-		// Installed before Watch acquires the wait locks, so the
-		// SIGTERM a replacing wait or watch sends is always handled, never fatal.
-		ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT, syscall.SIGHUP)
-		defer stop()
 		switch err := cli.Watch(ctx, o, os.Stdout); {
 		case errors.Is(err, cli.ErrWaitMismatch):
 			fmt.Fprintln(os.Stderr, waitMismatchLine(o.As))

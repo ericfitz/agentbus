@@ -198,6 +198,17 @@ to 1440). It is stored when the drain starts, so it passes even if no
 `agentbus upgrade` is open; agents that never replied get the final message
 anyway.
 
+A newer build that would raise the database's compatibility floor does not
+open the database while a drain is `draining` and its deadline has not
+passed: that would stop agents before they pause. Its hooks fail open (a
+message on stderr, no block), and `agentbus wait` and `agentbus watch` keep
+retrying until the drain reaches its final phase (or the deadline passes),
+then deliver the final message; `-timeout` covers that time. Other commands,
+including the new build's `agentbus upgrade --status`, `--force`, `--cancel`
+and `agentbus tui`, print the refusal and exit 1. To end the wait now, force
+the drain from the `agentbus upgrade` or TUI that is already running. No
+release raises the floor past schema 17 yet.
+
 **macOS and Linux.** The command prints the install command as soon as the
 drain starts (`brew upgrade agentbus`, or the `install.sh` one-liner; for an
 install it cannot identify, a pointer to this guide). Run it right away,

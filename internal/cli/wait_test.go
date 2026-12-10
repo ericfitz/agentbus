@@ -9,12 +9,15 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/ericfitz/agentbus/internal/bus"
 	"github.com/ericfitz/agentbus/internal/config"
+	"github.com/ericfitz/agentbus/internal/procs"
 )
 
 func TestWaitWakesOnDirectMessageDespiteFilter(t *testing.T) {
@@ -305,5 +308,142 @@ func TestWaitAndWatchReturnRestartInFinal(t *testing.T) {
 				t.Fatalf("Watch = %v, out %q", err, out.String())
 			}
 		})
+	}
+}
+
+// drainingAtFloor16 returns a config whose database has a draining drain and
+// user_version and floor 16, so Open refuses it under the floor guard (no
+// migration past 17 exists, so the real 16-to-17 step stands in). setup, when
+// not nil, runs on the bus (after Sam registers) before the drain starts.
+func drainingAtFloor16(t *testing.T, setup func(*bus.Bus)) config.Config {
+	t.Helper()
+	cfg := config.Default()
+	cfg.DataDirectory = t.TempDir()
+	b, err := bus.Open(cfg, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := b.Register("Sam", "", "", false); err != nil {
+		t.Fatal(err)
+	}
+	if setup != nil {
+		setup(b)
+	}
+	if _, started, err := b.StartDrain("1"); err != nil || !started {
+		t.Fatalf("StartDrain started=%v err=%v", started, err)
+	}
+	if err := b.Close(); err != nil {
+		t.Fatal(err)
+	}
+	rawExec(t, cfg, "PRAGMA user_version = 16", "UPDATE meta SET value=16 WHERE key='min_compatible_schema'")
+	return cfg
+}
+
+// rawExec runs statements on a connection that bypasses Open.
+func rawExec(t *testing.T, cfg config.Config, stmts ...string) {
+	t.Helper()
+	dsn, err := bus.SQLiteDSN(cfg.DataDirectory)
+	if err != nil {
+		t.Fatal(err)
+	}
+	db, err := sql.Open("sqlite", dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = db.Close() }()
+	for _, q := range stmts {
+		if _, err := db.Exec(q); err != nil {
+			t.Fatalf("%s: %v", q, err)
+		}
+	}
+}
+
+func fastPoll(t *testing.T) {
+	t.Helper()
+	prev := bus.WaitPollInterval
+	bus.WaitPollInterval = 10 * time.Millisecond
+	t.Cleanup(func() { bus.WaitPollInterval = prev })
+}
+
+func TestAwaitDrainGuardReturnsWhenGuardLifts(t *testing.T) {
+	fastPoll(t)
+	cfg := drainingAtFloor16(t, nil)
+	start := time.Now()
+	go func() {
+		time.Sleep(50 * time.Millisecond)
+		rawExec(t, cfg, "UPDATE upgrade_drain SET phase='none' WHERE id=1")
+	}()
+	var warn bytes.Buffer
+	if err := AwaitDrainGuard(context.Background(), cfg, 0, &warn); err != nil {
+		t.Fatal(err)
+	}
+	if time.Since(start) < 50*time.Millisecond {
+		t.Fatalf("returned after %v, before the guard lifted", time.Since(start))
+	}
+	if n := strings.Count(warn.String(), "still draining"); n != 1 || strings.Count(warn.String(), "\n") != 1 {
+		t.Fatalf("warn = %q, want the refusal exactly once", warn.String())
+	}
+}
+
+func TestAwaitDrainGuardTimeoutAndCancel(t *testing.T) {
+	fastPoll(t)
+	cfg := drainingAtFloor16(t, nil)
+	if err := AwaitDrainGuard(context.Background(), cfg, 50*time.Millisecond, io.Discard); !errors.Is(err, ErrWaitTimeout) {
+		t.Fatalf("timeout: %v, want ErrWaitTimeout", err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if err := AwaitDrainGuard(ctx, cfg, 0, io.Discard); !errors.Is(err, ErrWaitReplaced) {
+		t.Fatalf("canceled: %v, want ErrWaitReplaced", err)
+	}
+}
+
+func TestAwaitDrainGuardPassesOtherStates(t *testing.T) {
+	cfg := config.Default()
+	cfg.DataDirectory = t.TempDir()
+	var warn bytes.Buffer
+	if err := AwaitDrainGuard(context.Background(), cfg, time.Minute, &warn); err != nil || warn.Len() != 0 {
+		t.Fatalf("no guard: %v, warn %q", err, warn.String())
+	}
+	bad := config.Default()
+	bad.DataDirectory = filepath.Join(t.TempDir(), "file")
+	if err := os.WriteFile(bad.DataDirectory, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := AwaitDrainGuard(context.Background(), bad, time.Minute, &warn); err != nil || warn.Len() != 0 {
+		t.Fatalf("unopenable data directory: %v, warn %q", err, warn.String())
+	}
+}
+
+// While the guard refuses Open, WaitIdentitySource falls back to the cwd
+// name; that is why main waits the guard out before resolving the identity.
+func TestWaitIdentityAfterGuardIsTheSessionName(t *testing.T) {
+	fastPoll(t)
+	harness := procs.Ref{Pid: 4242, Start: 7}
+	cfg := drainingAtFloor16(t, func(b *bus.Bus) {
+		b.SetHarness(harness)
+		if _, err := b.Register("Zed", "", "", false); err != nil {
+			t.Fatal(err)
+		}
+	})
+	setHarness(t, harness, nil)
+	cwd := filepath.Join(t.TempDir(), "myrepo")
+	if err := os.MkdirAll(cwd, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	name, source := WaitIdentitySource(cfg, cwd, io.Discard)
+	if name != "myrepo" || source != SourceCwd {
+		t.Fatalf("while guarded: %q, %q, want the cwd name and SourceCwd", name, source)
+	}
+	go func() {
+		time.Sleep(50 * time.Millisecond)
+		rawExec(t, cfg, "UPDATE upgrade_drain SET phase='none' WHERE id=1")
+	}()
+	if err := AwaitDrainGuard(context.Background(), cfg, 0, io.Discard); err != nil {
+		t.Fatal(err)
+	}
+	name, source = WaitIdentitySource(cfg, cwd, io.Discard)
+	if name != "Zed" || source != SourceSession {
+		t.Fatalf("after the guard: %q, %q, want Zed and SourceSession", name, source)
 	}
 }

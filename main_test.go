@@ -839,3 +839,98 @@ func TestNoTerminalQueryAtStart(t *testing.T) {
 		t.Errorf("took %v, want under 2s", elapsed)
 	}
 }
+
+// drainingFloor16Dir returns a data directory whose drain is draining and
+// whose user_version and floor are 16, so this build's Open refuses it under
+// the floor guard. Sam is registered and has one unread direct message.
+func drainingFloor16Dir(t *testing.T) string {
+	t.Helper()
+	cfg := config.Default()
+	cfg.DataDirectory = t.TempDir()
+	log := slog.New(slog.NewTextHandler(io.Discard, nil))
+	b, err := bus.Open(cfg, log)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := b.Register("Sam", "", "", false); err != nil {
+		t.Fatal(err)
+	}
+	peer, err := bus.Open(cfg, log)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := peer.Register("Peer", "", "", false); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := peer.Send("Peer", bus.SendInput{Channel: bus.DMChannel("Sam"), Content: "unread"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, started, err := b.StartDrain("1"); err != nil || !started {
+		t.Fatalf("StartDrain started=%v err=%v", started, err)
+	}
+	if err := peer.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := b.Close(); err != nil {
+		t.Fatal(err)
+	}
+	rawExecData(t, cfg.DataDirectory, "PRAGMA user_version = 16", "UPDATE meta SET value=16 WHERE key='min_compatible_schema'")
+	return cfg.DataDirectory
+}
+
+func rawExecData(t *testing.T, dataDir string, stmts ...string) {
+	t.Helper()
+	dsn, err := bus.SQLiteDSN(dataDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := sql.Open("sqlite", dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = raw.Close() }()
+	for _, q := range stmts {
+		if _, err := raw.Exec(q); err != nil {
+			t.Fatalf("%s: %v", q, err)
+		}
+	}
+}
+
+func TestFloorGuardExitCodes(t *testing.T) {
+	dataDir := drainingFloor16Dir(t)
+	for _, args := range [][]string{{"status"}, {"upgrade", "-status"}, {"upgrade", "-force"}, {"upgrade", "-cancel"}} {
+		r := execBinData(t, dataDir, "", 30*time.Second, args...)
+		if r.code != 1 || !strings.Contains(r.stderr, "still draining") || r.stdout != "" {
+			t.Errorf("%v: %+v, want exit 1 and the refusal on stderr", args, r)
+		}
+	}
+	in := `{"cwd":` + strconv.Quote(t.TempDir()) + `}`
+	r := execBinData(t, dataDir, in, 30*time.Second, "stop-hook")
+	if r.code != 0 || r.stdout != "" || !strings.Contains(r.stderr, "still draining") {
+		t.Errorf("stop-hook: %+v, want exit 0, no stdout, the refusal on stderr", r)
+	}
+}
+
+func TestWaitWaitsOutFloorGuard(t *testing.T) {
+	dataDir := drainingFloor16Dir(t)
+	start := time.Now()
+	go func() {
+		time.Sleep(300 * time.Millisecond)
+		rawExecData(t, dataDir, "UPDATE upgrade_drain SET phase='none' WHERE id=1")
+	}()
+	r := execBinData(t, dataDir, "", 30*time.Second, "wait", "-as", "Sam", "-no-harness-watch", "-timeout", "20s")
+	if r.code != 0 || !strings.Contains(r.stdout, `"channel":"dm/Sam"`) {
+		t.Fatalf("%+v, want exit 0 and Sam's unread direct message", r)
+	}
+	if n := strings.Count(r.stderr, "still draining"); n != 1 {
+		t.Fatalf("stderr %q has the refusal %d times, want once", r.stderr, n)
+	}
+	if time.Since(start) < 300*time.Millisecond {
+		t.Fatalf("returned after %v, before the guard lifted", time.Since(start))
+	}
+	// With the guard left on, -timeout covers the wait in the guard.
+	r = execBinData(t, drainingFloor16Dir(t), "", 30*time.Second, "wait", "-as", "Sam", "-no-harness-watch", "-timeout", "200ms")
+	if r.code != 1 || r.stdout != "" {
+		t.Fatalf("guard left on: %+v, want exit 1", r)
+	}
+}

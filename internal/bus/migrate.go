@@ -88,6 +88,10 @@ func runMigration(ctx context.Context, conn *sql.Conn, v int, step func(*sql.Tx)
 	if cur != v {
 		return nil // another process got here first
 	}
+	// A drain may have started while this process waited for the lock.
+	if err := floorGuard(tx, time.Now().UnixMilli()); err != nil {
+		return err
+	}
 	if err := step(tx); err != nil {
 		return err
 	}

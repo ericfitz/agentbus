@@ -1,6 +1,6 @@
 # ADR 0037: coordinated upgrade
 
-Status: Accepted for the decisions below marked "Human decisions" (approved by Eric 2026-12-09). The rulings were made while building the feature and are recorded as built; the two open questions are unresolved. Amends ADR 0035 (decision 7 is removed; decision 5 and rulings 1 and 4 are superseded for the upgrade to this release). Issue #66.
+Status: Accepted for the decisions below marked "Human decisions" (approved by Eric 2026-12-09). The rulings were made while building the feature and are recorded as built; one open question is unresolved. Amends ADR 0035 (decision 7 is removed; decision 5 and rulings 1 and 4 are superseded for the upgrade to this release). Issue #66.
 
 ## Context
 
@@ -22,7 +22,9 @@ The design is in [2026-12-09-coordinated-upgrade-design.md](../superpowers/specs
 8. **Install timing is per OS.** macOS and Linux: the coordinator asks the user to install as soon as the drain starts, so the final DM's restart loads the new binary. Windows: the final DM tells the agent to stop and tell the user to install, then reconnect; the coordinator prints the install command once every old process has exited. An old build started too early simply runs, not upgraded.
 9. **Deadline auto-forces.** The drain deadline is stored in the database and configurable (default 30 minutes); when it passes, the drain moves to `final` on its own. Stragglers get the final DM and their servers exit.
 
-Beyond these nine, Eric also decided (2026-12-09, recorded in the design) that readiness does not wait on subagent rows in code: the drain DM tells the agent to bring each subagent to a pause point and stop its agentbus use before replying.
+10. **A floor-raising migration waits for the drain (issue #71, option A).** `Open` refuses a migration that raises `min_compatible_schema` while the drain phase is `draining`; hooks fail open.
+
+Beyond these ten, Eric also decided (2026-12-09, recorded in the design) that readiness does not wait on subagent rows in code: the drain DM tells the agent to bring each subagent to a pause point and stop its agentbus use before replying.
 
 ### Proposed implementation rulings
 
@@ -44,6 +46,14 @@ The rulings are as built. Each was checked against the code when this ADR was wr
 14. **Stop hook.** "Never block or loop" is read as: the hook's ordinary one-time report of unread messages still runs for a participant that has not replied (that is how a busy agent learns of the drain at the end of its turn); it prints nothing for a participant that has replied, for anyone while the phase is `final`, and for a session row older than `final_at`.
 15. **Two readings of the design, stated.** A subagent of a participant may register in `final` as well as in `draining` (old servers refuse every tool by then, so this only admits subagents of a participant that has already restarted). On Windows the install command waits for every live session row to be gone, restarted ones and the TUI's included, not only the participants' old rows: any of them holds the old executable open. `agentbus upgrade --status` is narrower: it reports waiting only while an old participant row or a live `wait` pidfile exists.
 
+16. **Floor guard (human decision 10; issue #71).** Built as follows.
+    - **How `Open` knows.** The floor has two writers, and both write the build constant `minCompatibleSchema`: the 16-to-17 step and the schema DDL's upsert. So "this `Open` would raise the floor" is `minCompatibleSchema` above the stored floor; a missing row or table counts as 0. No per-migration flag is needed, and the rule also covers a later build that raises the floor without a migration. The refusal is a `*bus.DrainOpenError` that matches `bus.ErrUpgradeDraining` only.
+    - **The rule.** `floorGuard` refuses when the stored floor is below `minCompatibleSchema`, `upgrade_drain` has `phase='draining'` and `now < deadline_at`. A missing `upgrade_drain` table (any database before schema 17), an unreadable row or an unknown phase is no drain: the guard fails open.
+    - **Two call sites.** `Open` calls it once for `0 < user_version <= schemaVersion`, before `migrate` and before the schema DDL, and closes the database on refusal: nothing is written. `runMigration` calls it again on its transaction after the `user_version` re-read, so a drain that starts while this process waits for the migration lock is caught. A drain that starts between `Open`'s check and the DDL upsert, with no migration pending, is not caught; that needs a build that raises the floor without a migration and an old process starting a drain in the same instant.
+    - **Callers.** Hooks (`identity` and `SessionStart` including Antigravity, `stop-hook`, `subagent-hook`, `unpark`) fail open as for any `Open` error: the message on stderr, exit 0, no block decision; `identity` prints its keyless fallback line. `agentbus wait` and `watch` call `AwaitDrainGuard` first, before the identity is resolved (without `-as`, the identity lookup falls back to the cwd name when `Open` fails): it retries `Open` every `WaitPollInterval` and prints the refusal once; `-timeout` covers that time (exit 1), a signal exits 3 silently; the final DM, sent when the drain reaches `final`, wakes the agent. Other CLI commands exit 1 with the message; `agentbus mcp` logs `bus open failed` and exits 1.
+    - **Consequence.** After the early install on macOS and Linux, the new build's `agentbus upgrade --status`, `--force` and `--cancel`, and `agentbus tui`, cannot open the database while the drain is `draining`; the attached `agentbus upgrade` (an old build), a running TUI and the deadline still end the drain. Issue #75 tracks making them work. This is unreachable until a release raises the floor.
+    - **Rulings made by the controller on Eric's behalf on 2026-12-09, pending Eric's review (not Eric's own decisions).** (a) `agentbus wait` under the guard keeps retrying until the guard lifts and then delivers the final DM, rather than exiting 5. (b) The deadline clause: the guard stops refusing once `deadline_at` has passed even though the phase may still read `draining`, so after the deadline `Open` does run the migration. With no old process left to move the drain to `final`, a strict reading would wedge the new build for good; human decision 9 already lets the deadline force the drain. This narrows decision 10. (c) The new build's `upgrade --status`, `--force`, `--cancel` and `agentbus tui` are refused while draining (issue #75).
+
 Also as built, from review:
 
 - A session that registers with the TUI context is never refused during a drain.
@@ -54,10 +64,7 @@ Also as built, from review:
 
 These are not decided. No code in this release depends on them.
 
-1. **Early install plus a floor-raising migration (macOS and Linux; issue #71).** Decision 8 has the user install during `draining`. From then on every short-lived process of the new build (a hook, `agentbus wait`, any CLI command) opens the database and migrates it. If that migration raises `min_compatible_schema`, running servers return `restart_required` before their agents reach a pause point, which defeats the drain. It cannot happen in this release, because no migration past 17 exists. Before the first floor-raising migration ships, decide between:
-   - A. `Open` refuses to run such a migration while the phase is `draining`, and hooks fail open;
-   - B. macOS and Linux also install only after `final`;
-   - C. accept it.
+1. Decided: see human decision 10 and ruling 16 (issue #71).
 2. **`/clear` in `agy` versus a second tab in a shared host process (issue #72).** Nothing agentbus sees today tells `/clear` in the `agy` CLI from a second tab in a Desktop or IDE host whose process has the same name (the verification spike never ran Desktop or the IDE). This release adds the one guard provable from bus data: a process that already holds two or more keyed conversations never clears on a new key. The first-to-second-tab case is left as it was. Options:
    - A. Leave it until a Desktop and IDE probe reports the host's process name and `clientInfo`, then write a rule from them;
    - B. Stop treating a new key as `/clear` for a process named `agy`: a `/clear` in the CLI then registers a second name and leaves the first row to lapse.

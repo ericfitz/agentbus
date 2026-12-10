@@ -256,7 +256,9 @@ func cwdIdentity(b *bus.Bus, h procs.Ref, herr error, cwd string, warn io.Writer
 
 // WaitIdentity is SessionIdentity for a caller with no bus open: `agentbus
 // wait` without -as, "" included. If the bus cannot be opened it falls back
-// to IdentityName(cwd); the wait itself then reports the open error.
+// to IdentityName(cwd); the wait itself then reports the open error. The
+// caller waits out the floor guard (AwaitDrainGuard) first, or the fallback
+// would pick the cwd name while a drain is refusing Open.
 func WaitIdentity(cfg config.Config, cwd string, warn io.Writer) string {
 	name, _ := WaitIdentitySource(cfg, cwd, warn)
 	return name

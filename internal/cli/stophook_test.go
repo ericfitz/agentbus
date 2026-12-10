@@ -345,3 +345,15 @@ func TestStopHookDuringDrain(t *testing.T) {
 		t.Fatalf("final: %q", got)
 	}
 }
+
+func TestStopHookFailsOpenOnFloorGuard(t *testing.T) {
+	cfg := drainingAtFloor16(t, nil)
+	var out, warn bytes.Buffer
+	StopHook(cfg, strings.NewReader(`{"cwd":"`+t.TempDir()+`"}`), &out, &warn)
+	if out.Len() != 0 {
+		t.Fatalf("a refused Open must not block: %q", out.String())
+	}
+	if !strings.Contains(warn.String(), "still draining") {
+		t.Fatalf("warn = %q, want the refusal", warn.String())
+	}
+}

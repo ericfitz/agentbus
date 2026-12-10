@@ -84,3 +84,18 @@ func TestIdentityHookWarnsOnce(t *testing.T) {
 		t.Fatalf("want 1 warning line, got %d: %q", n, warn.String())
 	}
 }
+
+func TestIdentityHookFailsOpenOnFloorGuard(t *testing.T) {
+	cfg := drainingAtFloor16(t, nil)
+	cwd := t.TempDir()
+	var out, warn bytes.Buffer
+	if err := identity(&cfg, cwd, &out, &warn); err != nil {
+		t.Fatal(err)
+	}
+	if want := identityLine(IdentityName(cwd, io.Discard)); out.String() != want {
+		t.Fatalf("out = %q, want the keyless line %q", out.String(), want)
+	}
+	if !strings.Contains(warn.String(), "still draining") {
+		t.Fatalf("warn = %q, want the refusal", warn.String())
+	}
+}

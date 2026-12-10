@@ -1,0 +1,178 @@
+package bus
+
+import (
+	"database/sql"
+	"errors"
+	"io"
+	"log/slog"
+	"path/filepath"
+	"strconv"
+	"testing"
+
+	"github.com/ericfitz/agentbus/internal/config"
+)
+
+func quietLog() *slog.Logger { return slog.New(slog.NewTextHandler(io.Discard, nil)) }
+
+// drainingAtFloor16 builds a database whose drain is draining and whose
+// user_version and floor are 16, so the real 16-to-17 step raises the floor.
+func drainingAtFloor16(t *testing.T) config.Config {
+	t.Helper()
+	cfg := config.Default()
+	cfg.DataDirectory = t.TempDir()
+	cfg.Path = filepath.Join(cfg.DataDirectory, "config.json")
+	b, err := Open(cfg, quietLog())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := b.RegisterSession(RegisterOptions{Name: "Sam", Context: "repo", Resume: true}); err != nil {
+		t.Fatal(err)
+	}
+	if _, started, err := b.StartDrain("1"); err != nil || !started {
+		t.Fatalf("StartDrain started=%v err=%v", started, err)
+	}
+	if err := b.Close(); err != nil {
+		t.Fatal(err)
+	}
+	db := rawDB(t, cfg)
+	setFloorState(t, db, 16, 16)
+	return cfg
+}
+
+func setFloorState(t *testing.T, db *sql.DB, userVersion, floor int) {
+	t.Helper()
+	mustExec(t, db, "PRAGMA user_version = "+strconv.Itoa(userVersion))
+	mustExec(t, db, "UPDATE meta SET value="+strconv.Itoa(floor)+" WHERE key='min_compatible_schema'")
+}
+
+func userVersionAndFloor(t *testing.T, db *sql.DB) (uv, floor int) {
+	t.Helper()
+	if err := db.QueryRow("PRAGMA user_version").Scan(&uv); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.QueryRow("SELECT value FROM meta WHERE key='min_compatible_schema'").Scan(&floor); err != nil {
+		t.Fatal(err)
+	}
+	return uv, floor
+}
+
+func openClose(t *testing.T, cfg config.Config) error {
+	t.Helper()
+	b, err := Open(cfg, quietLog())
+	if err == nil {
+		_ = b.Close()
+	}
+	return err
+}
+
+func TestFloorGuardRefusesWhileDraining(t *testing.T) {
+	cfg := drainingAtFloor16(t)
+	db := rawDB(t, cfg)
+	var id, deadline int64
+	if err := db.QueryRow("SELECT drain_id, deadline_at FROM upgrade_drain WHERE id=1").Scan(&id, &deadline); err != nil {
+		t.Fatal(err)
+	}
+	err := openClose(t, cfg)
+	if !errors.Is(err, ErrUpgradeDraining) {
+		t.Fatalf("Open = %v, want ErrUpgradeDraining", err)
+	}
+	if errors.Is(err, ErrRestartRequired) || errors.Is(err, ErrUpgradeInProgress) {
+		t.Fatalf("refusal also matches another sentinel: %v", err)
+	}
+	var de *DrainOpenError
+	if !errors.As(err, &de) {
+		t.Fatalf("not a *DrainOpenError: %v", err)
+	}
+	if de.Floor != 16 || de.NewFloor != 17 || de.DrainID != id || de.DeadlineAt != deadline {
+		t.Fatalf("DrainOpenError = %+v, want floor 16 -> 17, drain %d, deadline %d", de, id, deadline)
+	}
+	if uv, floor := userVersionAndFloor(t, db); uv != 16 || floor != 16 {
+		t.Fatalf("user_version=%d floor=%d, want 16 and 16 (nothing written)", uv, floor)
+	}
+}
+
+func TestFloorGuardAllowsFinalAndNone(t *testing.T) {
+	for _, phase := range []string{"final", "none"} {
+		t.Run(phase, func(t *testing.T) {
+			cfg := drainingAtFloor16(t)
+			db := rawDB(t, cfg)
+			mustExec(t, db, "UPDATE upgrade_drain SET phase='"+phase+"' WHERE id=1")
+			if err := openClose(t, cfg); err != nil {
+				t.Fatal(err)
+			}
+			if uv, floor := userVersionAndFloor(t, db); uv != 17 || floor != 17 {
+				t.Fatalf("user_version=%d floor=%d, want 17 and 17", uv, floor)
+			}
+		})
+	}
+}
+
+func TestFloorGuardLiftsAtDeadline(t *testing.T) {
+	cfg := drainingAtFloor16(t)
+	db := rawDB(t, cfg)
+	mustExec(t, db, "UPDATE upgrade_drain SET deadline_at=1 WHERE id=1")
+	if err := openClose(t, cfg); err != nil {
+		t.Fatal(err)
+	}
+	if uv, floor := userVersionAndFloor(t, db); uv != 17 || floor != 17 {
+		t.Fatalf("user_version=%d floor=%d, want 17 and 17", uv, floor)
+	}
+}
+
+func TestFloorGuardIgnoresMigrationThatKeepsFloor(t *testing.T) {
+	cfg := drainingAtFloor16(t)
+	db := rawDB(t, cfg)
+	setFloorState(t, db, 16, 17)
+	if err := openClose(t, cfg); err != nil {
+		t.Fatal(err)
+	}
+	if uv, floor := userVersionAndFloor(t, db); uv != 17 || floor != 17 {
+		t.Fatalf("user_version=%d floor=%d, want 17 and 17", uv, floor)
+	}
+}
+
+func TestFloorGuardCoversUpsertWithoutMigration(t *testing.T) {
+	cfg := drainingAtFloor16(t)
+	db := rawDB(t, cfg)
+	setFloorState(t, db, 17, 16)
+	err := openClose(t, cfg)
+	if !errors.Is(err, ErrUpgradeDraining) {
+		t.Fatalf("Open = %v, want ErrUpgradeDraining", err)
+	}
+	if uv, floor := userVersionAndFloor(t, db); uv != 17 || floor != 16 {
+		t.Fatalf("user_version=%d floor=%d, want 17 and 16 (floor not raised)", uv, floor)
+	}
+}
+
+// Not parallel: it replaces migrateHook.
+func TestFloorGuardUnderMigrationLock(t *testing.T) {
+	cfg := drainingAtFloor16(t)
+	db := rawDB(t, cfg)
+	mustExec(t, db, "UPDATE upgrade_drain SET phase='none' WHERE id=1")
+	migrateHook = func(stage string) {
+		if stage == "enter" {
+			mustExec(t, db, "UPDATE upgrade_drain SET phase='draining' WHERE id=1")
+		}
+	}
+	t.Cleanup(func() { migrateHook = func(string) {} })
+	err := openClose(t, cfg)
+	if !errors.Is(err, ErrUpgradeDraining) {
+		t.Fatalf("Open = %v, want ErrUpgradeDraining", err)
+	}
+	if uv, floor := userVersionAndFloor(t, db); uv != 16 || floor != 16 {
+		t.Fatalf("user_version=%d floor=%d, want 16 and 16", uv, floor)
+	}
+}
+
+func TestFloorGuardNoDrainTable(t *testing.T) {
+	cfg := drainingAtFloor16(t)
+	db := rawDB(t, cfg)
+	mustExec(t, db, "DROP TABLE upgrade_participants")
+	mustExec(t, db, "DROP TABLE upgrade_drain")
+	if err := openClose(t, cfg); err != nil {
+		t.Fatal(err)
+	}
+	if uv, floor := userVersionAndFloor(t, db); uv != 17 || floor != 17 {
+		t.Fatalf("user_version=%d floor=%d, want 17 and 17", uv, floor)
+	}
+}

@@ -8,7 +8,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/charmbracelet/bubbles/textarea"
 	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/lipgloss"
 	"github.com/ericfitz/agentbus/internal/bus"
 	"github.com/ericfitz/agentbus/internal/config"
 )
@@ -700,5 +702,29 @@ func TestHomeFromStreamKeepsScrollAndDivider(t *testing.T) {
 	}
 	if f.m.divider != 12 {
 		t.Fatalf("home must not reset the divider, got %d", f.m.divider)
+	}
+}
+
+// TestComposeStylesNotAdaptive pins the explicit compose styles: the textarea
+// defaults use AdaptiveColor, which agentbus cannot resolve without querying
+// the terminal (#74).
+func TestComposeStylesNotAdaptive(t *testing.T) {
+	m := New(nil, Theme{})
+	for name, st := range map[string]textarea.Style{"focused": m.compose.FocusedStyle, "blurred": m.compose.BlurredStyle} {
+		for field, ls := range map[string]lipgloss.Style{
+			"Base": st.Base, "CursorLine": st.CursorLine, "CursorLineNumber": st.CursorLineNumber,
+			"EndOfBuffer": st.EndOfBuffer, "LineNumber": st.LineNumber,
+			"Placeholder": st.Placeholder, "Prompt": st.Prompt, "Text": st.Text,
+		} {
+			if _, ok := ls.GetForeground().(lipgloss.AdaptiveColor); ok {
+				t.Errorf("%s.%s foreground is adaptive", name, field)
+			}
+			if _, ok := ls.GetBackground().(lipgloss.AdaptiveColor); ok {
+				t.Errorf("%s.%s background is adaptive", name, field)
+			}
+		}
+		if _, none := st.CursorLine.GetBackground().(lipgloss.NoColor); !none {
+			t.Errorf("%s.CursorLine has a background", name)
+		}
 	}
 }

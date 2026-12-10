@@ -15,6 +15,7 @@ import (
 	"github.com/charmbracelet/bubbles/textarea"
 	"github.com/charmbracelet/bubbles/viewport"
 	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/lipgloss"
 	"github.com/ericfitz/agentbus/internal/bus"
 	"github.com/ericfitz/agentbus/internal/cli"
 	"github.com/ericfitz/agentbus/internal/config"
@@ -160,12 +161,35 @@ type Model struct {
 	binCand     os.FileInfo // a changed file seen on the previous tick
 }
 
+// composeStyles returns the compose textarea's focused and blurred styles.
+// The textarea defaults use lipgloss.AdaptiveColor, which depends on the
+// terminal background; agentbus never queries it (see internal/termquery), so
+// these are fixed: no background anywhere, the terminal's own foreground for
+// text, and 244 (mid-gray, legible on light and dark) for the blurred text
+// and the placeholder.
+func composeStyles() (focused, blurred textarea.Style) {
+	dim := lipgloss.NewStyle().Foreground(lipgloss.Color("244"))
+	focused = textarea.Style{
+		Base:        lipgloss.NewStyle(),
+		CursorLine:  lipgloss.NewStyle(),
+		EndOfBuffer: lipgloss.NewStyle(),
+		Placeholder: dim,
+		Prompt:      lipgloss.NewStyle(),
+		Text:        lipgloss.NewStyle(),
+	}
+	blurred = focused
+	blurred.CursorLine = dim
+	blurred.Text = dim
+	return focused, blurred
+}
+
 func New(c *client, th Theme) Model {
 	ta := textarea.New()
 	ta.Prompt = ""
 	ta.ShowLineNumbers = false
 	ta.CharLimit = 0
 	ta.SetHeight(1)
+	ta.FocusedStyle, ta.BlurredStyle = composeStyles()
 	ta.KeyMap.InsertNewline.SetEnabled(false)
 	// Blinking is a perpetual tea.Cmd chain (bubbles/cursor reschedules
 	// itself on every message forever); fine for the real async runtime, but

@@ -52,8 +52,9 @@ const waitRestartLine = "agentbus: upgrade in progress or this build is too old;
 const usage = "usage: agentbus <install|config|uninstall|mcp|tui|status|upgrade|reset|delete-channel|identity|subscribe|unsubscribe|wait|watch (deprecated)|park|unpark|set-status|statuses|export-memories|stop-hook|subagent-hook|version> [flags]"
 
 func main() {
-	// Undo the CI marker the termquery package set at init so it does not
-	// leak into children or change color detection (#74).
+	// Undo the CI marker the termquery package set at init so children do not
+	// inherit it. The background is still reported dark (cached before this
+	// runs); the TUI sets explicit styles so it does not depend on that (#74).
 	termquery.Restore()
 	// Bare agentbus is help: winget validation runs the executable with no
 	// arguments and needs exit 0.

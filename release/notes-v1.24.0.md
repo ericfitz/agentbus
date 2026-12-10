@@ -62,7 +62,9 @@ process, restarts, resumes and `/clear` keep their names.
 
 - agentbus no longer asks the terminal for its background color at start. On
   a terminal that does not answer (`expect`, `script`, some CI ptys) every
-  command, the TUI included, used to wait 5 s (#74).
+  command, the TUI included, used to wait 5 s (#74). The trade-off: agentbus no
+  longer detects a light background, so the TUI compose box uses fixed colors
+  that read on both.
 - `agentbus install` no longer panics when a hooks file (Claude Code
   `settings.json`, Codex `hooks.json`, Grok's hooks file) holds the JSON
   literal `null`: it counts as empty, in `uninstall` too. A hooks entry of the

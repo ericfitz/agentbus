@@ -247,7 +247,7 @@ func run(cmd string, args []string) int {
 		// Before the identity: WaitIdentitySource falls back to the cwd name
 		// when Open fails, so a refused Open would pick the wrong name.
 		guardStart := time.Now()
-		if code, stop := guardExit(cli.AwaitDrainGuard(ctx, cfg, o.Timeout, os.Stderr), os.Stderr); stop {
+		if code, halt := guardExit(cli.AwaitDrainGuard(ctx, cfg, o.Timeout, os.Stderr), os.Stderr); halt {
 			return code
 		}
 		if o.Timeout > 0 { // -timeout covers the time spent in the guard
@@ -315,7 +315,7 @@ func run(cmd string, args []string) int {
 		defer stop()
 		// Before the identity: WaitIdentitySource falls back to the cwd name
 		// when Open fails, so a refused Open would pick the wrong name.
-		if code, stop := guardExit(cli.AwaitDrainGuard(ctx, cfg, 0, os.Stderr), os.Stderr); stop {
+		if code, halt := guardExit(cli.AwaitDrainGuard(ctx, cfg, 0, os.Stderr), os.Stderr); halt {
 			return code
 		}
 		if o.As == "" {
@@ -705,10 +705,12 @@ func run(cmd string, args []string) int {
 	}
 }
 
-// guardExit maps AwaitDrainGuard's result to an exit: stop is false when the
+// guardExit maps AwaitDrainGuard's result to an exit: halt is false when the
 // guard lifted (nil). A timeout exits 1 and a signal (ErrWaitReplaced) exits
-// 3, both silent, as in a wait; any other error is reported and exits 1.
-func guardExit(err error, stderr io.Writer) (code int, stop bool) {
+// 3, both silent, as in a wait; any other error is reported and exits 1. That
+// last branch is defensive: AwaitDrainGuard today returns only nil,
+// ErrWaitTimeout and ErrWaitReplaced.
+func guardExit(err error, stderr io.Writer) (code int, halt bool) {
 	switch {
 	case err == nil:
 		return 0, false

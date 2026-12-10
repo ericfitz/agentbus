@@ -68,6 +68,16 @@ func TestRefuseWhenDrained(t *testing.T) {
 	// A process opened after final_at is refused nothing.
 	time.Sleep(5 * time.Millisecond)
 	e2 := sessionAndBus(t, cfg)
+	// Still in final: the new process (opened after final_at, so not drained)
+	// is not refused with restart_required. A keyless call is rejected for its
+	// missing "as" instead, which only happens past the drain check; this
+	// fails if Drained ignores OpenedAt.
+	if _, res := call(t, e2.cs, "discover", map[string]any{}); res.IsError {
+		tc := res.Content[0].(*mcp.TextContent).Text
+		if strings.Contains(tc, "restart_required") {
+			t.Fatalf("new process refused during final: %s", tc)
+		}
+	}
 	// Pat is not a participant: while Sam holds the old row it is refused with
 	// upgrade_in_progress, never restart_required.
 	e3 := sessionAndBus(t, cfg)

@@ -811,6 +811,31 @@ func TestReadUntil(t *testing.T) {
 	}
 }
 
+// finishChild reads the rest of the child's output from pr and waits for it
+// to exit, returning both. After limit it kills the child and fails the test
+// (from the test goroutine), so a hung child cannot hang the suite.
+func finishChild(t *testing.T, cmd *exec.Cmd, pr *os.File, limit time.Duration) (string, error) {
+	t.Helper()
+	type result struct {
+		rest string
+		err  error
+	}
+	done := make(chan result, 1)
+	go func() {
+		rest, _ := io.ReadAll(pr)
+		done <- result{string(rest), cmd.Wait()}
+	}()
+	select {
+	case r := <-done:
+		return r.rest, r.err
+	case <-time.After(limit):
+		_ = cmd.Process.Kill()
+		_ = pr.Close()
+		t.Fatalf("child did not exit within %v", limit)
+		return "", nil
+	}
+}
+
 // TestUpgradeDetachExits130: Ctrl-C leaves the drain running and exits 130,
 // so `agentbus upgrade && <install>` stops.
 func TestUpgradeDetachExits130(t *testing.T) {
@@ -846,10 +871,10 @@ func TestUpgradeDetachExits130(t *testing.T) {
 	if err := cmd.Process.Signal(syscall.SIGINT); err != nil {
 		t.Fatal(err)
 	}
-	rest, _ := io.ReadAll(pr)
+	rest, werr := finishChild(t, cmd, pr, 30*time.Second)
 	var ee *exec.ExitError
-	if err := cmd.Wait(); !errors.As(err, &ee) || ee.ExitCode() != 130 {
-		t.Fatalf("wait: %v, want exit 130", err)
+	if !errors.As(werr, &ee) || ee.ExitCode() != 130 {
+		t.Fatalf("wait: %v, want exit 130", werr)
 	}
 	if !strings.Contains(string(rest), "detached; the drain continues") {
 		t.Fatalf("output after SIGINT: %q", rest)
@@ -893,10 +918,10 @@ func TestUpgradeCanceledExits6(t *testing.T) {
 	if outb, err := c.CombinedOutput(); err != nil {
 		t.Fatalf("upgrade --cancel: %v: %s", err, outb)
 	}
-	rest, _ := io.ReadAll(pr)
+	rest, werr := finishChild(t, cmd, pr, 30*time.Second)
 	var ee *exec.ExitError
-	if err := cmd.Wait(); !errors.As(err, &ee) || ee.ExitCode() != 6 {
-		t.Fatalf("wait: %v, want exit 6", err)
+	if !errors.As(werr, &ee) || ee.ExitCode() != 6 {
+		t.Fatalf("wait: %v, want exit 6", werr)
 	}
 	if !strings.Contains(string(rest), "was canceled") {
 		t.Fatalf("output after cancel: %q", rest)

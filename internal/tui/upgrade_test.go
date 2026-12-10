@@ -671,6 +671,9 @@ func TestStaleStatusDoesNotOverrideDrainResult(t *testing.T) {
 func TestDrainedAskedOncePerDrain(t *testing.T) {
 	f := newFixture(t)
 	f.m.mode = modeNormal
+	// esc leaves the final screen only off Windows (there any key quits),
+	// so pin the platform: the fixture defaults to the host GOOS.
+	f.m.goos = "linux"
 	calls := 0
 	f.m.drained = func() (bool, error) { calls++; return true, nil }
 	final := func(id int64) {

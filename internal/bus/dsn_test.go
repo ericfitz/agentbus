@@ -1,6 +1,7 @@
 package bus
 
 import (
+	"os"
 	"strings"
 	"testing"
 )
@@ -26,5 +27,38 @@ func TestSQLiteDSNHasEmptyAuthority(t *testing.T) {
 	}
 	if !strings.HasPrefix(dsn, "file:///") || strings.Contains(dsn, `%5C`) {
 		t.Fatalf("dsn = %q, want file:/// and no escaped backslashes", dsn)
+	}
+}
+
+// The shipped DSN is pinned: dsnTestPragmas is test-only and must not leak
+// into it (#70).
+func TestProductionDSN(t *testing.T) {
+	saved := dsnTestPragmas
+	dsnTestPragmas = ""
+	t.Cleanup(func() { dsnTestPragmas = saved })
+	dsn, err := SQLiteDSN(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, query, _ := strings.Cut(dsn, "?")
+	const want = "_txlock=immediate&_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=foreign_keys(1)"
+	if query != want {
+		t.Fatalf("query = %q, want %q", query, want)
+	}
+}
+
+// The package's tests run with synchronous OFF so they do not pay a flush
+// per commit (#70). AGENTBUS_TEST_SYNC selects another mode (see bus_test.go).
+func TestTestBinaryRunsWithSynchronousOff(t *testing.T) {
+	if os.Getenv("AGENTBUS_TEST_SYNC") != "" {
+		t.Skip("AGENTBUS_TEST_SYNC is set")
+	}
+	b := newTestBus(t)
+	var s int
+	if err := b.db.QueryRow("PRAGMA synchronous").Scan(&s); err != nil {
+		t.Fatal(err)
+	}
+	if s != 0 {
+		t.Fatalf("PRAGMA synchronous = %d, want 0 (OFF)", s)
 	}
 }

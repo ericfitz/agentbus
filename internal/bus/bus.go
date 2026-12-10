@@ -191,6 +191,12 @@ func (b *Bus) lockKey(sender, key string) func() {
 	return mu.Unlock
 }
 
+// dsnTestPragmas is extra "&_pragma=..." text appended to every DSN. It must
+// stay empty outside _test.go files: only internal/bus tests assign it (to
+// skip the per-commit flush), and TestBusDSNOutsideBusTestsIsProduction in
+// internal/cli pins that other binaries get the production DSN.
+var dsnTestPragmas string
+
 // SQLiteDSN builds the "file:" URI DSN for the agentbus.db file inside
 // dataDir, using net/url so a directory name containing '?', '#', or '%'
 // (which change a naively-concatenated DSN's meaning: '?' starts query
@@ -210,7 +216,7 @@ func SQLiteDSN(dataDir string) (string, error) {
 	u := url.URL{
 		Scheme:   "file",
 		Path:     sqliteURIPath(filepath.ToSlash(abs)),
-		RawQuery: "_txlock=immediate&_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=foreign_keys(1)",
+		RawQuery: "_txlock=immediate&_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=foreign_keys(1)" + dsnTestPragmas,
 	}
 	return u.String(), nil
 }

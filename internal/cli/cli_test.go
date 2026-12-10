@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/ericfitz/agentbus/internal/bus"
 	"github.com/ericfitz/agentbus/internal/config"
 )
 
@@ -177,5 +178,19 @@ func TestResetRequiresYes(t *testing.T) {
 	out.Reset()
 	if err := Status(cfg, &out); err != nil || !strings.Contains(out.String(), "usage") {
 		t.Fatalf("%q %v", out.String(), err)
+	}
+}
+
+// Only internal/bus test binaries set synchronous pragmas on the DSN; any
+// other binary must get the production DSN (#70).
+func TestBusDSNOutsideBusTestsIsProduction(t *testing.T) {
+	dsn, err := bus.SQLiteDSN(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, bad := range []string{"synchronous", "fullfsync"} {
+		if strings.Contains(dsn, bad) {
+			t.Fatalf("dsn %q contains %q", dsn, bad)
+		}
 	}
 }

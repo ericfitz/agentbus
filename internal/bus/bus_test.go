@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -16,6 +17,23 @@ import (
 
 	"github.com/ericfitz/agentbus/internal/config"
 )
+
+// init picks the SQLite durability pragmas for this package's tests (#70):
+// every commit flushing makes the package slow on Windows. AGENTBUS_TEST_SYNC:
+// unset or "off" (default) = synchronous OFF; "production" = the shipped DSN;
+// "fullfsync" = fullfsync(1), a macOS proxy for the Windows flush cost.
+func init() {
+	switch v := os.Getenv("AGENTBUS_TEST_SYNC"); v {
+	case "", "off":
+		dsnTestPragmas = "&_pragma=synchronous(OFF)"
+	case "production":
+		dsnTestPragmas = ""
+	case "fullfsync":
+		dsnTestPragmas = "&_pragma=fullfsync(1)"
+	default:
+		panic(fmt.Sprintf("AGENTBUS_TEST_SYNC=%q: want off, production or fullfsync", v))
+	}
+}
 
 // syncMono makes b's monotonic clock follow its Now, so a test that jumps
 // Now simulates time passing, not a sleep (ADR 0023), and drops b's last

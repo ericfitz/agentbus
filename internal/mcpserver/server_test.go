@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
@@ -1816,5 +1817,95 @@ func TestRegisterRefusedDuringDrainEnvelope(t *testing.T) {
 	}
 	if reg, _ := call(t, cs, "register", map[string]any{"name": "Sam"}); reg["as"] != "Sam" {
 		t.Fatalf("a participant's own register was refused: %v", reg)
+	}
+}
+
+func TestOnceSetFirstAndBound(t *testing.T) {
+	s := newOnceSet(maxHarnessLogged)
+	if maxHarnessLogged != 256 {
+		t.Fatalf("maxHarnessLogged = %d, want 256", maxHarnessLogged)
+	}
+	for i := 0; i < maxHarnessLogged; i++ {
+		k := fmt.Sprintf("k%d", i)
+		if !s.first(k) {
+			t.Fatalf("first(%s) = false, want true", k)
+		}
+		if s.first(k) {
+			t.Fatalf("second first(%s) = true, want false", k)
+		}
+	}
+	if s.first("k256") {
+		t.Fatal("key 257 reported new on a full set")
+	}
+	if s.first("k256") {
+		t.Fatal("key 257 reported new on a second call")
+	}
+
+	c := newOnceSet(4)
+	var wg sync.WaitGroup
+	var mu sync.Mutex
+	wins := 0
+	for i := 0; i < 64; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if c.first("same") {
+				mu.Lock()
+				wins++
+				mu.Unlock()
+			}
+		}()
+	}
+	wg.Wait()
+	if wins != 1 {
+		t.Fatalf("concurrent first(same) true %d times, want 1", wins)
+	}
+}
+
+// A handoff whose harness differs from the server's is logged once per
+// session key, however often the key registers.
+func TestHarnessMismatchLoggedOncePerKey(t *testing.T) {
+	cfg := config.Default()
+	cfg.DataDirectory = t.TempDir()
+	repo := repoDir(t, "repo-a", "")
+	t.Chdir(repo)
+	var buf bytes.Buffer
+	log := slog.New(slog.NewTextHandler(&buf, nil))
+	b, err := bus.Open(cfg, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = b.Close() })
+	hb, err := bus.Open(cfg, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = hb.Close() })
+	b.SetHarness(testHarness)
+	srv := newServer(context.Background(), b, cfg, log)
+	st, ct := mcp.NewInMemoryTransports()
+	if _, err := srv.Connect(context.Background(), st, nil); err != nil {
+		t.Fatal(err)
+	}
+	cs, err := mcp.NewClient(&mcp.Implementation{Name: "test", Version: "0"}, nil).Connect(context.Background(), ct, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = cs.Close() })
+	h := bus.HookHandoff{SessionKey: "K1", AuthorizedRoot: repo, SuggestedName: "repo-a", Source: "startup", Harness: otherHarness}
+	for i := 0; i < 2; i++ {
+		if err := hb.PutHookHandoff(h); err != nil {
+			t.Fatal(err)
+		}
+		args := map[string]any{"session_key": "K1"}
+		if i > 0 {
+			args["name"] = "repo-a"
+		}
+		reg, res := call(t, cs, "register", args)
+		mustOK(t, reg, res)
+	}
+	want := harnessMismatchMessage(otherHarness, testHarness)
+	if n := strings.Count(buf.String(), want); n != 1 {
+		t.Fatalf("mismatch message logged %d times, want 1; log: %s", n, buf.String())
 	}
 }

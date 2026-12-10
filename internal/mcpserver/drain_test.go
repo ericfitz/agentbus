@@ -38,7 +38,7 @@ func TestRefuseWhenDrained(t *testing.T) {
 	cfg := config.Default()
 	cfg.DataDirectory = t.TempDir()
 	e := sessionAndBus(t, cfg)
-	reg, res := call(t, e.cs, "register", map[string]any{"name": "Sam"})
+	reg, res := call(t, e.cs, "register", map[string]any{"name": "Sam", "session_key": "K-sam"})
 	mustOK(t, reg, res)
 	if _, _, err := e.hb.StartDrain("1"); err != nil {
 		t.Fatal(err)
@@ -68,28 +68,31 @@ func TestRefuseWhenDrained(t *testing.T) {
 	// A process opened after final_at is refused nothing.
 	time.Sleep(5 * time.Millisecond)
 	e2 := sessionAndBus(t, cfg)
-	reg, res = call(t, e2.cs, "register", map[string]any{"name": "Pat"})
-	if res.IsError {
-		// The register gate may refuse a new name during final; that is a
-		// different envelope, never restart_required.
-		if tc := res.Content[0].(*mcp.TextContent).Text; json.Valid([]byte(tc)) {
-			var env struct{ Code string }
-			_ = json.Unmarshal([]byte(tc), &env)
-			if env.Code == "restart_required" {
-				t.Fatalf("new process refused: %s", tc)
-			}
-		}
-	} else if reg["as"] == nil {
-		t.Fatalf("register: %v", reg)
+	// Pat is not a participant: while Sam holds the old row it is refused with
+	// upgrade_in_progress, never restart_required.
+	e3 := sessionAndBus(t, cfg)
+	_, res = call(t, e3.cs, "register", map[string]any{"name": "Pat"})
+	if !res.IsError {
+		t.Fatalf("register Pat succeeded during final")
 	}
-	if _, res := call(t, e2.cs, "list_channels", map[string]any{}); res.IsError {
-		if tc := res.Content[0].(*mcp.TextContent).Text; json.Valid([]byte(tc)) {
-			var env struct{ Code string }
-			_ = json.Unmarshal([]byte(tc), &env)
-			if env.Code == "restart_required" {
-				t.Fatalf("new process refused: %s", tc)
-			}
-		}
+	var env struct{ Code string }
+	tc := res.Content[0].(*mcp.TextContent).Text
+	if err := json.Unmarshal([]byte(tc), &env); err != nil {
+		t.Fatalf("register Pat: %q: %v", tc, err)
+	}
+	if env.Code != "upgrade_in_progress" {
+		t.Fatalf("register Pat code = %q, want upgrade_in_progress: %s", env.Code, tc)
+	}
+	// Sam is a participant (registering it ends final, so Pat is tried
+	// first): the new process registers Sam with the same
+	// session_key (a restart) and is refused nothing.
+	reg, res = call(t, e2.cs, "register", map[string]any{"name": "Sam", "session_key": "K-sam"})
+	mustOK(t, reg, res)
+	if reg["as"] != "Sam" {
+		t.Fatalf("register as = %v, want Sam", reg["as"])
+	}
+	if _, res := call(t, e2.cs, "list_channels", map[string]any{"as": "Sam"}); res.IsError {
+		t.Fatalf("list_channels as Sam refused: %+v", res.Content[0])
 	}
 }
 

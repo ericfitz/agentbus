@@ -63,9 +63,10 @@ func TestReadHookInputCwd(t *testing.T) {
 	if got, ok := ReadHookInput(bytes.NewReader(in), time.Second); !ok || got.Cwd != cwd || got.Partial {
 		t.Fatalf("got %+v %v, want cwd %q", got, ok, cwd)
 	}
-	for _, bad := range []string{`{"cwd":5}`, `{}`} {
-		if got, _ := ReadHookInput(strings.NewReader(bad), time.Second); got.Cwd != "" {
-			t.Errorf("input %q: got cwd %q, want empty", bad, got.Cwd)
+	for bad, partial := range map[string]bool{`{"cwd":5}`: true, `{}`: false} {
+		got, _ := ReadHookInput(strings.NewReader(bad), time.Second)
+		if got.Cwd != "" || got.Partial != partial {
+			t.Errorf("input %q: got cwd %q Partial %v, want empty and Partial %v", bad, got.Cwd, got.Partial, partial)
 		}
 	}
 	for _, bad := range []string{"", "not json"} {

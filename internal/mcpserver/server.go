@@ -410,7 +410,7 @@ func newServer(exit context.Context, b *bus.Bus, cfg config.Config, log *slog.Lo
 	cwd, err := os.Getwd()
 	defaultContext := defaultContextFor(cwd, err, log)
 	dirs := &projectDirs{}
-	var harnessLogged sync.Map // session keys whose handoff harness mismatch is logged
+	harnessLogged := newOnceSet(maxHarnessLogged) // session keys whose handoff harness mismatch is logged
 	// prepPersist validates a persistent subscribe or unsubscribe up to the
 	// point of changing anything: the directory (explicit cwd, else the one
 	// recorded at register for as, else where the server started), the
@@ -524,7 +524,7 @@ func newServer(exit context.Context, b *bus.Bus, cfg config.Config, log *slog.Lo
 					opts.Clear = ho.Source == "clear"
 					opts.ClearOnNewKey = noSourceSingleConversationCLI(harnessComm(b.Harness().Pid))
 				} else if ho.Harness.Pid > 0 && b.Harness().Pid > 0 {
-					if _, seen := harnessLogged.LoadOrStore(in.SessionKey, true); !seen && log != nil {
+					if harnessLogged.first(in.SessionKey) && log != nil {
 						log.Info(harnessMismatchMessage(ho.Harness, b.Harness()))
 					}
 				}
@@ -847,6 +847,29 @@ func StartBackgroundLoops(ctx context.Context, b *bus.Bus, cfg config.Config, lo
 		}
 	}()
 	return &wg
+}
+
+// maxHarnessLogged bounds the session keys remembered for the harness-mismatch log.
+const maxHarnessLogged = 256
+
+// onceSet remembers up to max keys; first reports whether key is new. Once
+// full it reports false for every new key.
+type onceSet struct {
+	mu   sync.Mutex
+	seen map[string]struct{}
+	max  int
+}
+
+func newOnceSet(max int) *onceSet { return &onceSet{seen: map[string]struct{}{}, max: max} }
+
+func (s *onceSet) first(key string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if _, ok := s.seen[key]; ok || len(s.seen) >= s.max {
+		return false
+	}
+	s.seen[key] = struct{}{}
+	return true
 }
 
 // harnessMismatchMessage is the log line for a handoff whose harness differs

@@ -380,6 +380,17 @@ func TestIdentityHookOpensBusOnce(t *testing.T) {
 			t.Errorf("%s: %d opens, %d harness lookups; want 1 and 1", name, opens, finds)
 		}
 	}
+	// A valid key whose bindSessionStart fails (a cwd that does not exist, so
+	// authorizedRoot errors) still opens the bus once, looks up the harness
+	// once and falls back to the keyless line.
+	opens, finds = 0, 0
+	missing := filepath.Join(t.TempDir(), "gone")
+	if got, want := runIdentityHook(t, cfg, HookInput{Cwd: missing, SessionID: "K1", Source: "startup"}), identityLine(IdentityName(missing, io.Discard)); got != want {
+		t.Errorf("failing bind: out %q, want the keyless line %q", got, want)
+	}
+	if opens != 1 || finds != 1 {
+		t.Errorf("failing bind: %d opens, %d harness lookups; want 1 and 1", opens, finds)
+	}
 	// agentbus identity with no stdin is the same hook with an empty input.
 	opens, finds = 0, 0
 	if err := identity(&cfg, dir, io.Discard, io.Discard); err != nil {

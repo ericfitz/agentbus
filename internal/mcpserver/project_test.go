@@ -321,7 +321,20 @@ func TestRegisterGitRootFailingNameRule(t *testing.T) {
 	if bus.NameRule(long) == nil {
 		t.Fatal("setup: the name must break NameRule")
 	}
-	start := repoDir(t, long, "")
+	// Not under t.TempDir(): its path holds the long test name and would push
+	// the 129-byte directory past the Windows path limit.
+	root, err := os.MkdirTemp("", "ab")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(root) })
+	start := filepath.Join(root, long)
+	if err := os.MkdirAll(filepath.Join(start, ".git"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if n := len(filepath.Join(start, ".git")); n >= 200 {
+		t.Fatalf("setup: .git path is %d bytes, want under 200", n)
+	}
 	t.Chdir(start)
 	e := newProjEnv(t)
 	reg, res := call(t, e.cs, "register", map[string]any{"name": "Sam"})

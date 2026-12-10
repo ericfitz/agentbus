@@ -481,7 +481,7 @@ func TestUpgradeWindowsStatusPhaseNoneWaitsForPidfile(t *testing.T) {
 	}
 }
 
-func TestUpgradeForceWithoutDrainDoesNotTouchBus(t *testing.T) {
+func TestUpgradeForceWithoutDrainIsErrNoDrain(t *testing.T) {
 	cfg := freshCfg(t)
 	if _, err := upgradeOnce(t, cfg, "force"); !errors.Is(err, ErrNoDrain) {
 		t.Fatal(err)

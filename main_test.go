@@ -6,6 +6,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"os"
@@ -737,6 +738,78 @@ func TestUpgradeCommand(t *testing.T) {
 	}
 }
 
+// readUntil reads r until the accumulated output contains want and returns
+// it, failing the test if that takes longer than limit or r ends first. The
+// caller kills the child.
+func readUntil(t *testing.T, r io.Reader, want string, limit time.Duration) string {
+	t.Helper()
+	got, err := readUntilErr(r, want, limit)
+	if err != nil {
+		t.Fatalf("%v: %q", err, got)
+	}
+	return got
+}
+
+// readUntilErr is readUntil's body. The read runs in a goroutine; after limit
+// it closes r (when it can) so the goroutine ends, and returns an error.
+func readUntilErr(r io.Reader, want string, limit time.Duration) (string, error) {
+	type result struct {
+		out string
+		err error
+	}
+	done := make(chan result, 1)
+	go func() {
+		var got []byte
+		one := make([]byte, 1)
+		for !strings.Contains(string(got), want) {
+			if _, err := r.Read(one); err != nil {
+				done <- result{string(got), fmt.Errorf("output ended before %q: %w", want, err)}
+				return
+			}
+			got = append(got, one[0])
+		}
+		done <- result{string(got), nil}
+	}()
+	select {
+	case res := <-done:
+		return res.out, res.err
+	case <-time.After(limit):
+		if c, ok := r.(io.Closer); ok {
+			_ = c.Close()
+		}
+		return "", fmt.Errorf("no %q within %v", want, limit)
+	}
+}
+
+func TestReadUntil(t *testing.T) {
+	feed := func(text string, closeAfter bool) *os.File {
+		pr, pw, err := os.Pipe()
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = pr.Close(); _ = pw.Close() })
+		_, _ = pw.WriteString(text)
+		if closeAfter {
+			_ = pw.Close()
+		}
+		return pr
+	}
+	got, err := readUntilErr(feed("start\nInstall the new version\n", false), "Install the new version", 5*time.Second)
+	if err != nil || !strings.HasPrefix(got, "start\nInstall the new version") {
+		t.Fatalf("found: %q %v", got, err)
+	}
+	if got, err := readUntilErr(feed("partial", true), "never", 5*time.Second); err == nil || got != "partial" || !strings.Contains(err.Error(), "ended") {
+		t.Fatalf("eof: %q %v", got, err)
+	}
+	start := time.Now()
+	if _, err := readUntilErr(feed("", false), "never", 200*time.Millisecond); err == nil || !strings.Contains(err.Error(), "within") {
+		t.Fatalf("silent: %v", err)
+	}
+	if time.Since(start) > 5*time.Second {
+		t.Fatalf("silent pipe took %v", time.Since(start))
+	}
+}
+
 // TestUpgradeDetachExits130: Ctrl-C leaves the drain running and exits 130,
 // so `agentbus upgrade && <install>` stops.
 func TestUpgradeDetachExits130(t *testing.T) {
@@ -767,14 +840,8 @@ func TestUpgradeDetachExits130(t *testing.T) {
 		t.Fatal(err)
 	}
 	_ = pw.Close()
-	line := make([]byte, 0, 256)
-	one := make([]byte, 1)
-	for !strings.Contains(string(line), "Install the new version") { // printed after the start line
-		if _, err := pr.Read(one); err != nil {
-			t.Fatalf("output ended: %q %v", line, err)
-		}
-		line = append(line, one[0])
-	}
+	t.Cleanup(func() { _ = cmd.Process.Kill() })                // a no-op once waited
+	readUntil(t, pr, "Install the new version", 30*time.Second) // printed after the start line
 	if err := cmd.Process.Signal(syscall.SIGINT); err != nil {
 		t.Fatal(err)
 	}
@@ -817,14 +884,8 @@ func TestUpgradeCanceledExits6(t *testing.T) {
 		t.Fatal(err)
 	}
 	_ = pw.Close()
-	line := make([]byte, 0, 256)
-	one := make([]byte, 1)
-	for !strings.Contains(string(line), "Install the new version") {
-		if _, err := pr.Read(one); err != nil {
-			t.Fatalf("output ended: %q %v", line, err)
-		}
-		line = append(line, one[0])
-	}
+	t.Cleanup(func() { _ = cmd.Process.Kill() }) // a no-op once waited
+	readUntil(t, pr, "Install the new version", 30*time.Second)
 	c := exec.Command(testBinary(t), "upgrade", "--cancel")
 	c.Dir = dir
 	c.Env = cmd.Env

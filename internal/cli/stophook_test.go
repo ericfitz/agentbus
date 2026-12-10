@@ -15,11 +15,27 @@ import (
 	"github.com/ericfitz/agentbus/internal/config"
 )
 
-func TestStopHookBlocksOnlyForUnseenMessages(t *testing.T) {
-	cfg := config.Default()
+// stopHookDirs is a fresh config, a cwd with no .git (its identity is the
+// directory's basename) and that identity.
+func stopHookDirs(t *testing.T) (cfg config.Config, cwd, me string) {
+	t.Helper()
+	cfg = config.Default()
 	cfg.DataDirectory = t.TempDir()
-	cwd := t.TempDir() // no .git: identity is the directory's basename
-	me := filepath.Base(cwd)
+	cwd = t.TempDir()
+	return cfg, cwd, filepath.Base(cwd)
+}
+
+// peerDM opens the peer Sam on the bus and has Sam send content to to's DM.
+func peerDM(t *testing.T, cfg config.Config, to, content string) {
+	t.Helper()
+	sam := peerBus(t, cfg, "Sam")
+	if _, err := sam.Send("Sam", bus.SendInput{Channel: bus.DMChannel(to), Content: content}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestStopHookBlocksOnlyForUnseenMessages(t *testing.T) {
+	cfg, cwd, me := stopHookDirs(t)
 	b, err := bus.Open(cfg, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	if err != nil {
 		t.Fatal(err)
@@ -82,10 +98,7 @@ func TestStopHookBlocksOnlyForUnseenMessages(t *testing.T) {
 
 // The other harnesses' reason keeps the channel list.
 func TestStopHookReasonKeepsChannels(t *testing.T) {
-	cfg := config.Default()
-	cfg.DataDirectory = t.TempDir()
-	cwd := t.TempDir()
-	me := filepath.Base(cwd)
+	cfg, _, me := stopHookDirs(t)
 	b, err := bus.Open(cfg, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	if err != nil {
 		t.Fatal(err)
@@ -94,10 +107,7 @@ func TestStopHookReasonKeepsChannels(t *testing.T) {
 	if _, err := b.RegisterWithClient(me, "", "", false, false, "claude-code", "1.0"); err != nil {
 		t.Fatal(err)
 	}
-	sam := peerBus(t, cfg, "Sam")
-	if _, err := sam.Send("Sam", bus.SendInput{Channel: bus.DMChannel(me), Content: "x"}); err != nil {
-		t.Fatal(err)
-	}
+	peerDM(t, cfg, me, "x")
 	if r := stopReason(b, cfg, me, true); !strings.Contains(r, "new message(s) for "+me+" on "+bus.DMChannel(me)+". Call receive") {
 		t.Errorf("reason = %q, want the channel list", r)
 	}
@@ -106,10 +116,7 @@ func TestStopHookReasonKeepsChannels(t *testing.T) {
 func TestStopHookReasonSameForEveryHarness(t *testing.T) {
 	for _, harness := range []string{"claude-code", "grok", "codex-mcp-client", ""} {
 		t.Run("harness="+harness, func(t *testing.T) {
-			cfg := config.Default()
-			cfg.DataDirectory = t.TempDir()
-			cwd := t.TempDir()
-			me := filepath.Base(cwd)
+			cfg, cwd, me := stopHookDirs(t)
 			b, err := bus.Open(cfg, slog.New(slog.NewTextHandler(io.Discard, nil)))
 			if err != nil {
 				t.Fatal(err)
@@ -118,10 +125,7 @@ func TestStopHookReasonSameForEveryHarness(t *testing.T) {
 			if _, err := b.RegisterWithClient(me, "", "", false, false, harness, "1.0"); err != nil {
 				t.Fatal(err)
 			}
-			sam := peerBus(t, cfg, "Sam")
-			if _, err := sam.Send("Sam", bus.SendInput{Channel: bus.DMChannel(me), Content: "x"}); err != nil {
-				t.Fatal(err)
-			}
+			peerDM(t, cfg, me, "x")
 			body, _ := json.Marshal(map[string]any{"cwd": cwd})
 			var out bytes.Buffer
 			StopHook(cfg, bytes.NewReader(body), &out, io.Discard)
@@ -310,10 +314,7 @@ func TestStopHookNudgeFailsOpen(t *testing.T) {
 }
 
 func TestStopHookDuringDrain(t *testing.T) {
-	cfg := config.Default()
-	cfg.DataDirectory = t.TempDir()
-	cwd := t.TempDir()
-	me := filepath.Base(cwd)
+	cfg, cwd, me := stopHookDirs(t)
 	b := peerBus(t, cfg, me) // no status set: an ordinary hook would nudge
 	sam := peerBus(t, cfg, "Sam")
 	if _, _, err := b.StartDrain("1"); err != nil {

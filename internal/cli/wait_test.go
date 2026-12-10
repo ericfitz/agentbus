@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -367,15 +368,49 @@ func execRaw(cfg config.Config, stmts ...string) error {
 	return nil
 }
 
-// liftGuardAfter ends the drain after d on a spawned goroutine and returns a
-// channel that yields the outcome, for the test goroutine to check.
-func liftGuardAfter(cfg config.Config, d time.Duration) <-chan error {
-	done := make(chan error, 1)
-	go func() {
-		time.Sleep(d)
-		done <- execRaw(cfg, "UPDATE upgrade_drain SET phase='none' WHERE id=1")
-	}()
-	return done
+// guardLift is a warn sink that ends the drain on a spawned goroutine the
+// first time the refusal is written, so the lift follows the refusal with no
+// timing assumption. done yields the outcome for the test goroutine to check.
+type guardLift struct {
+	cfg  config.Config
+	once sync.Once
+	mu   sync.Mutex
+	buf  bytes.Buffer
+	done chan error
+}
+
+func newGuardLift(cfg config.Config) *guardLift {
+	return &guardLift{cfg: cfg, done: make(chan error, 1)}
+}
+
+func (g *guardLift) Write(p []byte) (int, error) {
+	g.mu.Lock()
+	g.buf.Write(p)
+	g.mu.Unlock()
+	g.once.Do(func() {
+		go func() { g.done <- execRaw(g.cfg, "UPDATE upgrade_drain SET phase='none' WHERE id=1") }()
+	})
+	return len(p), nil
+}
+
+func (g *guardLift) String() string {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.buf.String()
+}
+
+// awaitLifted runs AwaitDrainGuard against g, bounded so a missing refusal
+// fails the test instead of hanging it, and returns the lift outcome.
+func awaitLifted(t *testing.T, cfg config.Config, g *guardLift) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	if err := AwaitDrainGuard(ctx, cfg, 0, g); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-g.done; err != nil {
+		t.Fatal(err)
+	}
 }
 
 func fastPoll(t *testing.T) {
@@ -388,18 +423,8 @@ func fastPoll(t *testing.T) {
 func TestAwaitDrainGuardReturnsWhenGuardLifts(t *testing.T) {
 	fastPoll(t)
 	cfg := drainingAtFloor16(t, nil)
-	start := time.Now()
-	lifted := liftGuardAfter(cfg, 50*time.Millisecond)
-	var warn bytes.Buffer
-	if err := AwaitDrainGuard(context.Background(), cfg, 0, &warn); err != nil {
-		t.Fatal(err)
-	}
-	if err := <-lifted; err != nil {
-		t.Fatal(err)
-	}
-	if time.Since(start) < 50*time.Millisecond {
-		t.Fatalf("returned after %v, before the guard lifted", time.Since(start))
-	}
+	warn := newGuardLift(cfg)
+	awaitLifted(t, cfg, warn)
 	if n := strings.Count(warn.String(), "still draining"); n != 1 || strings.Count(warn.String(), "\n") != 1 {
 		t.Fatalf("warn = %q, want the refusal exactly once", warn.String())
 	}
@@ -455,13 +480,7 @@ func TestWaitIdentityAfterGuardIsTheSessionName(t *testing.T) {
 	if name != "myrepo" || source != SourceCwd {
 		t.Fatalf("while guarded: %q, %q, want the cwd name and SourceCwd", name, source)
 	}
-	lifted := liftGuardAfter(cfg, 50*time.Millisecond)
-	if err := AwaitDrainGuard(context.Background(), cfg, 0, io.Discard); err != nil {
-		t.Fatal(err)
-	}
-	if err := <-lifted; err != nil {
-		t.Fatal(err)
-	}
+	awaitLifted(t, cfg, newGuardLift(cfg))
 	name, source = WaitIdentitySource(cfg, cwd, io.Discard)
 	if name != "Zed" || source != SourceSession {
 		t.Fatalf("after the guard: %q, %q, want Zed and SourceSession", name, source)

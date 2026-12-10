@@ -866,8 +866,8 @@ func TestUpgradeDetachExits130(t *testing.T) {
 		t.Fatal(err)
 	}
 	_ = pw.Close()
-	t.Cleanup(func() { _ = cmd.Process.Kill() })                // a no-op once waited
-	readUntil(t, pr, "Install the new version", 30*time.Second) // printed after the start line
+	t.Cleanup(func() { _ = cmd.Process.Kill() })          // a no-op once waited
+	readUntil(t, pr, "started; deadline", 30*time.Second) // the platform-independent start line
 	if err := cmd.Process.Signal(syscall.SIGINT); err != nil {
 		t.Fatal(err)
 	}
@@ -910,8 +910,8 @@ func TestUpgradeCanceledExits6(t *testing.T) {
 		t.Fatal(err)
 	}
 	_ = pw.Close()
-	t.Cleanup(func() { _ = cmd.Process.Kill() }) // a no-op once waited
-	readUntil(t, pr, "Install the new version", 30*time.Second)
+	t.Cleanup(func() { _ = cmd.Process.Kill() })          // a no-op once waited
+	readUntil(t, pr, "started; deadline", 30*time.Second) // Windows prints no "Install the new version"
 	c := exec.Command(testBinary(t), "upgrade", "--cancel")
 	c.Dir = dir
 	c.Env = cmd.Env
@@ -1060,29 +1060,73 @@ func TestFloorGuardExitCodes(t *testing.T) {
 	}
 }
 
+// stderrTrigger is a stderr sink that runs fn on its own goroutine the first
+// time the accumulated text contains want. The exec copier goroutine calls
+// Write; the mutex guards the buffer against the test goroutine's read.
+type stderrTrigger struct {
+	mu   sync.Mutex
+	buf  bytes.Buffer
+	want string
+	once sync.Once
+	fn   func()
+}
+
+func (w *stderrTrigger) Write(p []byte) (int, error) {
+	w.mu.Lock()
+	w.buf.Write(p)
+	hit := strings.Contains(w.buf.String(), w.want)
+	w.mu.Unlock()
+	if hit {
+		w.once.Do(func() { go w.fn() })
+	}
+	return len(p), nil
+}
+
+func (w *stderrTrigger) String() string {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.buf.String()
+}
+
 func TestWaitWaitsOutFloorGuard(t *testing.T) {
+	bin := testBinary(t) // build first: the child must start promptly, with the guard on
 	dataDir := drainingFloor16Dir(t)
-	start := time.Now()
-	lifted := make(chan error, 1)
-	go func() {
-		time.Sleep(300 * time.Millisecond)
+	lifted := make(chan error, 1) // buffered: sent once, from the trigger goroutine
+	var so bytes.Buffer
+	se := &stderrTrigger{want: "still draining", fn: func() {
 		lifted <- execRawData(dataDir, "UPDATE upgrade_drain SET phase='none' WHERE id=1")
-	}()
-	r := execBinData(t, dataDir, "", 30*time.Second, "wait", "-as", "Sam", "-no-harness-watch", "-timeout", "20s")
-	if r.code != 0 || !strings.Contains(r.stdout, `"channel":"dm/Sam"`) {
-		t.Fatalf("%+v, want exit 0 and Sam's unread direct message", r)
+	}}
+	home := t.TempDir()
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, bin, "wait", "-as", "Sam", "-no-harness-watch", "-timeout", "20s")
+	cmd.Dir = home
+	cmd.Env = append(os.Environ(), "HOME="+home, "USERPROFILE="+home, "AGENTBUS_DATA_DIR="+dataDir)
+	cmd.Stdin = strings.NewReader("")
+	cmd.Stdout, cmd.Stderr = &so, se
+	err := cmd.Run()
+	if ctx.Err() != nil {
+		t.Fatalf("wait did not finish within 30s; stderr %q", se.String())
 	}
-	if err := <-lifted; err != nil {
-		t.Fatal(err)
+	if err != nil {
+		t.Fatalf("wait: %v; stdout %q stderr %q", err, so.String(), se.String())
 	}
-	if n := strings.Count(r.stderr, "still draining"); n != 1 {
-		t.Fatalf("stderr %q has the refusal %d times, want once", r.stderr, n)
+	if !strings.Contains(so.String(), `"channel":"dm/Sam"`) {
+		t.Fatalf("stdout %q, want Sam's unread direct message", so.String())
 	}
-	if time.Since(start) < 300*time.Millisecond {
-		t.Fatalf("returned after %v, before the guard lifted", time.Since(start))
+	select {
+	case err := <-lifted: // the guard lifted only after the refusal appeared
+		if err != nil {
+			t.Fatal(err)
+		}
+	default:
+		t.Fatal("wait returned although the guard never lifted")
+	}
+	if n := strings.Count(se.String(), "still draining"); n != 1 {
+		t.Fatalf("stderr %q has the refusal %d times, want once", se.String(), n)
 	}
 	// With the guard left on, -timeout covers the wait in the guard.
-	r = execBinData(t, drainingFloor16Dir(t), "", 30*time.Second, "wait", "-as", "Sam", "-no-harness-watch", "-timeout", "200ms")
+	r := execBinData(t, drainingFloor16Dir(t), "", 30*time.Second, "wait", "-as", "Sam", "-no-harness-watch", "-timeout", "200ms")
 	if r.code != 1 || r.stdout != "" {
 		t.Fatalf("guard left on: %+v, want exit 1", r)
 	}

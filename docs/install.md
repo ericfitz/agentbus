@@ -201,11 +201,13 @@ anyway.
 A newer build that would raise the database's compatibility floor does not
 open the database while a drain is `draining` and its deadline has not
 passed: that would stop agents before they pause. Its hooks fail open (a
-message on stderr, no block), and `agentbus wait` and `agentbus watch` keep
-retrying until the drain reaches its final phase (or the deadline passes),
-then deliver the final message; `-timeout` covers that time. Other commands,
-including the new build's `agentbus upgrade --status`, `--force`, `--cancel`
-and `agentbus tui`, print the refusal and exit 1. To end the wait now, force
+message on stderr, no block; the unpark hook prints nothing), and
+`agentbus wait` and `agentbus watch` keep retrying until the drain reaches its
+final phase (or the deadline passes), then deliver the final message;
+`agentbus wait`'s `-timeout` covers that time (`agentbus watch` has no
+`-timeout`). Other commands, including the new build's
+`agentbus upgrade --status`, `--force`, `--cancel` and `agentbus tui`, print
+the refusal and exit 1. To end the wait now, force
 the drain from the `agentbus upgrade` or TUI that is already running. No
 release raises the floor past schema 17 yet.
 

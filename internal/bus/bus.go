@@ -363,6 +363,12 @@ func Open(cfg config.Config, log *slog.Logger) (*Bus, error) {
 		_ = db.Close()
 		return nil, err
 	}
+	// A process that opens once final_at is set opened after the flip, even
+	// if the clock has stepped back since (ADR 0037 ruling 3). A read error
+	// leaves openedAt as it is.
+	if r, err := readDrainRow(db); err == nil && r.finalAt > 0 {
+		b.openedAt = max(b.openedAt, r.finalAt+1)
+	}
 	return b, nil
 }
 

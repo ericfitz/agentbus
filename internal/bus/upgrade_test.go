@@ -1500,3 +1500,84 @@ func TestFinishPostsClosingLine(t *testing.T) {
 		t.Fatalf("general after completion: %+v", ms)
 	}
 }
+
+// aheadDrain forces a drain whose final_at is an hour ahead of the real
+// clock, as if the clock had stepped back an hour since the flip. It returns
+// the bus that ran the drain (holding one old row, "api") and the status.
+func aheadDrain(t *testing.T) (*Bus, DrainStatus) {
+	t.Helper()
+	cfg := newTestBus(t).cfg
+	a := otherBus(t, cfg)
+	a.Now = func() time.Time { return time.Now().Add(time.Hour) }
+	if _, err := a.RegisterSession(RegisterOptions{Name: "api", Context: "repo", Resume: true, SessionKey: "K1"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := a.StartDrain("1"); err != nil {
+		t.Fatal(err)
+	}
+	st, err := a.ForceDrain()
+	if err != nil || st.Phase != DrainFinal {
+		t.Fatalf("%+v %v", st, err)
+	}
+	return a, st
+}
+
+func TestOpenAfterFinalNotDrainedWhenFinalAtIsAhead(t *testing.T) {
+	a, st := aheadDrain(t)
+	b := otherBus(t, a.cfg)
+	if b.OpenedAt() <= st.FinalAt {
+		t.Fatalf("openedAt %d is not after final_at %d", b.OpenedAt(), st.FinalAt)
+	}
+	if b.Drained() {
+		t.Fatal("a process opened after the flip counts as drained")
+	}
+	if !a.Drained() {
+		t.Fatal("the process that was open at the flip is not drained")
+	}
+}
+
+func TestRegisterAfterFinalIsNotOldWhenFinalAtIsAhead(t *testing.T) {
+	a, st := aheadDrain(t)
+	if err := a.EndSessions(); err != nil {
+		t.Fatal(err)
+	}
+	b := otherBus(t, a.cfg)
+	if _, err := b.RegisterSession(RegisterOptions{Name: "sam", Context: "repo", Resume: true, SessionKey: "K2"}); err != nil {
+		t.Fatal(err)
+	}
+	var at int64
+	if err := b.db.QueryRow("SELECT registered_at FROM sessions WHERE sender='sam'").Scan(&at); err != nil {
+		t.Fatal(err)
+	}
+	if at <= st.FinalAt {
+		t.Fatalf("registered_at %d is not after final_at %d", at, st.FinalAt)
+	}
+	got, err := b.DrainStatus()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range got.Participants {
+		if p.Sender == "sam" && (p.Old || !p.Live) {
+			t.Fatalf("sam: %+v", p)
+		}
+	}
+	if got.Phase != DrainNone {
+		t.Fatalf("phase %s, want none", got.Phase)
+	}
+}
+
+func TestRegisteredAtUnchangedWithoutDrain(t *testing.T) {
+	b := newTestBus(t)
+	fixed := time.UnixMilli(1_700_000_000_000)
+	b.Now = func() time.Time { return fixed }
+	if _, err := b.RegisterSession(RegisterOptions{Name: "sam", Context: "repo", Resume: true, SessionKey: "K"}); err != nil {
+		t.Fatal(err)
+	}
+	var at int64
+	if err := b.db.QueryRow("SELECT registered_at FROM sessions WHERE sender='sam'").Scan(&at); err != nil {
+		t.Fatal(err)
+	}
+	if at != fixed.UnixMilli() {
+		t.Fatalf("registered_at %d, want %d", at, fixed.UnixMilli())
+	}
+}

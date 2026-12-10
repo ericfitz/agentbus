@@ -272,6 +272,10 @@ func (b *Bus) RegisterSession(o RegisterOptions) (Registration, error) {
 		return Registration{}, internal(err)
 	}
 	defer func() { _ = tx.Rollback() }()
+	regAt, err := b.registeredAtFor(tx, now)
+	if err != nil {
+		return Registration{}, err
+	}
 	cutoff, err := b.liveCutoff(tx)
 	if err != nil {
 		return Registration{}, err
@@ -293,9 +297,9 @@ func (b *Bus) RegisterSession(o RegisterOptions) (Registration, error) {
 		epoch   int64
 	)
 	if keyed {
-		display, reused, epoch, dropped, err = b.registerKeyed(tx, o, now)
+		display, reused, epoch, dropped, err = b.registerKeyed(tx, o, now, regAt)
 	} else {
-		display, reused, dropped, err = b.registerKeyless(tx, o, now)
+		display, reused, dropped, err = b.registerKeyless(tx, o, now, regAt)
 	}
 	if err != nil {
 		return Registration{}, err
@@ -415,7 +419,7 @@ func (b *Bus) RegisterSession(o RegisterOptions) (Registration, error) {
 		b.afterRegisterCommit()
 	}
 	r := sessionRow{sender: display, context: context, harness: harness, harnessVersion: harnessVersion,
-		harnessPid: b.harness.Pid, harnessStart: b.harness.Start, registeredAt: now, generation: gen}
+		harnessPid: b.harness.Pid, harnessStart: b.harness.Start, registeredAt: regAt, generation: gen}
 	if keyed {
 		r.sessionKey, r.bindingEpoch = o.SessionKey, epoch
 	}
@@ -451,8 +455,23 @@ func registerRefusal(held, name string) *Error {
 	return errf("validation", false, "this session is already registered as %q; keep using %q. A subagent registers with parent=%q. Pass rename=true only to rename %q to %q on purpose (it ends %q)", held, held, held, held, name, held)
 }
 
+// registeredAtFor is the registered_at a row written now gets. While a drain
+// has a final_at, a process that opened after it (not drained) registers
+// rows after the flip whatever the clock says, so a backward clock step
+// cannot make them old (ADR 0037 ruling 3). A read error is returned.
+func (b *Bus) registeredAtFor(q queryRower, now int64) (int64, error) {
+	r, err := readDrainRow(q)
+	if err != nil {
+		return 0, err
+	}
+	if r.finalAt > 0 && b.openedAt > r.finalAt {
+		return max(now, r.finalAt+1), nil
+	}
+	return now, nil
+}
+
 // registerKeyless is cases 6 and 7: ADR 0025 behavior, unchanged.
-func (b *Bus) registerKeyless(tx *sql.Tx, o RegisterOptions, now int64) (display string, reused bool, dropped []string, err error) {
+func (b *Bus) registerKeyless(tx *sql.Tx, o RegisterOptions, now, regAt int64) (display string, reused bool, dropped []string, err error) {
 	name, parent, context, rename, harness, harnessVersion := o.Name, o.Parent, o.Context, o.Rename, o.Harness, o.HarnessVersion
 	base, sep := name, ""
 	if parent != "" {
@@ -543,7 +562,7 @@ func (b *Bus) registerKeyless(tx *sql.Tx, o RegisterOptions, now int64) (display
 			return "", false, nil, internal(err)
 		}
 		if _, err := tx.Exec("UPDATE sessions SET context=?, heartbeat=?, registered_at=?, harness=?, harness_version=?, harness_pid=?, harness_start=?, session_key='', binding_epoch=0 WHERE sender=?",
-			context, now, now, harness, harnessVersion, b.harness.Pid, b.harness.Start, display); err != nil {
+			context, now, regAt, harness, harnessVersion, b.harness.Pid, b.harness.Start, display); err != nil {
 			return "", false, nil, internal(err)
 		}
 		if oldKey != "" {
@@ -552,7 +571,7 @@ func (b *Bus) registerKeyless(tx *sql.Tx, o RegisterOptions, now int64) (display
 			}
 		}
 	} else if _, err := tx.Exec("INSERT INTO sessions(sender,context,owner,heartbeat,registered_at,harness,harness_version,harness_pid,harness_start) VALUES(?,?,?,?,?,?,?,?,?)",
-		display, context, b.owner, now, now, harness, harnessVersion, b.harness.Pid, b.harness.Start); err != nil {
+		display, context, b.owner, now, regAt, harness, harnessVersion, b.harness.Pid, b.harness.Start); err != nil {
 		return "", false, nil, internal(err)
 	}
 	// One top-level name per process (ADR 0025 decision 6): a top-level
@@ -593,7 +612,7 @@ func (b *Bus) registerKeyless(tx *sql.Tx, o RegisterOptions, now int64) (display
 // registerKeyed is cases 2 to 5 (session-key spec 3.3) for a top-level
 // register with a session key. It runs in the registration transaction,
 // writes the session row and session_bindings, and consumes the handoff.
-func (b *Bus) registerKeyed(tx *sql.Tx, o RegisterOptions, now int64) (display string, reused bool, epoch int64, dropped []string, err error) {
+func (b *Bus) registerKeyed(tx *sql.Tx, o RegisterOptions, now, regAt int64) (display string, reused bool, epoch int64, dropped []string, err error) {
 	key := o.SessionKey
 	type held struct {
 		sender, owner, key string
@@ -692,11 +711,11 @@ func (b *Bus) registerKeyed(tx *sql.Tx, o RegisterOptions, now int64) (display s
 	epoch = max(rowEpoch, prevEpoch) + 1
 	if reused {
 		if _, err := tx.Exec("UPDATE sessions SET context=?, owner=?, heartbeat=?, registered_at=?, harness=?, harness_version=?, harness_pid=?, harness_start=?, session_key=?, binding_epoch=? WHERE sender=?",
-			o.Context, b.owner, now, now, o.Harness, o.HarnessVersion, b.harness.Pid, b.harness.Start, key, epoch, display); err != nil {
+			o.Context, b.owner, now, regAt, o.Harness, o.HarnessVersion, b.harness.Pid, b.harness.Start, key, epoch, display); err != nil {
 			return "", false, 0, nil, internal(err)
 		}
 	} else if _, err := tx.Exec("INSERT INTO sessions(sender,context,owner,heartbeat,registered_at,harness,harness_version,harness_pid,harness_start,session_key,binding_epoch) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
-		display, o.Context, b.owner, now, now, o.Harness, o.HarnessVersion, b.harness.Pid, b.harness.Start, key, epoch); err != nil {
+		display, o.Context, b.owner, now, regAt, o.Harness, o.HarnessVersion, b.harness.Pid, b.harness.Start, key, epoch); err != nil {
 		return "", false, 0, nil, internal(err)
 	}
 	// One row per key, one binding per key: a second register of the key

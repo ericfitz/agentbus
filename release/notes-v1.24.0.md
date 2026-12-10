@@ -32,7 +32,7 @@ process, restarts, resumes and `/clear` keep their names.
   during the drain is released when it returns. A closing line on `general`
   announces a finished drain. A drained server exits about a minute after the
   final phase starts at the latest, even inside a waiting `receive`; one whose
-  agent has already restarted in another process exits after about 3 s.
+  agent has already restarted in another process exits after about 5 s.
 - A drain cannot wedge: the deadline is stored in the database and forces the
   final phase by itself, and a crashed command leaves state that the next
   `agentbus upgrade` attaches to.

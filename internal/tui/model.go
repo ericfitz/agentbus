@@ -148,8 +148,8 @@ type Model struct {
 	health     healthState
 	helpScroll int
 	upgrade    upgradeState
-	upgradeGen int         // bumped by each start, force or cancel result; a status requested before it must not override it
-	drained    func() bool // Bus.Drained, replaced in tests
+	upgradeGen int                  // bumped by each start, force or cancel result; a status requested before it must not override it
+	drained    func() (bool, error) // Bus.DrainedErr, replaced in tests
 	// drainedFor is the drain ID drainedIs answers for (0: none yet).
 	drainedFor int64
 	drainedIs  bool
@@ -230,7 +230,7 @@ func New(c *client, th Theme) Model {
 		startedAt:    wallNow(),
 		install:      cli.CurrentInstall(),
 		goos:         runtime.GOOS,
-		drained:      func() bool { return c.b.Drained() },
+		drained:      func() (bool, error) { return c.b.DrainedErr() },
 	}
 }
 

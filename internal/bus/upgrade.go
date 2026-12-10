@@ -182,11 +182,18 @@ func (b *Bus) OpenedAt() int64 { return b.openedAt }
 // opened the bus: this process is one the drain asked to stop. False on a
 // read error.
 func (b *Bus) Drained() bool {
+	d, _ := b.DrainedErr()
+	return d
+}
+
+// DrainedErr is Drained that reports a read error instead of folding it
+// into false, for callers that cache the answer.
+func (b *Bus) DrainedErr() (bool, error) {
 	r, err := readDrainRow(b.db)
 	if err != nil {
-		return false
+		return false, err
 	}
-	return r.finalAt > 0 && b.OpenedAt() <= r.finalAt
+	return r.finalAt > 0 && b.OpenedAt() <= r.finalAt, nil
 }
 
 // FinalExitGrace is how long after final_at a drained server stays up even

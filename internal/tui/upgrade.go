@@ -108,6 +108,16 @@ func (m Model) upgradeInstall() string {
 	return "Install the new version now: " + m.install.Hint()
 }
 
+// upgradeHead is the first body line of a running drain.
+func (m Model) upgradeHead() string {
+	st := m.status.Upgrade
+	head := fmt.Sprintf("drain #%d: %s", st.ID, st.Phase)
+	if d := cli.DrainDeadline(st, m.clock()); d != "" {
+		head += ", " + d
+	}
+	return head
+}
+
 // upgradeRows is how many participant rows fit in the overlay body, and how
 // many there are. When rows are hidden the last body line is the range line.
 func (m Model) upgradeRows() (visible, n int) {
@@ -116,7 +126,8 @@ func (m Model) upgradeRows() (visible, n int) {
 	if m.toast != "" {
 		h-- // overlay gives a line to the toast
 	}
-	avail := h - 4 - 2 // the box's own lines, then the head and its blank line
+	// The box's own lines, then the head (it wraps at narrow widths) and its blank line.
+	avail := h - 4 - lipgloss.Height(lipgloss.NewStyle().Width(w-4).Render(m.upgradeHead())) - 1
 	if t := m.upgradeInstall(); t != "" {
 		avail -= 1 + lipgloss.Height(lipgloss.NewStyle().Width(w-4).Render(t))
 	}
@@ -149,11 +160,7 @@ func (m Model) viewUpgrade() string {
 		b.WriteString("No drain in progress. y starts one: every agent is told to pause and reply, then to restart. esc closes.")
 		return m.overlay("upgrade", m.theme.Warn, b.String(), m.hints("y", "start", "esc", "close"))
 	}
-	head := fmt.Sprintf("drain #%d: %s", st.ID, st.Phase)
-	if d := cli.DrainDeadline(st, m.clock()); d != "" {
-		head += ", " + d
-	}
-	b.WriteString(head + "\n\n")
+	b.WriteString(m.upgradeHead() + "\n\n")
 	if len(st.Participants) == 0 {
 		b.WriteString(m.theme.Style(m.theme.Dim).Render("no participants") + "\n")
 	}
@@ -224,14 +231,19 @@ func (m *Model) checkFinal() tea.Cmd {
 // drainedNow is Bus.Drained for drain id, asked once per drain: after final
 // the answer cannot change (openedAt and final_at are fixed), and each ask
 // is a DB read on the UI goroutine. A new drain has a new ID and asks again;
-// FinalAt == 0 (cancel, or the next start) clears it in checkFinal. A read
-// error inside Drained reads as false and is cached too until the drain ID
-// changes; the final screen is also reached by restarting the TUI.
+// FinalAt == 0 (cancel, or the next start) clears it in checkFinal. An error
+// answer (a busy read just as every participant restarts) is not cached: it
+// reads as false now and the next status asks again.
 func (m *Model) drainedNow(id int64) bool {
-	if m.drainedFor != id {
-		m.drainedFor, m.drainedIs = id, m.drained()
+	if m.drainedFor == id {
+		return m.drainedIs
 	}
-	return m.drainedIs
+	d, err := m.drained()
+	if err != nil {
+		return false
+	}
+	m.drainedFor, m.drainedIs = id, d
+	return d
 }
 
 // versionCmd runs `<path> version` off the update loop; auto marks a check

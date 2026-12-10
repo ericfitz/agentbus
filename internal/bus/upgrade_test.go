@@ -2132,3 +2132,19 @@ func TestDrainNoticeNamesTheDMReply(t *testing.T) {
 		}
 	}
 }
+
+func TestDrainedErrReportsReadError(t *testing.T) {
+	b := newTestBus(t)
+	if d, err := b.DrainedErr(); d || err != nil {
+		t.Fatalf("no drain: %v, %v", d, err)
+	}
+	if err := b.db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if d, err := b.DrainedErr(); d || err == nil {
+		t.Fatalf("closed db: drained %v err %v, want false and an error", d, err)
+	}
+	if b.Drained() {
+		t.Fatal("Drained must read an error as false")
+	}
+}

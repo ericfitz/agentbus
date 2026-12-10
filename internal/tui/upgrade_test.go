@@ -12,6 +12,7 @@ import (
 	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/lipgloss"
 	"github.com/charmbracelet/x/ansi"
 	"github.com/ericfitz/agentbus/internal/bus"
 	"github.com/ericfitz/agentbus/internal/cli"
@@ -557,7 +558,7 @@ func TestUpgradeConfirmClearedByAnyOtherKey(t *testing.T) {
 			if f.m.upgrade.confirm != confirm {
 				t.Fatalf("%s did not ask: confirm %q", ask, f.m.upgrade.confirm)
 			}
-			if cmd := f.m.updateUpgrade(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune(k)}); cmd != nil && k != "esc" {
+			if cmd := f.m.updateUpgrade(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune(k)}); cmd != nil {
 				t.Fatalf("%s then %s returned a command", ask, k)
 			}
 			// The other asking key replaces the question; no key keeps the old one.
@@ -671,7 +672,7 @@ func TestDrainedAskedOncePerDrain(t *testing.T) {
 	f := newFixture(t)
 	f.m.mode = modeNormal
 	calls := 0
-	f.m.drained = func() bool { calls++; return true }
+	f.m.drained = func() (bool, error) { calls++; return true, nil }
 	final := func(id int64) {
 		f.send(statusMsg{st: bus.Status{Upgrade: bus.DrainStatus{ID: id, Phase: bus.DrainFinal, FinalAt: 5}}, upgradeGen: f.m.upgradeGen})
 	}
@@ -694,15 +695,72 @@ func TestDrainedAskedOncePerDrain(t *testing.T) {
 	if calls != 3 {
 		t.Fatalf("calls %d after cancel then final, want 3", calls)
 	}
-	// A false answer is cached too and keeps the final screen closed.
+	// An error-free false answer is cached too and keeps the final screen closed.
 	g := newFixture(t)
 	g.m.mode = modeNormal
 	n := 0
-	g.m.drained = func() bool { n++; return false }
+	g.m.drained = func() (bool, error) { n++; return false, nil }
 	for range 5 {
 		g.send(statusMsg{st: bus.Status{Upgrade: bus.DrainStatus{ID: 3, Phase: bus.DrainFinal, FinalAt: 5}}})
 	}
 	if n != 1 || g.m.mode == modeUpgradeFinal {
 		t.Fatalf("false: calls %d mode %v", n, g.m.mode)
+	}
+}
+
+func TestDrainedErrorNotCached(t *testing.T) {
+	f := newFixture(t)
+	f.m.mode = modeNormal
+	calls := 0
+	f.m.drained = func() (bool, error) {
+		calls++
+		if calls == 1 {
+			return false, errors.New("database is locked")
+		}
+		return true, nil
+	}
+	st := bus.Status{Upgrade: bus.DrainStatus{ID: 4, Phase: bus.DrainFinal, FinalAt: 5}}
+	f.send(statusMsg{st: st})
+	if f.m.mode == modeUpgradeFinal {
+		t.Fatal("final screen on an errored answer")
+	}
+	f.send(statusMsg{st: st})
+	if calls != 2 || f.m.mode != modeUpgradeFinal {
+		t.Fatalf("calls %d mode %v: an error answer was cached", calls, f.m.mode)
+	}
+}
+
+func TestUpgradeOverlayNarrowKeepsRangeLine(t *testing.T) {
+	f := newFixture(t)
+	f.m.width, f.m.height = 40, 20
+	f.setDrain(40, bus.DrainDraining)
+	f.m.status.Upgrade.DeadlineAt = f.m.clock().Add(299500 * time.Millisecond).UnixMilli()
+	if h := f.m.upgradeHead(); lipgloss.Width(h) <= 36 {
+		t.Fatalf("head %q does not wrap at 40 columns; test needs a longer one", h)
+	}
+	visible, n := f.m.upgradeRows()
+	if runtime.GOOS != "windows" {
+		squash := func(s string) string { return strings.Join(strings.Fields(strings.ReplaceAll(s, "│", " ")), "") }
+		if v := squash(ansi.Strip(f.m.View())); !strings.Contains(v, squash(f.m.upgradeInstall())) {
+			t.Fatalf("the install line is clipped:\n%s", v)
+		}
+	}
+	f.key("pgdown")
+	v := ansi.Strip(f.m.View())
+	last := f.m.upgrade.scroll + visible
+	if !strings.Contains(v, fmt.Sprintf("%d-%d of %d", f.m.upgrade.scroll+1, last, n)) || !strings.Contains(v, fmt.Sprintf("agent%02d", last-1)) {
+		t.Fatalf("range line or last row clipped:\n%s", v)
+	}
+}
+
+func TestUpgradeLongReplyTruncated(t *testing.T) {
+	f := newFixture(t)
+	f.setDrain(2, bus.DrainDraining)
+	reply := strings.Repeat("r", 200)
+	f.m.status.Upgrade.Participants[0].Reply = reply
+	f.m.status.Upgrade.Participants[0].Ready = true
+	v := ansi.Strip(f.m.View())
+	if strings.Contains(v, reply) || !strings.Contains(v, "…") || !strings.Contains(v, "ready  agent00") || !strings.Contains(v, "agent01") {
+		t.Fatalf("long reply not truncated with sender and state kept:\n%s", v)
 	}
 }

@@ -245,6 +245,9 @@ Other forms:
 - Ctrl-C or SIGTERM in an attached `agentbus upgrade` detaches: the drain
   goes on, and the exit code is 130, so `agentbus upgrade && <install
   command>` does not continue.
+- An attached `agentbus upgrade` whose drain is canceled (for example by
+  `agentbus upgrade --cancel` elsewhere) or replaced by another drain exits 6,
+  so `agentbus upgrade && <install command>` does not continue either.
 - In the TUI, `U` opens the same view and starts a drain (`y`) or attaches to
   one; `F` then `y` forces, `C` then `y` cancels.
 - A crashed `agentbus upgrade` leaves the drain in place; run it again to

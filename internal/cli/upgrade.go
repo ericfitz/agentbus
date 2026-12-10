@@ -24,6 +24,8 @@ type UpgradeOptions struct {
 	OS      string // runtime.GOOS; tests set it
 	Install InstallMechanism
 	Poll    time.Duration // 1 s in main
+
+	beforePoll func() // test seam: called before each DrainStatus poll
 }
 
 // ErrNoDrain is returned by --force when no drain is running (main exits 2).
@@ -34,6 +36,11 @@ var ErrNoDrain = errors.New("no upgrade drain is in progress; run agentbus upgra
 // drain is still running; main exits 130 so `agentbus upgrade && <install>`
 // does not go on. The drain itself continues.
 var ErrDetached = errors.New("detached")
+
+// ErrDrainCanceled is returned by an attached upgrade whose drain was
+// canceled, or replaced by another drain; main exits 6 so
+// `agentbus upgrade && <install>` does not go on.
+var ErrDrainCanceled = errors.New("upgrade drain canceled")
 
 const noDrainLine = "no upgrade drain in progress"
 
@@ -134,7 +141,7 @@ func liveWaits(dataDir string) int {
 
 // Upgrade runs `agentbus upgrade` in the mode o.Mode names. With no mode it
 // starts a drain or attaches to the one running, shows it until it ends, and
-// returns nil when it ends and ErrDetached when ctx is canceled (the drain continues).
+// returns nil when it ends, ErrDrainCanceled when its drain is canceled or replaced, and ErrDetached when ctx is canceled (the drain continues).
 func Upgrade(ctx context.Context, o UpgradeOptions, out io.Writer) error {
 	b, err := bus.Open(o.Config, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	if err != nil {
@@ -283,13 +290,16 @@ func upgradeRun(ctx context.Context, b *bus.Bus, o UpgradeOptions, s *sticky) er
 				return ErrDetached
 			case <-tick.C:
 			}
+			if o.beforePoll != nil {
+				o.beforePoll()
+			}
 			if st, err = b.DrainStatus(); err != nil {
 				return err
 			}
 		}
 		if st.ID != id || (st.Phase == bus.DrainNone && st.FinalAt == 0) {
 			s.printf("upgrade drain #%d was canceled\n", id)
-			return nil
+			return ErrDrainCanceled
 		}
 		changed := first
 		for _, p := range st.Participants {

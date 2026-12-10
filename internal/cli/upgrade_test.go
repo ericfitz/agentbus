@@ -242,7 +242,65 @@ func TestUpgradeCanceledByAnother(t *testing.T) {
 	if _, _, err := b.CancelDrain(); err != nil {
 		t.Fatal(err)
 	}
-	waitDone(t, done)
+	waitDrainCanceled(t, done)
+	if !strings.Contains(out.String(), "upgrade drain #1 was canceled") {
+		t.Fatalf("output:\n%s", out.String())
+	}
+}
+
+func waitDrainCanceled(t *testing.T, done <-chan error) {
+	t.Helper()
+	select {
+	case err := <-done:
+		if !errors.Is(err, ErrDrainCanceled) {
+			t.Fatalf("got %v, want ErrDrainCanceled", err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("Upgrade did not return")
+	}
+}
+
+// TestUpgradeRunCanceledReturnsErrDrainCanceled: a drain canceled from another
+// process makes the attached run fail, so `agentbus upgrade && <install>` stops.
+func TestUpgradeRunCanceledReturnsErrDrainCanceled(t *testing.T) {
+	cfg := freshCfg(t)
+	peerBus(t, cfg, "repo")
+	out, done := runUpgrade(ctxT(t), upgradeOpts(cfg, "linux", homebrew))
+	waitFor(t, out, "pending  repo")
+	if _, _, err := peerOpen(t, cfg).CancelDrain(); err != nil {
+		t.Fatal(err)
+	}
+	waitDrainCanceled(t, done)
+	if !strings.Contains(out.String(), "upgrade drain #1 was canceled") {
+		t.Fatalf("output:\n%s", out.String())
+	}
+}
+
+// TestUpgradeRunOtherDrainReturnsErrDrainCanceled: a drain replaced by a new
+// one (different ID) counts as canceled.
+func TestUpgradeRunOtherDrainReturnsErrDrainCanceled(t *testing.T) {
+	cfg := freshCfg(t)
+	peerBus(t, cfg, "repo")
+	b := peerOpen(t, cfg)
+	o := upgradeOpts(cfg, "linux", homebrew)
+	var calls int
+	var seamErr error
+	o.beforePoll = func() {
+		calls++
+		if calls > 1 {
+			return
+		}
+		if _, _, err := b.CancelDrain(); err != nil {
+			seamErr = err
+			return
+		}
+		_, _, seamErr = b.StartDrain("2")
+	}
+	out, done := runUpgrade(ctxT(t), o)
+	waitDrainCanceled(t, done)
+	if seamErr != nil {
+		t.Fatal(seamErr)
+	}
 	if !strings.Contains(out.String(), "upgrade drain #1 was canceled") {
 		t.Fatalf("output:\n%s", out.String())
 	}

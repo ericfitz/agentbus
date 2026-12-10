@@ -212,7 +212,7 @@ subagent are never nudged.
   identity's kept history, oldest first.
 - `agentbus upgrade` — upgrade while agents work: every live agent is asked
   to pause and reply, then to restart, and you get the install command
-  (`--status`, `--force`, `--cancel`); see [Upgrading](docs/install.md#upgrading).
+  (`--status`, `--force`, `--cancel`; an attached run exits 130 when detached and 6 when its drain is canceled); see [Upgrading](docs/install.md#upgrading).
 - `agentbus park -as <name>` / `agentbus unpark` — park this session (`-as`
   names it; without it the session is found as for the hooks). Until it is
   unparked, `wait`, `watch` and the Stop hook wake it only for direct

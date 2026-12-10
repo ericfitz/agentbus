@@ -14,6 +14,8 @@ process, restarts, resumes and `/clear` keep their names.
   `upgrade_drain_minutes` (new setting, default 30, 1 to 1440) passes, or
   with `--force`, each agent is told to restart and its old MCP server
   exits. `--status` prints the state once, `--cancel` ends the drain.
+  An attached run exits 130 when detached (Ctrl-C) and 6 when its drain is
+  canceled or replaced, so `agentbus upgrade && <install>` does not go on.
 - macOS and Linux: the command prints the install command as soon as the
   drain starts, so the restart loads the new binary, and the TUI restarts
   itself when the new build appears at its path. Windows: install when the

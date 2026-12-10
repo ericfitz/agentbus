@@ -791,6 +791,59 @@ func TestUpgradeDetachExits130(t *testing.T) {
 	}
 }
 
+// TestUpgradeCanceledExits6: a drain canceled from another process makes the
+// attached upgrade exit 6, so `agentbus upgrade && <install>` stops.
+func TestUpgradeCanceledExits6(t *testing.T) {
+	dir := t.TempDir()
+	cfg := config.Default()
+	cfg.DataDirectory = filepath.Join(dir, "data")
+	peer, err := bus.Open(cfg, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = peer.Close() }()
+	if _, err := peer.Register("repo", "", "", false); err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command(testBinary(t), "upgrade")
+	cmd.Dir = dir
+	cmd.Env = append(os.Environ(), "HOME="+dir, "USERPROFILE="+dir, "AGENTBUS_DATA_DIR="+filepath.Join(dir, "data"))
+	pr, pw, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cmd.Stdout = pw
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	_ = pw.Close()
+	line := make([]byte, 0, 256)
+	one := make([]byte, 1)
+	for !strings.Contains(string(line), "Install the new version") {
+		if _, err := pr.Read(one); err != nil {
+			t.Fatalf("output ended: %q %v", line, err)
+		}
+		line = append(line, one[0])
+	}
+	c := exec.Command(testBinary(t), "upgrade", "--cancel")
+	c.Dir = dir
+	c.Env = cmd.Env
+	if outb, err := c.CombinedOutput(); err != nil {
+		t.Fatalf("upgrade --cancel: %v: %s", err, outb)
+	}
+	rest, _ := io.ReadAll(pr)
+	var ee *exec.ExitError
+	if err := cmd.Wait(); !errors.As(err, &ee) || ee.ExitCode() != 6 {
+		t.Fatalf("wait: %v, want exit 6", err)
+	}
+	if !strings.Contains(string(rest), "was canceled") {
+		t.Fatalf("output after cancel: %q", rest)
+	}
+	if r := execBinIn(t, "", "upgrade", "-h"); !strings.Contains(r.stderr+r.stdout, "exits 6") {
+		t.Fatalf("help lacks exit 6: %+v", r)
+	}
+}
+
 // TestNoTerminalQueryAtStart: on a terminal that answers nothing, agentbus
 // must not wait for a reply to a color query (issue #74).
 func TestNoTerminalQueryAtStart(t *testing.T) {

@@ -144,7 +144,9 @@ func TestBusyRetryNotInsideTx(t *testing.T) {
 	}
 	// Standalone again: the query is retried.
 	f.calls["query"] = 0
-	_, _ = c.QueryContext(ctx, "select 1", nil)
+	if _, err := c.QueryContext(ctx, "select 1", nil); !isBusy(err) {
+		t.Fatalf("query err after Commit = %v, want busy", err)
+	}
 	if f.calls["query"] != busyAttempts {
 		t.Fatalf("query calls after Commit = %d, want %d", f.calls["query"], busyAttempts)
 	}
@@ -274,12 +276,39 @@ func TestReceiveAbsorbsBusy(t *testing.T) {
 	if _, err := conn.ExecContext(context.Background(), "BEGIN IMMEDIATE"); err != nil {
 		t.Fatal(err)
 	}
-	time.AfterFunc(200*time.Millisecond, func() {
-		_, _ = conn.ExecContext(context.Background(), "ROLLBACK")
-	})
-
 	before := busyRetries.Load()
-	r, err := b.Receive("Sam", ReceiveInput{})
+	// Release the lock once Receive has taken a retry: the contention is
+	// observed, not timed. The goroutine ends when the test does.
+	stop := make(chan struct{})
+	released := make(chan struct{})
+	go func() {
+		defer close(released)
+		for busyRetries.Load() <= before {
+			select {
+			case <-stop:
+				return
+			case <-time.After(time.Millisecond):
+			}
+		}
+		_, _ = conn.ExecContext(context.Background(), "ROLLBACK")
+	}()
+	t.Cleanup(func() { close(stop); <-released })
+	type recvResult struct {
+		r   ReceiveResult
+		err error
+	}
+	done := make(chan recvResult, 1)
+	go func() {
+		r, err := b.Receive("Sam", ReceiveInput{})
+		done <- recvResult{r, err}
+	}()
+	var res recvResult
+	select {
+	case res = <-done:
+	case <-time.After(10 * time.Second):
+		t.Fatal("Receive did not return within 10s of the lock being held")
+	}
+	r, err := res.r, res.err
 	if err != nil {
 		t.Fatalf("Receive: %v", err)
 	}

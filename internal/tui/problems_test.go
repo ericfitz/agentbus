@@ -74,19 +74,22 @@ func TestProblemsEmbeddingFailing(t *testing.T) {
 	}
 }
 
-func statusWith(m bus.Maintenance, backlog int64) statusMsg {
-	return statusMsg{st: bus.Status{EmbeddingBacklog: backlog, Maintenance: m}}
+// statusWith builds a status message stamped with the fixture model's next
+// request number, as statusCmd stamps its own.
+func statusWith(f *fixture, m bus.Maintenance, backlog int64) statusMsg {
+	f.m.statusReq++
+	return statusMsg{st: bus.Status{EmbeddingBacklog: backlog, Maintenance: m}, req: f.m.statusReq}
 }
 
 func TestProblemsBacklogDraining(t *testing.T) {
 	f, clk := healthyFixture(t)
 	mt := f.m.status.Maintenance
-	f.m.onStatus(statusWith(mt, 10))
+	f.m.onStatus(statusWith(f, mt, 10))
 	*clk = clk.Add(4 * time.Minute)
-	f.m.onStatus(statusWith(mt, 5))
+	f.m.onStatus(statusWith(f, mt, 5))
 	*clk = clk.Add(4 * time.Minute) // 8 min since first sample, 4 since the decrease
 	mt.ExpiresAt, mt.LastTickAt = clk.Add(time.Minute).UnixMilli(), clk.UnixMilli()
-	f.m.onStatus(statusWith(mt, 5))
+	f.m.onStatus(statusWith(f, mt, 5))
 	if ps := f.m.problems(f.m.clock()); len(ps) != 0 {
 		t.Fatalf("problems: %v", ps)
 	}
@@ -95,11 +98,11 @@ func TestProblemsBacklogDraining(t *testing.T) {
 func TestProblemsBacklogStuck(t *testing.T) {
 	f, clk := healthyFixture(t)
 	mt := f.m.status.Maintenance
-	f.m.onStatus(statusWith(mt, 10))
+	f.m.onStatus(statusWith(f, mt, 10))
 	for range 11 { // 30 s refreshes (under 2 intervals) keep the lease fresh and are no wake
 		*clk = clk.Add(30 * time.Second)
 		mt.ExpiresAt, mt.LastTickAt = clk.Add(time.Minute).UnixMilli(), clk.UnixMilli()
-		f.m.onStatus(statusWith(mt, 10))
+		f.m.onStatus(statusWith(f, mt, 10))
 	}
 	if got := names(f.m.problems(f.m.clock())); got != "backlog" {
 		t.Fatalf("problems: %q", got)
@@ -138,9 +141,9 @@ func TestProblemsMaintenanceGraceAfterStart(t *testing.T) {
 func TestProblemsMaintenanceGraceAfterWake(t *testing.T) {
 	f, clk := healthyFixture(t)
 	mt := f.m.status.Maintenance
-	f.m.onStatus(statusWith(mt, 0))
-	*clk = clk.Add(10 * time.Minute) // asleep: refresh gap far over 2 intervals
-	f.m.onStatus(statusWith(mt, 0))  // lease is now stale
+	f.m.onStatus(statusWith(f, mt, 0))
+	*clk = clk.Add(10 * time.Minute)   // asleep: refresh gap far over 2 intervals
+	f.m.onStatus(statusWith(f, mt, 0)) // lease is now stale
 	if ps := f.m.problems(f.m.clock()); len(ps) != 0 {
 		t.Fatalf("problems right after wake: %v", ps)
 	}
@@ -263,9 +266,9 @@ func TestProblemsBacklogWakeResetsClock(t *testing.T) {
 	refresh := func(d time.Duration, backlog int64) {
 		*clk = clk.Add(d)
 		mt.ExpiresAt, mt.LastTickAt = clk.Add(time.Minute).UnixMilli(), clk.UnixMilli()
-		f.m.onStatus(statusWith(mt, backlog))
+		f.m.onStatus(statusWith(f, mt, backlog))
 	}
-	f.m.onStatus(statusWith(mt, 10))
+	f.m.onStatus(statusWith(f, mt, 10))
 	refresh(30*time.Second, 10)
 	refresh(10*time.Minute, 10) // asleep
 	if hasProblem(f.m.problems(f.m.clock()), "backlog") {

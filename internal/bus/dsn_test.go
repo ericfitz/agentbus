@@ -1,6 +1,7 @@
 package bus
 
 import (
+	"database/sql"
 	"os"
 	"strings"
 	"testing"
@@ -75,5 +76,29 @@ func TestSQLiteDSNUsesBusyTimeoutSeam(t *testing.T) {
 	}
 	if !strings.Contains(dsn, "_pragma=busy_timeout(50)") {
 		t.Fatalf("dsn = %q, want busy_timeout(50)", dsn)
+	}
+}
+
+// With the fullfsync pragma text (the AGENTBUS_TEST_SYNC=fullfsync mode), a
+// database opened from SQLiteDSN reports PRAGMA fullfsync = 1.
+func TestFullfsyncPragmaApplies(t *testing.T) {
+	saved := dsnTestPragmas
+	dsnTestPragmas = "&_pragma=fullfsync(1)"
+	t.Cleanup(func() { dsnTestPragmas = saved })
+	dsn, err := SQLiteDSN(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	db, err := sql.Open("sqlite", dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	var v int
+	if err := db.QueryRow("PRAGMA fullfsync").Scan(&v); err != nil {
+		t.Fatal(err)
+	}
+	if v != 1 {
+		t.Fatalf("PRAGMA fullfsync = %d, want 1", v)
 	}
 }

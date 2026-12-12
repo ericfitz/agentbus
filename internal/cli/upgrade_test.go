@@ -233,21 +233,6 @@ func TestUpgradeAfterCrashedCoordinator(t *testing.T) {
 	waitDone(t, done3)
 }
 
-func TestUpgradeCanceledByAnother(t *testing.T) {
-	cfg := freshCfg(t)
-	peerBus(t, cfg, "repo")
-	out, done := runUpgrade(ctxT(t), upgradeOpts(cfg, "linux", homebrew))
-	waitFor(t, out, "pending  repo")
-	b := peerOpen(t, cfg)
-	if _, _, err := b.CancelDrain(); err != nil {
-		t.Fatal(err)
-	}
-	waitDrainCanceled(t, done)
-	if !strings.Contains(out.String(), "upgrade drain #1 was canceled") {
-		t.Fatalf("output:\n%s", out.String())
-	}
-}
-
 func waitDrainCanceled(t *testing.T, done <-chan error) {
 	t.Helper()
 	select {

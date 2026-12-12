@@ -89,6 +89,13 @@ func (f *fixture) run(cmd tea.Cmd) {
 }
 
 func (f *fixture) send(msg tea.Msg) {
+	// A hand-built status message is stamped with the next request number, as
+	// statusCmd stamps every one it issues; the handler drops older ones.
+	if sm, ok := msg.(statusMsg); ok && sm.req == 0 {
+		f.m.statusReq++
+		sm.req = f.m.statusReq
+		msg = sm
+	}
 	next, cmd := f.m.Update(msg)
 	f.m = next.(Model)
 	f.run(cmd)

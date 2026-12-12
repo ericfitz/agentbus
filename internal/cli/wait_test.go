@@ -408,8 +408,13 @@ func awaitLifted(t *testing.T, cfg config.Config, g *guardLift) {
 	if err := AwaitDrainGuard(ctx, cfg, 0, g); err != nil {
 		t.Fatal(err)
 	}
-	if err := <-g.done; err != nil {
-		t.Fatal(err)
+	select {
+	case err := <-g.done:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-ctx.Done():
+		t.Fatal("the guard lifted but the refusal was never written")
 	}
 }
 

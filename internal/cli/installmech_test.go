@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -167,5 +168,17 @@ func TestCurrentInstallResolvesLocalAppData(t *testing.T) {
 	exe := `D:\real\Local\Programs\agentbus\agentbus.exe`
 	if m := currentInstall("windows", exe, `C:\Users\u`, env, eval); m.Name != "install.ps1" {
 		t.Fatalf("got %+v, want install.ps1", m)
+	}
+}
+
+// When eval fails on the executable, the given path is used and a Homebrew
+// Cellar path is still detected.
+func TestCurrentInstallEvalFailureKeepsGivenPath(t *testing.T) {
+	env := func(string) string { return "" }
+	eval := func(p string) (string, error) { return "", errors.New("eval boom: " + p) }
+	exe := "/opt/homebrew/Cellar/agentbus/1.23.2/bin/agentbus"
+	m := currentInstall("darwin", exe, "/Users/e", env, eval)
+	if m.Name != "homebrew" || m.Command != "brew upgrade agentbus" {
+		t.Fatalf("got %+v, want homebrew with the brew upgrade command", m)
 	}
 }

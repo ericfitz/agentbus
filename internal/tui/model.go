@@ -1418,8 +1418,7 @@ func (m *Model) onStatus(msg statusMsg) tea.Cmd {
 	if msg.err != nil {
 		return nil
 	}
-	// Requests are numbered from 1; req 0 is an unstamped message (tests).
-	if msg.req != 0 && msg.req < m.statusApplied {
+	if msg.req < m.statusApplied {
 		return nil // a newer request's result was already applied
 	}
 	if msg.req > m.statusApplied {

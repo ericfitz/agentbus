@@ -23,15 +23,47 @@ import (
 // unset or "off" (default) = synchronous OFF; "production" = the shipped DSN;
 // "fullfsync" = fullfsync(1), a macOS proxy for the Windows flush cost.
 func init() {
-	switch v := os.Getenv("AGENTBUS_TEST_SYNC"); v {
+	pragmas, err := testSyncPragmas(os.Getenv("AGENTBUS_TEST_SYNC"))
+	if err != nil {
+		panic(err.Error())
+	}
+	dsnTestPragmas = pragmas
+}
+
+// testSyncPragmas maps an AGENTBUS_TEST_SYNC value to the DSN pragma text.
+func testSyncPragmas(v string) (string, error) {
+	switch v {
 	case "", "off":
-		dsnTestPragmas = "&_pragma=synchronous(OFF)"
+		return "&_pragma=synchronous(OFF)", nil
 	case "production":
-		dsnTestPragmas = ""
+		return "", nil
 	case "fullfsync":
-		dsnTestPragmas = "&_pragma=fullfsync(1)"
+		return "&_pragma=fullfsync(1)", nil
 	default:
-		panic(fmt.Sprintf("AGENTBUS_TEST_SYNC=%q: want off, production or fullfsync", v))
+		return "", fmt.Errorf("AGENTBUS_TEST_SYNC=%q: want off, production or fullfsync", v)
+	}
+}
+
+func TestTestSyncPragmas(t *testing.T) {
+	for _, c := range []struct{ in, want string }{
+		{"", "&_pragma=synchronous(OFF)"},
+		{"off", "&_pragma=synchronous(OFF)"},
+		{"production", ""},
+		{"fullfsync", "&_pragma=fullfsync(1)"},
+	} {
+		got, err := testSyncPragmas(c.in)
+		if err != nil || got != c.want {
+			t.Errorf("testSyncPragmas(%q) = %q, %v; want %q", c.in, got, err, c.want)
+		}
+	}
+	_, err := testSyncPragmas("bogus")
+	if err == nil {
+		t.Fatal("testSyncPragmas(bogus) accepted")
+	}
+	for _, w := range []string{"off", "production", "fullfsync", `"bogus"`} {
+		if !strings.Contains(err.Error(), w) {
+			t.Errorf("error %q lacks %q", err, w)
+		}
 	}
 }
 

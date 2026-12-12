@@ -19,12 +19,15 @@ const restartRequiredMessage = "agentbus upgrade (phase final): this server is s
 // It fails open, like the other middleware: a tools/call whose parameters are
 // not *mcp.CallToolParamsRaw, or whose refusal cannot be marshaled, goes to
 // the next handler, as does every other method.
+// marshalRefusal is json.Marshal; a test replaces it to fail the refusal.
+var marshalRefusal = json.Marshal
+
 func refuseWhenDrained(b *bus.Bus) mcp.Middleware {
 	return func(next mcp.MethodHandler) mcp.MethodHandler {
 		return func(ctx context.Context, method string, req mcp.Request) (mcp.Result, error) {
 			if method == "tools/call" {
 				if p, ok := req.GetParams().(*mcp.CallToolParamsRaw); ok && p.Name != "receive" && b.Drained() {
-					text, err := json.Marshal(map[string]any{"code": "restart_required", "message": restartRequiredMessage, "retryable": false})
+					text, err := marshalRefusal(map[string]any{"code": "restart_required", "message": restartRequiredMessage, "retryable": false})
 					if err == nil {
 						return &mcp.CallToolResult{IsError: true, Content: []mcp.Content{&mcp.TextContent{Text: string(text)}}}, nil
 					}

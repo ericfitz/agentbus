@@ -73,3 +73,18 @@ func TestAfterRunReexecFailureIsReported(t *testing.T) {
 		t.Fatalf("afterRun = %v", err)
 	}
 }
+
+// TestAfterRunLogsCloseErrorWhenRestartSucceeds: the close error is logged
+// even when the restart call returns nil.
+func TestAfterRunLogsCloseErrorWhenRestartSucceeds(t *testing.T) {
+	log, logs, calls, fn := afterRunFixture()
+	if err := afterRun(Model{reexec: "/x"}, nil, errors.New("close boom"), log, fn); err != nil {
+		t.Fatalf("afterRun = %v, want nil", err)
+	}
+	if len(*calls) != 1 {
+		t.Fatalf("reexec calls = %v, want one", *calls)
+	}
+	if out := logs.String(); !strings.Contains(out, "closing the bus failed") {
+		t.Fatalf("log = %q, want \"closing the bus failed\"", out)
+	}
+}

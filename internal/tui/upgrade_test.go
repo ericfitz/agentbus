@@ -736,3 +736,46 @@ func TestUpgradeLongReplyTruncated(t *testing.T) {
 		t.Fatalf("long reply not truncated with sender and state kept:\n%s", v)
 	}
 }
+
+// A dismissed final screen stays dismissed for its drain ID; a new drain that
+// drained enters it again.
+func TestFinalSeenSuppressesOnlyTheDismissedDrain(t *testing.T) {
+	f := newFixture(t)
+	f.m.mode = modeNormal
+	f.m.goos = "linux"
+	f.m.drained = func(int64) bool { return true }
+	final := func(id int64) statusMsg {
+		return statusMsg{st: bus.Status{Upgrade: bus.DrainStatus{ID: id, Phase: bus.DrainFinal, FinalAt: 100 + id}}, upgradeGen: f.m.upgradeGen}
+	}
+	f.send(final(1))
+	if f.m.mode != modeUpgradeFinal {
+		t.Fatalf("mode %v, want the final screen for drain 1", f.m.mode)
+	}
+	f.key("esc")
+	if f.m.mode != modeNormal {
+		t.Fatalf("esc: mode %v", f.m.mode)
+	}
+	f.send(final(1))
+	if f.m.mode != modeNormal {
+		t.Fatalf("mode %v: the final screen re-entered for the dismissed drain 1", f.m.mode)
+	}
+	f.send(final(2))
+	if f.m.mode != modeUpgradeFinal {
+		t.Fatalf("mode %v, want the final screen for the new drain 2", f.m.mode)
+	}
+}
+
+// A status message that carries no request number is older than any applied
+// one and is dropped (statusCmd always stamps from 1).
+func TestUnstampedStatusIsDropped(t *testing.T) {
+	f := newFixture(t)
+	f.m.mode = modeNormal
+	f.m.drained = func(int64) bool { return false }
+	fresh := f.m.statusCmd()().(statusMsg)
+	fresh.st.Upgrade = bus.DrainStatus{ID: 4, Phase: bus.DrainDraining}
+	f.send(fresh)
+	next, _ := f.m.Update(statusMsg{st: bus.Status{Upgrade: bus.DrainStatus{ID: 5, Phase: bus.DrainDraining}}, upgradeGen: f.m.upgradeGen})
+	if got := next.(Model).status.Upgrade.ID; got != 4 {
+		t.Fatalf("unstamped status applied: drain %d, want 4", got)
+	}
+}

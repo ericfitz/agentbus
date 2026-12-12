@@ -275,3 +275,36 @@ func TestRefuseWhenDrainedFallsThrough(t *testing.T) {
 		t.Fatalf("tools/list: calls=%d err=%v", calls, err)
 	}
 }
+
+// A refusal that cannot be marshaled goes to the next handler.
+func TestRefuseWhenDrainedMarshalFailureFallsThrough(t *testing.T) { // no t.Parallel: replaces a seam
+	saved := marshalRefusal
+	marshalRefusal = func(any) ([]byte, error) { return nil, errors.New("marshal boom") }
+	t.Cleanup(func() { marshalRefusal = saved })
+	cfg := config.Default()
+	cfg.DataDirectory = t.TempDir()
+	e := sessionAndBus(t, cfg)
+	reg, res := call(t, e.cs, "register", map[string]any{"name": "Sam"})
+	mustOK(t, reg, res)
+	if _, _, err := e.hb.StartDrain("1"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.hb.ForceDrain(); err != nil {
+		t.Fatal(err)
+	}
+	if !e.b.Drained() {
+		t.Fatal("setup: the server's bus is not drained")
+	}
+	want := &mcp.CallToolResult{}
+	var calls int
+	next := func(context.Context, string, mcp.Request) (mcp.Result, error) {
+		calls++
+		return want, nil
+	}
+	h := refuseWhenDrained(e.b)(next)
+	raw := &mcp.ServerRequest[*mcp.CallToolParamsRaw]{Params: &mcp.CallToolParamsRaw{Name: "send"}}
+	got, err := h(context.Background(), "tools/call", raw)
+	if err != nil || calls != 1 || got != mcp.Result(want) {
+		t.Fatalf("calls=%d err=%v got=%v, want next's result after one call", calls, err, got)
+	}
+}

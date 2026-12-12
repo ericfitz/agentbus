@@ -1106,6 +1106,25 @@ func TestFloorGuardExitCodes(t *testing.T) {
 	if r.code != 0 || r.stdout != "" || !strings.Contains(r.stderr, "still draining") {
 		t.Errorf("stop-hook: %+v, want exit 0, no stdout, the refusal on stderr", r)
 	}
+	// The other hooks never fail their harness either.
+	r = execBinData(t, dataDir(), in, 30*time.Second, "subagent-hook")
+	if r.code != 0 || r.stdout != "" || !strings.Contains(r.stderr, "still draining") {
+		t.Errorf("subagent-hook: %+v, want exit 0, no stdout, the refusal on stderr", r)
+	}
+	r = execBinData(t, dataDir(), in, 30*time.Second, "unpark")
+	if r.code != 0 || r.stdout != "" || r.stderr != "" {
+		t.Errorf("unpark: %+v, want exit 0 and nothing on either stream", r)
+	}
+	// identity falls back to the keyless line; the same hook on a bus nothing
+	// guards prints it.
+	wantLine := execBinData(t, t.TempDir(), in, 30*time.Second, "identity").stdout
+	if wantLine == "" || strings.Contains(wantLine, "upgrade is in progress") {
+		t.Fatalf("setup: keyless line %q", wantLine)
+	}
+	r = execBinData(t, dataDir(), in, 30*time.Second, "identity")
+	if r.code != 0 || r.stdout != wantLine || !strings.Contains(r.stderr, "still draining") {
+		t.Errorf("identity: %+v, want exit 0, stdout %q, the refusal on stderr", r, wantLine)
+	}
 }
 
 // stderrTrigger is a stderr sink that runs fn on its own goroutine the first
@@ -1167,7 +1186,7 @@ func TestWaitWaitsOutFloorGuard(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-	default:
+	case <-time.After(5 * time.Second):
 		t.Fatal("wait returned although the guard never lifted")
 	}
 	if n := strings.Count(se.String(), "still draining"); n != 1 {
@@ -1211,6 +1230,155 @@ func TestGuardExit(t *testing.T) {
 		}
 		if c.wantWarn && buf.String() != "agentbus: boom\n" {
 			t.Errorf("%s: stderr %q", c.name, buf.String())
+		}
+	}
+}
+
+// TestChildEnvironmentHasNoMarkerCI: the harness CLI that install starts does
+// not inherit the CI marker the termquery guard sets at init (#74).
+func TestChildEnvironmentHasNoMarkerCI(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the guard is off on Windows, and the stub is a shell script")
+	}
+	bin := testBinary(t)
+	stubDir := t.TempDir()
+	envOut := filepath.Join(t.TempDir(), "child-env")
+	stub := "#!/bin/sh\nenv > " + strconv.Quote(envOut) + "\nexit 0\n"
+	if err := os.WriteFile(filepath.Join(stubDir, "claude"), []byte(stub), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	home := t.TempDir()
+	var env []string
+	for _, e := range os.Environ() {
+		if !strings.HasPrefix(e, "CI=") && !strings.HasPrefix(e, "PATH=") {
+			env = append(env, e)
+		}
+	}
+	env = append(env, "PATH="+stubDir+string(os.PathListSeparator)+os.Getenv("PATH"),
+		"HOME="+home, "USERPROFILE="+home, "AGENTBUS_DATA_DIR="+filepath.Join(home, "data"))
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, bin, "install", "-harness", "claude")
+	cmd.Dir = home
+	cmd.Env = env
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("agentbus install -harness claude: %v\n%s", err, out)
+	}
+	got, err := os.ReadFile(envOut)
+	if err != nil {
+		t.Fatalf("the stub claude never ran: %v\n%s", err, out)
+	}
+	if len(got) == 0 {
+		t.Fatal("the stub claude recorded no environment")
+	}
+	for _, line := range strings.Split(string(got), "\n") {
+		if line == "CI=agentbus-termquery" {
+			t.Fatal("the child inherited the marker CI=agentbus-termquery")
+		}
+	}
+}
+
+// TestNoTerminalQueryInTUI: agentbus tui on a terminal that answers nothing
+// starts, takes q and exits without asking the terminal for its colors or
+// cursor position (issue #74).
+func TestNoTerminalQueryInTUI(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("no pty via script on Windows")
+	}
+	script, err := exec.LookPath("script")
+	if err != nil {
+		t.Skip("script not available")
+	}
+	bin := testBinary(t)
+	var cmd *exec.Cmd
+	switch runtime.GOOS {
+	case "linux":
+		cmd = exec.Command(script, "-qec", bin+" tui", "/dev/null")
+	case "darwin", "freebsd", "netbsd", "openbsd", "dragonfly":
+		cmd = exec.Command(script, "-q", "/dev/null", bin, "tui")
+	default:
+		t.Skipf("script syntax unknown on %s", runtime.GOOS)
+	}
+	home := t.TempDir()
+	var env []string
+	for _, e := range os.Environ() {
+		if !strings.HasPrefix(e, "CI=") { // with CI set the test passes without the fix
+			env = append(env, e)
+		}
+	}
+	cmd.Env = append(env, "TERM=xterm-256color", "HOME="+home, "USERPROFILE="+home,
+		"AGENTBUS_DATA_DIR="+filepath.Join(home, "data"))
+	in, err := cmd.StdinPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, err := cmd.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	var (
+		mu  sync.Mutex
+		buf bytes.Buffer
+	)
+	appeared := make(chan struct{})
+	readDone := make(chan struct{})
+	go func() {
+		defer close(readDone)
+		var once sync.Once
+		chunk := make([]byte, 4096)
+		for {
+			n, err := out.Read(chunk)
+			if n > 0 {
+				mu.Lock()
+				buf.Write(chunk[:n])
+				mu.Unlock()
+				once.Do(func() { close(appeared) })
+			}
+			if err != nil {
+				return
+			}
+		}
+	}()
+	waited := make(chan error, 1)
+	go func() {
+		<-readDone // Wait closes the pipe: read to EOF first
+		waited <- cmd.Wait()
+	}()
+	deadline := time.After(20 * time.Second)
+	kill := func(why string) {
+		_ = cmd.Process.Kill()
+		mu.Lock()
+		defer mu.Unlock()
+		t.Fatalf("%s; output %q", why, buf.String())
+	}
+	select {
+	case <-appeared:
+	case <-deadline:
+		kill("agentbus tui printed nothing within 20s")
+	}
+	// The TUI is drawn once output appears; keep sending q until it exits,
+	// since the first may arrive before the program reads input.
+	tick := time.NewTicker(200 * time.Millisecond)
+	defer tick.Stop()
+	for exited := false; !exited; {
+		select {
+		case <-waited:
+			exited = true
+		case <-tick.C:
+			_, _ = in.Write([]byte("q"))
+		case <-deadline:
+			kill("agentbus tui did not exit within 20s of output")
+		}
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	for _, q := range []string{"\x1b]11;?", "\x1b[6n"} {
+		if strings.Contains(buf.String(), q) {
+			t.Errorf("output contains terminal query %q: %q", q, buf.String())
 		}
 	}
 }

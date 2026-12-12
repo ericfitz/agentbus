@@ -522,7 +522,7 @@ func newServer(exit context.Context, b *bus.Bus, cfg config.Config, log *slog.Lo
 				// two zero Refs compare equal but say nothing.
 				if ho.Harness.Pid > 0 && ho.Harness == b.Harness() {
 					opts.Clear = ho.Source == "clear"
-					opts.ClearOnNewKey = noSourceSingleConversationCLI(harnessComm(b.Harness().Pid))
+					opts.ClearOnNewKey = ho.Source == "" && noSourceSingleConversationCLI(harnessComm(b.Harness().Pid))
 				} else if ho.Harness.Pid > 0 && b.Harness().Pid > 0 {
 					if harnessLogged.first(in.SessionKey) && log != nil {
 						log.Info(harnessMismatchMessage(ho.Harness, b.Harness()))

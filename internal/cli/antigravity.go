@@ -107,7 +107,13 @@ func IdentityAntigravity(cfg *config.Config, hi HookInput, ok bool, out, warn io
 		agyInject(out, upgradeHookLine)
 		return
 	}
-	if name, bound := bindSessionStart(b, h, hi.RootConversationID, cwd, hi.WorkspacePaths, hi.Source, warn); bound {
+	source := hi.Source
+	if source == "" && agyMultiConversation(hi) {
+		// Desktop and IDE hold several conversations: a new key is a new tab,
+		// not /clear (ADR 0036 amendment, ADR 0037 human decision 15).
+		source = "startup"
+	}
+	if name, bound := bindSessionStart(b, h, hi.RootConversationID, cwd, hi.WorkspacePaths, source, warn); bound {
 		agyInject(out, identityLineKeyed(name, hi.RootConversationID))
 	}
 }

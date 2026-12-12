@@ -28,6 +28,11 @@ type HookInput struct {
 	ExecutionNum       int      `json:"executionNum"`
 	InvocationNum      int      `json:"invocationNum"`
 
+	// TranscriptPath and ArtifactDirectoryPath name the Antigravity product
+	// directory (agyProduct). They are classified, never stored.
+	TranscriptPath        string `json:"transcriptPath"`
+	ArtifactDirectoryPath string `json:"artifactDirectoryPath"`
+
 	// Partial is set by ReadHookInput when a field of the wrong type was
 	// skipped. The Antigravity adapters, whose schema is fixed and whose
 	// executionNum gates a Stop, reject such input rather than read the

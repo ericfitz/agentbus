@@ -113,7 +113,9 @@ var harnessComm = func(pid int) string {
 
 // noSourceSingleConversationCLI reports whether comm is the Antigravity CLI
 // (agy), which holds one conversation per process and sends no SessionStart
-// source, so a new key from the same process means /clear or /new.
+// source, so a new key from the same process means /clear or /new. register
+// applies it only when the hook handoff has no source: Desktop and IDE
+// conversations are stored as startup (ADR 0036 amendment, issue #72).
 func noSourceSingleConversationCLI(comm string) bool {
 	base := strings.ToLower(filepath.Base(strings.ReplaceAll(comm, `\`, "/")))
 	base = strings.TrimSuffix(base, ".exe")

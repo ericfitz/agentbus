@@ -13,6 +13,11 @@
 
 ## Antigravity
 
+- A second conversation in Antigravity Desktop 2.0 or the IDE now gets its own
+  name and no longer takes over the first one's. agentbus tells the products
+  apart by the product directory in the hook's `transcriptPath` and
+  `artifactDirectoryPath`. `/clear` in the `agy` CLI is unchanged (#72).
+
 ## Fixes
 
 - After a canceled drain and a backward clock step, the next drain could miss a

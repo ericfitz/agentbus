@@ -1,6 +1,6 @@
 # ADR 0037: coordinated upgrade
 
-Status: Accepted for the decisions below marked "Human decisions" (approved by Eric 2026-12-09). The rulings were made while building the feature and are recorded as built; one open question is unresolved. Amends ADR 0035 (decision 7 is removed; decision 5 and rulings 1 and 4 are superseded for the upgrade to this release). Issue #66.
+Status: Accepted for the decisions below marked "Human decisions" (approved by Eric 2026-12-09). The rulings were made while building the feature and are recorded as built; no open question remains. Amends ADR 0035 (decision 7 is removed; decision 5 and rulings 1 and 4 are superseded for the upgrade to this release). Issue #66.
 
 ## Context
 
@@ -32,6 +32,7 @@ Beyond these ten, Eric also decided (2026-12-09, recorded in the design) that re
 12. **`--cancel` below the floor is refused.** It says to wait for the deadline or use `--force`; the builds still running send the final DMs on `--force`. There is no cancel that sends no notice.
 13. **A migration runs all its pending steps in one transaction** (#76, per-step guard): the guard is checked once under the write lock and a multi-step migration is all or nothing. This replaces one transaction per step.
 14. **#76.** `floorGuard` keeps failing open on an unknown phase. Every other item is fixed, or listed below with the reason it is not.
+15. **#72.** Hook stdin `transcriptPath` and `artifactDirectoryPath` name the product directory: `antigravity-cli/` (CLI), `antigravity/` (Desktop 2.0), `antigravity-ide/` (IDE). In a CLI-path process a new `conversationId` means `/clear`; in Desktop and IDE paths it is a new tab, not a clear. A missing or unrecognized path falls back to the guard from #68. #72 closes when the rule lands; a follow-up issue records a live Desktop or IDE payload when one is available.
 
 ### Proposed implementation rulings
 
@@ -78,12 +79,10 @@ Also as built, from review:
 
 ### Open questions
 
-These are not decided. No code in this release depends on them.
+None is open. Each entry names where it was decided.
 
 1. Decided: see human decision 10 and ruling 16 (issue #71).
-2. **`/clear` in `agy` versus a second tab in a shared host process (issue #72).** Nothing agentbus sees today tells `/clear` in the `agy` CLI from a second tab in a Desktop or IDE host whose process has the same name (the verification spike never ran Desktop or the IDE). This release adds the one guard provable from bus data: a process that already holds two or more keyed conversations never clears on a new key. The first-to-second-tab case is left as it was. Options:
-   - A. Leave it until a Desktop and IDE probe reports the host's process name and `clientInfo`, then write a rule from them;
-   - B. Stop treating a new key as `/clear` for a process named `agy`: a `/clear` in the CLI then registers a second name and leaves the first row to lapse.
+2. Decided: see human decision 15 and the amendment under ruling 3 of ADR 0036 (issue #72).
 
 ## Consequences
 

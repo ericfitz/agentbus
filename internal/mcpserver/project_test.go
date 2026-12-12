@@ -442,6 +442,26 @@ func TestRegisterClearOnNewKeyForAgy(t *testing.T) {
 	}
 }
 
+func TestRegisterNewKeyInMultiConversationHostIsNotClear(t *testing.T) {
+	start := repoDir(t, "repo", "")
+	t.Chdir(start)
+	e := newProjEnv(t)
+	old := harnessComm
+	harnessComm = func(int) string { return "agy" }
+	t.Cleanup(func() { harnessComm = old })
+	reg, res := call(t, e.cs, "register", map[string]any{"session_key": "K1", "name": "repo"})
+	mustOK(t, reg, res)
+	e.handoff(t, bus.HookHandoff{SessionKey: "K2", AuthorizedRoot: start, SuggestedName: "repo", Source: "startup", Harness: testHarness})
+	reg, res = call(t, e.cs, "register", map[string]any{"session_key": "K2"})
+	mustOK(t, reg, res)
+	if reg["as"] != "repo2" || e.count(t, "SELECT count(*) FROM sessions WHERE instr(sender,'/')=0") != 2 {
+		t.Fatalf("a Desktop or IDE conversation must get its own name: %v", reg)
+	}
+	if got := e.count(t, "SELECT count(*) FROM sessions WHERE sender='repo' AND session_key='K1'"); got != 1 {
+		t.Fatalf("repo must still hold K1, rows holding it: %d", got)
+	}
+}
+
 func TestPersistentValidatesBeforeMutating(t *testing.T) {
 	// Not inside any git repository: the directory has no .git above it.
 	bare := t.TempDir()

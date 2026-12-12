@@ -388,3 +388,42 @@ func TestAntigravityStopDuringDrain(t *testing.T) {
 		t.Fatalf("final: %q", got)
 	}
 }
+
+func TestIdentityAntigravityHandoffSourceByProduct(t *testing.T) {
+	e := newAgyEnv(t)
+	root := t.TempDir()
+	rec := cliPayload(t)
+	const (
+		desktop = "/u/.gemini/antigravity/transcript.jsonl"
+		ide     = "/u/.gemini/antigravity-ide/artifacts"
+	)
+	cases := []struct {
+		name string
+		mut  func(*HookInput)
+		want string
+	}{
+		{"desktop", func(h *HookInput) { h.TranscriptPath, h.ArtifactDirectoryPath = desktop, desktop }, "startup"},
+		{"ide", func(h *HookInput) { h.TranscriptPath, h.ArtifactDirectoryPath = ide, ide }, "startup"},
+		{"recorded cli payload", func(h *HookInput) {
+			h.TranscriptPath, h.ArtifactDirectoryPath = rec.TranscriptPath, rec.ArtifactDirectoryPath
+		}, ""},
+		{"no paths", func(*HookInput) {}, ""},
+		{"desktop with the harness's own source", func(h *HookInput) {
+			h.TranscriptPath, h.ArtifactDirectoryPath, h.Source = desktop, desktop, "clear"
+		}, "clear"},
+	}
+	for i, tc := range cases {
+		key := "PROD" + string(rune('A'+i))
+		hi := HookInput{HookEventName: "SessionStart", ConversationID: key, RootConversationID: key, Cwd: root, WorkspacePaths: []string{root}}
+		tc.mut(&hi)
+		var out, warn bytes.Buffer
+		IdentityAntigravity(&e.cfg, hi, true, &out, &warn)
+		h, found, err := e.b.HookHandoffFor(key)
+		if err != nil || !found {
+			t.Fatalf("%s: handoff found=%v err=%v warn=%q", tc.name, found, err, warn.String())
+		}
+		if h.Source != tc.want {
+			t.Errorf("%s: handoff source = %q, want %q", tc.name, h.Source, tc.want)
+		}
+	}
+}

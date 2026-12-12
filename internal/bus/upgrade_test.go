@@ -1889,6 +1889,11 @@ func TestClearOnBindingOnlyKeyChecksPredecessor(t *testing.T) {
 		{"predecessor not a participant, clear on new key", false, RegisterOptions{ClearOnNewKey: true}, true},
 		{"predecessor a participant", true, RegisterOptions{Clear: true}, false},
 		{"predecessor a participant, clear on new key", true, RegisterOptions{ClearOnNewKey: true}, false},
+		// During a drain a rename by a participant's key is refused even when it renames to the
+		// predecessor's name: drainGate checks `o.Name != sender && (o.Rename || !live)` before
+		// clearPredecessorIsParticipant. Pinned deliberately (#76).
+		{"predecessor a participant, clear with rename to its own name", true, RegisterOptions{Clear: true, Rename: true, Name: "alpha"}, true},
+		{"predecessor a participant, clear on new key with rename to its own name", true, RegisterOptions{ClearOnNewKey: true, Rename: true, Name: "alpha"}, true},
 		{"rename names another row", true, RegisterOptions{Clear: true, Rename: true}, true},
 	} {
 		t.Run(c.name, func(t *testing.T) {

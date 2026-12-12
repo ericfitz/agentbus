@@ -3,8 +3,10 @@ package bus
 import (
 	"database/sql"
 	"errors"
+	"os"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -299,5 +301,59 @@ func TestDrainControlSchema17Shape(t *testing.T) {
 	}
 	if r := drainRowOf(t, db); r.deadline > time.Now().UnixMilli() {
 		t.Fatalf("deadline not brought forward: %+v", r)
+	}
+}
+
+func TestFloorCurrent(t *testing.T) {
+	cfg := config.Default()
+	cfg.DataDirectory = t.TempDir()
+	b, err := Open(cfg, quietLog())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := b.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if !FloorCurrent(cfg) {
+		t.Fatal("a database Open created is at the current floor")
+	}
+	mustExec(t, rawDB(t, cfg), "DELETE FROM meta WHERE key='min_compatible_schema'")
+	if FloorCurrent(cfg) {
+		t.Fatal("a missing floor row is not current")
+	}
+	if FloorCurrent(drainingAtFloor16(t)) {
+		t.Fatal("floor 16 is below this build's floor")
+	}
+	empty := config.Default()
+	empty.DataDirectory = t.TempDir()
+	if FloorCurrent(empty) {
+		t.Fatal("a missing database is not current")
+	}
+	path := filepath.Join(empty.DataDirectory, "agentbus.db")
+	if _, err := os.Stat(path); !os.IsNotExist(err) {
+		t.Fatalf("FloorCurrent created the database file: %v", err)
+	}
+}
+
+func TestDsnFilePath(t *testing.T) {
+	win := runtime.GOOS == "windows"
+	tests := []struct {
+		name, dsn, unix, windows string
+	}{
+		{"unix absolute", "file:///home/e/agentbus.db?_txlock=immediate", "/home/e/agentbus.db", "/home/e/agentbus.db"},
+		{"unix path with colon", "file:///a:foo/agentbus.db", "/a:foo/agentbus.db", "a:foo/agentbus.db"},
+		{"windows drive", "file:///C:/Users/e/agentbus.db", "/C:/Users/e/agentbus.db", "C:/Users/e/agentbus.db"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			want := tc.unix
+			if win {
+				want = tc.windows
+			}
+			got, err := dsnFilePath(tc.dsn)
+			if err != nil || filepath.ToSlash(got) != filepath.ToSlash(want) {
+				t.Fatalf("dsnFilePath(%q) = %q, %v; want %q", tc.dsn, got, err, want)
+			}
+		})
 	}
 }

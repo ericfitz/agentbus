@@ -20,3 +20,5 @@
 - A migration of several steps is now all or nothing: every pending step runs
   in one transaction, and a failure in a later step rolls back the earlier ones
   (#76).
+- `agentbus wait` and `watch` no longer open the database twice at start, and
+  `install.ps1` is detected when `LocalAppData` is a link (#76).

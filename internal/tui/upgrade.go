@@ -207,9 +207,6 @@ func binaryTick() tea.Cmd {
 // dismissed, and leaves it when the drain is canceled.
 func (m *Model) checkFinal() tea.Cmd {
 	st := m.status.Upgrade
-	if st.FinalAt == 0 {
-		m.drainedFor, m.drainedIs = 0, false // canceled, or the next drain not yet final
-	}
 	if m.mode == modeUpgradeFinal {
 		if st.FinalAt == 0 {
 			m.mode = modeNormal
@@ -217,7 +214,7 @@ func (m *Model) checkFinal() tea.Cmd {
 		}
 		return nil
 	}
-	if st.FinalAt == 0 || st.ID == m.finalSeen || !m.drainedNow(st.ID) {
+	if st.FinalAt == 0 || st.ID == m.finalSeen || !m.drained(st.FinalAt) {
 		return nil
 	}
 	m.mode = modeUpgradeFinal
@@ -226,24 +223,6 @@ func (m *Model) checkFinal() tea.Cmd {
 		return nil // nothing to wait for (Windows), or no file to watch
 	}
 	return binaryTick()
-}
-
-// drainedNow is Bus.Drained for drain id, asked once per drain: after final
-// the answer cannot change (openedAt and final_at are fixed), and each ask
-// is a DB read on the UI goroutine. A new drain has a new ID and asks again;
-// FinalAt == 0 (cancel, or the next start) clears it in checkFinal. An error
-// answer (a busy read just as every participant restarts) is not cached: it
-// reads as false now and the next status asks again.
-func (m *Model) drainedNow(id int64) bool {
-	if m.drainedFor == id {
-		return m.drainedIs
-	}
-	d, err := m.drained()
-	if err != nil {
-		return false
-	}
-	m.drainedFor, m.drainedIs = id, d
-	return d
 }
 
 // versionCmd runs `<path> version` off the update loop; auto marks a check

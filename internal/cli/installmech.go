@@ -6,6 +6,8 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 )
 
 // InstallMechanism names how agentbus was installed and the command that
@@ -84,8 +86,16 @@ func (m InstallMechanism) Hint() string {
 // HintSentence is Hint with the first letter capitalized, for a sentence of
 // its own.
 func (m InstallMechanism) HintSentence() string {
-	h := m.Hint()
-	return strings.ToUpper(h[:1]) + h[1:]
+	return capitalizeFirst(m.Hint())
+}
+
+// capitalizeFirst upper-cases the first rune of s; "" stays "".
+func capitalizeFirst(s string) string {
+	r, n := utf8.DecodeRuneInString(s)
+	if n == 0 {
+		return s
+	}
+	return string(unicode.ToUpper(r)) + s[n:]
 }
 
 // CurrentInstall detects the mechanism of the running executable, with
@@ -99,7 +109,7 @@ func CurrentInstall() InstallMechanism {
 	return currentInstall(runtime.GOOS, exe, home, os.Getenv, filepath.EvalSymlinks)
 }
 
-// currentInstall resolves symlinks in exe, home and AGENTBUS_INSTALL_DIR with
+// currentInstall resolves symlinks in exe, home, AGENTBUS_INSTALL_DIR and LocalAppData with
 // eval (a path that cannot be resolved keeps its given form) so that a
 // symlinked home or install directory still matches.
 func currentInstall(goos, exe, home string, getenv func(string) string, eval func(string) (string, error)) InstallMechanism {
@@ -113,7 +123,7 @@ func currentInstall(goos, exe, home string, getenv func(string) string, eval fun
 		return p
 	}
 	env := func(k string) string {
-		if k == "AGENTBUS_INSTALL_DIR" {
+		if k == "AGENTBUS_INSTALL_DIR" || k == "LocalAppData" {
 			return resolve(getenv(k))
 		}
 		return getenv(k)

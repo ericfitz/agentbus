@@ -138,3 +138,34 @@ func TestCurrentInstallNeverPanics(t *testing.T) {
 		t.Fatal("CurrentInstall returned an empty name")
 	}
 }
+
+func TestCapitalizeFirst(t *testing.T) {
+	for in, want := range map[string]string{"": "", "run x": "Run x", "élan": "Élan", "Already": "Already", "1st": "1st"} {
+		if got := capitalizeFirst(in); got != want {
+			t.Errorf("capitalizeFirst(%q) = %q, want %q", in, got, want)
+		}
+	}
+	if got := (InstallMechanism{}).HintSentence(); got == "" || got[0] != 'S' {
+		t.Errorf("HintSentence = %q", got)
+	}
+}
+
+// LocalAppData reached through a link resolves like AGENTBUS_INSTALL_DIR.
+func TestCurrentInstallResolvesLocalAppData(t *testing.T) {
+	env := func(k string) string {
+		if k == "LocalAppData" {
+			return `C:\Users\u\AppData\Local`
+		}
+		return ""
+	}
+	eval := func(p string) (string, error) {
+		if p == `C:\Users\u\AppData\Local` {
+			return `D:\real\Local`, nil
+		}
+		return p, nil
+	}
+	exe := `D:\real\Local\Programs\agentbus\agentbus.exe`
+	if m := currentInstall("windows", exe, `C:\Users\u`, env, eval); m.Name != "install.ps1" {
+		t.Fatalf("got %+v, want install.ps1", m)
+	}
+}

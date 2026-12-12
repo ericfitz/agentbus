@@ -34,6 +34,9 @@ type (
 		// upgradeGen is Model.upgradeGen when the status was requested; an
 		// older one does not override the drain a later action reported.
 		upgradeGen int
+		// req numbers the request (Model.statusReq); within one generation an
+		// older request's result is dropped when a newer one was applied.
+		req int
 	}
 	historyMsg struct {
 		channel string

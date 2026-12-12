@@ -7,6 +7,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"runtime"
 	"time"
 
 	"github.com/ericfitz/agentbus/internal/config"
@@ -53,6 +54,32 @@ func OpenDrainControl(cfg config.Config) (*DrainControl, error) {
 	return &DrainControl{db: db}, nil
 }
 
+// FloorCurrent reports whether the database file exists and its stored
+// min_compatible_schema is at or above this build's, so no Open of this build
+// can be refused by the floor guard (the floor never goes down). It is false
+// for a missing file (which it does not create), a missing row or any read
+// error.
+func FloorCurrent(cfg config.Config) bool {
+	dsn, err := SQLiteDSN(cfg.DataDirectory)
+	if err != nil {
+		return false
+	}
+	path, err := dsnFilePath(dsn)
+	if err != nil {
+		return false
+	}
+	if _, err := os.Stat(path); err != nil {
+		return false // opening a missing file would create it
+	}
+	db, err := openDB(dsn)
+	if err != nil {
+		return false
+	}
+	defer func() { _ = db.Close() }()
+	floor, found, err := minCompatible(db)
+	return err == nil && found && floor >= minCompatibleSchema
+}
+
 // dsnFilePath returns the file path a "file:" DSN from SQLiteDSN names.
 func dsnFilePath(dsn string) (string, error) {
 	u, err := url.Parse(dsn)
@@ -61,7 +88,8 @@ func dsnFilePath(dsn string) (string, error) {
 	}
 	p := u.Path
 	// A Windows path is file:///C:/...; drop the slash sqliteURIPath added.
-	if len(p) >= 3 && p[0] == '/' && p[2] == ':' {
+	// Only on Windows: on a unix host /a:foo is an ordinary absolute path.
+	if runtime.GOOS == "windows" && len(p) >= 3 && p[0] == '/' && p[2] == ':' {
 		p = p[1:]
 	}
 	return filepath.FromSlash(p), nil

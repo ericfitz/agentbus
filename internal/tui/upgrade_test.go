@@ -668,68 +668,37 @@ func TestStaleStatusDoesNotOverrideDrainResult(t *testing.T) {
 	}
 }
 
-func TestDrainedAskedOncePerDrain(t *testing.T) {
+func TestCheckFinalUsesNoBusRead(t *testing.T) {
 	f := newFixture(t)
 	f.m.mode = modeNormal
-	// esc leaves the final screen only off Windows (there any key quits),
-	// so pin the platform: the fixture defaults to the host GOOS.
 	f.m.goos = "linux"
-	calls := 0
-	f.m.drained = func() (bool, error) { calls++; return true, nil }
-	final := func(id int64) {
-		f.send(statusMsg{st: bus.Status{Upgrade: bus.DrainStatus{ID: id, Phase: bus.DrainFinal, FinalAt: 5}}, upgradeGen: f.m.upgradeGen})
+	f.m.drained = func(finalAt int64) bool { return finalAt >= 100 }
+	f.send(statusMsg{st: bus.Status{Upgrade: bus.DrainStatus{ID: 1, Phase: bus.DrainFinal, FinalAt: 99}}, upgradeGen: f.m.upgradeGen})
+	if f.m.mode == modeUpgradeFinal {
+		t.Fatal("final screen for a final_at this process opened after")
 	}
-	for range 10 {
-		final(1)
-	}
-	if calls != 1 || f.m.mode != modeUpgradeFinal {
-		t.Fatalf("calls %d mode %v after ten statuses of one drain", calls, f.m.mode)
-	}
-	f.key("esc") // leave the final screen (dismisses drain 1)
-	final(2)
-	final(2)
-	if calls != 2 {
-		t.Fatalf("calls %d after a new drain ID, want 2", calls)
-	}
-	// Cancel (FinalAt 0) clears the answer; the same ID final again asks again.
-	f.send(statusMsg{st: bus.Status{}, upgradeGen: f.m.upgradeGen})
-	f.m.finalSeen = 0
-	final(2)
-	if calls != 3 {
-		t.Fatalf("calls %d after cancel then final, want 3", calls)
-	}
-	// An error-free false answer is cached too and keeps the final screen closed.
-	g := newFixture(t)
-	g.m.mode = modeNormal
-	n := 0
-	g.m.drained = func() (bool, error) { n++; return false, nil }
-	for range 5 {
-		g.send(statusMsg{st: bus.Status{Upgrade: bus.DrainStatus{ID: 3, Phase: bus.DrainFinal, FinalAt: 5}}})
-	}
-	if n != 1 || g.m.mode == modeUpgradeFinal {
-		t.Fatalf("false: calls %d mode %v", n, g.m.mode)
+	f.send(statusMsg{st: bus.Status{Upgrade: bus.DrainStatus{ID: 1, Phase: bus.DrainFinal, FinalAt: 100}}, upgradeGen: f.m.upgradeGen})
+	if f.m.mode != modeUpgradeFinal {
+		t.Fatalf("mode %v, want the final screen at FinalAt 100", f.m.mode)
 	}
 }
 
-func TestDrainedErrorNotCached(t *testing.T) {
+func TestOlderStatusResultIgnoredWithinOneGeneration(t *testing.T) {
 	f := newFixture(t)
 	f.m.mode = modeNormal
-	calls := 0
-	f.m.drained = func() (bool, error) {
-		calls++
-		if calls == 1 {
-			return false, errors.New("database is locked")
-		}
-		return true, nil
+	f.m.drained = func(int64) bool { return false }
+	gen := f.m.upgradeGen
+	first, second := f.m.statusCmd(), f.m.statusCmd() // requests 1 and 2 of this generation
+	older, newer := first().(statusMsg), second().(statusMsg)
+	older.st.Upgrade = bus.DrainStatus{ID: 9, Phase: bus.DrainDraining}
+	newer.st.Upgrade = bus.DrainStatus{ID: 9, Phase: bus.DrainFinal, FinalAt: 5}
+	if older.upgradeGen != gen || newer.upgradeGen != gen || newer.req <= older.req {
+		t.Fatalf("req stamps: older %d newer %d", older.req, newer.req)
 	}
-	st := bus.Status{Upgrade: bus.DrainStatus{ID: 4, Phase: bus.DrainFinal, FinalAt: 5}}
-	f.send(statusMsg{st: st})
-	if f.m.mode == modeUpgradeFinal {
-		t.Fatal("final screen on an errored answer")
-	}
-	f.send(statusMsg{st: st})
-	if calls != 2 || f.m.mode != modeUpgradeFinal {
-		t.Fatalf("calls %d mode %v: an error answer was cached", calls, f.m.mode)
+	f.send(newer)
+	f.send(older)
+	if f.m.status.Upgrade.Phase != bus.DrainFinal {
+		t.Fatalf("an older status overrode the newer one: %+v", f.m.status.Upgrade)
 	}
 }
 

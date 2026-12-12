@@ -486,3 +486,41 @@ func TestWaitIdentityAfterGuardIsTheSessionName(t *testing.T) {
 		t.Fatalf("after the guard: %q, %q, want Zed and SourceSession", name, source)
 	}
 }
+
+// countingGuardOpen replaces guardOpen with a counter around bus.Open.
+func countingGuardOpen(t *testing.T) *int {
+	t.Helper()
+	n := new(int)
+	prev := guardOpen
+	guardOpen = func(cfg config.Config, log *slog.Logger) (*bus.Bus, error) {
+		*n++
+		return prev(cfg, log)
+	}
+	t.Cleanup(func() { guardOpen = prev })
+	return n
+}
+
+func TestAwaitDrainGuardSkipsOpenWhenFloorIsCurrent(t *testing.T) {
+	fastPoll(t)
+	cfg := config.Default()
+	cfg.DataDirectory = t.TempDir()
+	b, err := bus.Open(cfg, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := b.Close(); err != nil {
+		t.Fatal(err)
+	}
+	opens := countingGuardOpen(t)
+	if err := AwaitDrainGuard(context.Background(), cfg, 0, io.Discard); err != nil || *opens != 0 {
+		t.Fatalf("current floor: err %v, guardOpen called %d times, want nil and 0", err, *opens)
+	}
+	// Below the floor the guard still opens, waits and migrates as before.
+	low := drainingAtFloor16(t, nil)
+	opens = countingGuardOpen(t)
+	warn := newGuardLift(low)
+	awaitLifted(t, low, warn)
+	if *opens < 2 || strings.Count(warn.String(), "still draining") != 1 {
+		t.Fatalf("below the floor: guardOpen called %d times, warn %q", *opens, warn.String())
+	}
+}

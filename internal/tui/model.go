@@ -145,15 +145,14 @@ type Model struct {
 		ch, title string
 		action    memAction
 	}
-	health     healthState
-	helpScroll int
-	upgrade    upgradeState
-	upgradeGen int                  // bumped by each start, force or cancel result; a status requested before it must not override it
-	drained    func() (bool, error) // Bus.DrainedErr, replaced in tests
-	// drainedFor is the drain ID drainedIs answers for (0: none yet).
-	drainedFor int64
-	drainedIs  bool
-	install    cli.InstallMechanism // how this agentbus was installed, for the upgrade overlay's hint
+	health        healthState
+	helpScroll    int
+	upgrade       upgradeState
+	upgradeGen    int                      // bumped by each start, force or cancel result; a status requested before it must not override it
+	drained       func(finalAt int64) bool // this process opened at or before finalAt; replaced in tests
+	statusReq     int                      // last statusCmd request number
+	statusApplied int                      // highest statusMsg.req recorded this far
+	install       cli.InstallMechanism     // how this agentbus was installed, for the upgrade overlay's hint
 	// The final phase: bin is the file this TUI started from (set by Run),
 	// finalSeen the drain ID already handled, reexec the path to restart on
 	// (set when the TUI quits to restart), goos runtime.GOOS (tests set it).
@@ -230,7 +229,7 @@ func New(c *client, th Theme) Model {
 		startedAt:    wallNow(),
 		install:      cli.CurrentInstall(),
 		goos:         runtime.GOOS,
-		drained:      func() (bool, error) { return c.b.DrainedErr() },
+		drained:      func(finalAt int64) bool { return finalAt > 0 && c.b.OpenedAt() <= finalAt },
 	}
 }
 
@@ -1419,6 +1418,13 @@ func (m *Model) onStatus(msg statusMsg) tea.Cmd {
 	if msg.err != nil {
 		return nil
 	}
+	// Requests are numbered from 1; req 0 is an unstamped message (tests).
+	if msg.req != 0 && msg.req < m.statusApplied {
+		return nil // a newer request's result was already applied
+	}
+	if msg.req > m.statusApplied {
+		m.statusApplied = msg.req
+	}
 	now := m.clock()
 	m.trackStatus(now, msg.st.EmbeddingBacklog, msg.st.Maintenance.IntervalSeconds)
 	prevUpgrade := m.status.Upgrade
@@ -1551,14 +1557,16 @@ func (m *Model) subscribeCmd(ch bus.Channel, from string) tea.Cmd {
 
 func (m *Model) statusCmd() tea.Cmd {
 	c, gen := m.c, m.upgradeGen
+	m.statusReq++
+	req := m.statusReq
 	return func() tea.Msg {
 		st, err := c.b.StatusReport()
 		if err != nil {
-			return statusMsg{st: st, err: err, upgradeGen: gen}
+			return statusMsg{st: st, err: err, upgradeGen: gen, req: req}
 		}
 		tags, err := c.b.TagSubscriptions(c.as)
 		board, berr := c.b.Board()
-		return statusMsg{st: st, tags: tags, err: err, board: board, boardErr: berr, upgradeGen: gen}
+		return statusMsg{st: st, tags: tags, err: err, board: board, boardErr: berr, upgradeGen: gen, req: req}
 	}
 }
 

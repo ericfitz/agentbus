@@ -54,6 +54,9 @@ var ErrWaitMismatch = errors.New("session belongs to another harness process")
 // session must be restarted.
 var ErrWaitRestart = errors.New("agentbus is upgrading or this build is too old")
 
+// guardOpen is the Open the guard polls with (a test seam).
+var guardOpen = bus.Open
+
 // AwaitDrainGuard blocks while Open refuses with bus.ErrUpgradeDraining (the
 // floor guard, ADR 0037 ruling 16): it opens and closes the bus every
 // bus.WaitPollInterval and prints the refusal to warn once. It returns nil as
@@ -61,8 +64,14 @@ var ErrWaitRestart = errors.New("agentbus is upgrading or this build is too old"
 // reports that one), ErrWaitTimeout when timeout > 0 runs out, and
 // ErrWaitReplaced when ctx ends. `agentbus wait` and `watch` call it before
 // they resolve an identity, because the identity lookup falls back to the
-// cwd name when Open fails.
+// cwd name when Open fails. It returns nil at once, without opening the bus,
+// when the stored floor is already this build's (bus.FloorCurrent): the guard
+// refuses only an Open that would raise the floor and the floor never goes
+// down. Below it the guard's own successful Open still does the migration.
 func AwaitDrainGuard(ctx context.Context, cfg config.Config, timeout time.Duration, warn io.Writer) error {
+	if bus.FloorCurrent(cfg) {
+		return nil
+	}
 	var expired <-chan time.Time
 	if timeout > 0 {
 		timer := time.NewTimer(timeout)
@@ -71,7 +80,7 @@ func AwaitDrainGuard(ctx context.Context, cfg config.Config, timeout time.Durati
 	}
 	warned := false
 	for {
-		b, err := bus.Open(cfg, slog.New(slog.NewTextHandler(io.Discard, nil)))
+		b, err := guardOpen(cfg, slog.New(slog.NewTextHandler(io.Discard, nil)))
 		if err == nil {
 			_ = b.Close()
 			return nil

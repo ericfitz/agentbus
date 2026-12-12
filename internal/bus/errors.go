@@ -95,3 +95,8 @@ func internal(err error) error {
 	}
 	return &Error{Code: "internal", Message: err.Error(), Retryable: true}
 }
+
+// ErrDrainMoved is DrainControl.Force's answer when the drain it named is no
+// longer draining: it ended, was canceled or replaced, or has moved on to its
+// final phase. There is no cancel on the control path.
+var ErrDrainMoved = errors.New("the upgrade drain is no longer draining")

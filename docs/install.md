@@ -209,8 +209,9 @@ final phase (or the deadline passes), then deliver the final message;
 `agentbus upgrade --status` and `--force` still work without migrating the
 database (force brings the deadline forward to now, and the agentbus processes
 still running then send the restart message), and `agentbus upgrade --cancel`
-is refused (cancel from the attached `agentbus upgrade`'s build or a running
-TUI still works). `agentbus tui` and plain `agentbus upgrade` are refused and
+is refused (cancel from the attached `agentbus upgrade`'s build still works, but
+after an early install `agentbus` on the path is the new build, so in practice
+only a TUI that is still running can cancel, from its upgrade view, `U` then `C` then `y`). `agentbus tui` and plain `agentbus upgrade` are refused and
 point to `agentbus upgrade --status`. No release raises the floor past
 schema 17 yet.
 

@@ -6,7 +6,9 @@
   brings the deadline forward to now, and the agentbus processes still running
   then send the restart message. `agentbus upgrade --cancel` from that build is
   refused, naming the deadline and `--force` (cancel from the attached
-  `agentbus upgrade`'s build or a running TUI still works). `agentbus tui` and
+  `agentbus upgrade`'s build still works, but after an early install `agentbus` on
+  the path is the new build, so in practice only a TUI that is still running can
+  cancel). `agentbus tui` and
   plain `agentbus upgrade` are refused and point to `agentbus upgrade --status`.
   This matters only once a release raises the compatibility floor past
   schema 17.
@@ -25,5 +27,5 @@
 - A migration of several steps is now all or nothing: every pending step runs
   in one transaction, and a failure in a later step rolls back the earlier ones
   (#76).
-- `agentbus wait` and `watch` no longer open the database twice at start, and
+- `agentbus wait` and `watch` no longer run a full open of the database twice at start, and
   `install.ps1` is detected when `LocalAppData` is a link (#76).

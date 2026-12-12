@@ -10,6 +10,12 @@
 
 **Spec:** `docs/superpowers/specs/2026-12-12-codex-wake-bridge-design.md` (approved by Eric, commit bed8a7e). Its decisions are frozen. Read it before any task.
 
+**Amendment (2026-12-12, Eric's answers after the first draft):**
+
+- **Human decision:** spike both mechanisms and prefer `codex queue`. Codex 0.177.3 has `codex queue --thread <THREAD> --message <TEXT> [--resume]` ("Queue a message for an existing session"). Task 1 tests it beside `turn/start`. If it passes, execution stops after Task 1: the spec is amended to shell out to `codex queue` with the fixed prompt, and Tasks 2 to 8 are re-planned. If it doesn't, Tasks 2 to 8 run as written.
+- **My call (not a human decision), confirmed acceptable by Eric:** a peer's automatic reply needs no mechanism of its own. The per-agent loop guard plus ordinary message semantics (own messages never wake; a handed-out batch doesn't count) give parity with the other harnesses.
+- Eric accepted that the spike thread loads the global hooks and may register on the real bus as `agentbus-wake-spike`, and that a custom `CODEX_HOME` is a documented limit.
+
 ## Global Constraints
 
 - Work lands directly on `main`, one commit per task, no push. Stage only the files the task names.
@@ -18,7 +24,7 @@
 - On Windows the bridge compiles but is off. No build tags: Unix-socket code compiles on Windows, the activation check refuses there, and tests that listen on a Unix socket skip there.
 - No new long-lived process, file or install step. No pidfile. The bridge never calls `GuardWaits` or `GuardUpgrade` on the shared bus.
 - The bridge never writes to the MCP stream, never blocks a tool call, and never acks or moves a cursor. `Bus.Wait` is its only read of messages.
-- Protocol methods the bridge may send: `initialize`, `initialized`, `thread/loaded/list`, `thread/read`, `turn/start`. Never `thread/resume`, `thread/start`, `turn/steer`, `turn/interrupt`, `codex exec resume` or `--last`.
+- Protocol methods the bridge may send: `initialize`, `initialized`, `thread/loaded/list`, `thread/read`, `turn/start`. Never `thread/resume`, `thread/start`, `turn/steer`, `turn/interrupt`, `codex exec resume` or `--last`. `codex queue` is run in Task 1 only, and only with the throwaway thread's id.
 - `turn/start` carries `threadId`, one text input and `turnTrigger`. No model, sandbox, approval or other parameter.
 - Wake text, fixed except for the name and counts: `Agentbus: N new message(s) for <as> on <channels>. Call receive (ack the previous batch) and handle what concerns you.` No subjects, senders or content.
 - Config key `codex_wake`, default `true`. Codex client name `codex-mcp-client`.
@@ -56,7 +62,7 @@
 
 ### Task 1: Spike against the real daemon (go/no-go)
 
-Nothing after this task starts until its findings say GO. The spike touches one thread only: a throwaway thread Eric opens for it. It never reads or writes another agent's thread.
+Nothing after this task starts until its findings are in. The spike tries two ways to start a turn, `turn/start` over the control socket and `codex queue`, and ends in one of three outcomes (Step 7): QUEUE (stop for a re-plan), TURN/START (Tasks 2 to 8 as written), or STOP. It touches one thread only: a throwaway thread Eric opens for it. It never reads or writes another agent's thread.
 
 **Files:**
 - Create: `internal/codexwake/spike/main.go`, `internal/codexwake/spike/main_test.go`
@@ -65,7 +71,7 @@ Nothing after this task starts until its findings say GO. The spike touches one 
 - Modify: `go.mod`, `go.sum`
 
 **Interfaces:**
-- Produces: Findings 1 to 9 (numbered as below) that Tasks 2, 3 and 8 cite; the recorded frames Task 2's tests compare against.
+- Produces: Findings 1 to 12 (numbered as below) that Tasks 2, 3 and 8 cite; the recorded frames Task 2's tests compare against.
 
 - [ ] **Step 1: MANUAL STEP FOR ERIC. Ask for it now, then continue with Steps 2 to 4 while waiting.**
 
@@ -75,7 +81,7 @@ Send Eric exactly this:
 >
 > `mkdir -p ~/agentbus-wake-spike && cd ~/agentbus-wake-spike && codex "Reply with the single word ready."`
 >
-> Accept the directory and hook trust prompts if Codex asks. Tell me when it shows "ready". I will ask you to type one more prompt in it later and to tell me what the TUI shows. Close it when I say the spike is done.
+> Accept the directory and hook trust prompts if Codex asks. Tell me when it shows "ready". I will ask you to type three more prompts in it, to tell me what the TUI shows each time, and near the end to close it and reopen it once. It may register on agentbus as `agentbus-wake-spike`; that is expected.
 
 Do not proceed to Step 5 without his reply. Do not use any other thread.
 
@@ -95,7 +101,8 @@ The tests run the recorder against a stub in the test file: an `http.Server` on 
 | `TestNoTurnStartWhenNotIdle` | with `-fire` and status `active`: no `turn/start`, error says "not idle" |
 | `TestOnlyAllowedMethodsSent` | methods the stub saw are a subset of `initialize, initialized, thread/list, thread/loaded/list, thread/read, turn/start` |
 | `TestFindsThreadByCwd` | no `-thread`: `thread/list` is sent with `{"cwd": DIR}`; two matches, or a match missing from `thread/loaded/list`, is an error |
-| `TestRecordsAndRedacts` | output is JSONL, first line `dir":"http"` with `url`, `status`, `responseHeaders`; the home path, user name, the real thread id and `userAgent` value do not appear anywhere in the file |
+| `TestRecordsUnloadedThreadReadOnly` | `-thread` naming a thread absent from the loaded list, no `-fire`: no error, the list and the `thread/read` reply are recorded; with `-fire`: an error and no `turn/start` |
+| `TestRecordsAndRedacts` | stderr has `thread: <real id>`; output is JSONL, first line `dir":"http"` with `url`, `status`, `responseHeaders`; the home path, user name, the real thread id and `userAgent` value do not appear anywhere in the file |
 
 - [ ] **Step 4: Implement the recorder, run the self-tests**
 
@@ -104,6 +111,7 @@ The tests run the recorder against a stub in the test file: an `http.Server` on 
 - Dial: `websocket.Dial(ctx, url, &websocket.DialOptions{HTTPClient: c})` where `c`'s `http.Transport.DialContext` dials `"unix"`, the socket path. `conn.SetReadLimit(16 << 20)`.
 - Sequence: `initialize` (`clientInfo` `{"name":"agentbus-spike","version":"0"}`), `initialized`, `thread/loaded/list`, then `thread/list` by cwd when `-thread` is absent, `thread/read` of the one thread, cwd check (`filepath.EvalSymlinks` on both sides), listen for `-listen`, then with `-fire`: `thread/read`, and only if `idle`, `turn/start` with text `Agentbus wake spike: reply with the single word ok.` and `"turnTrigger":"agentbus"`; then read `thread/read` once a second and record frames until the status has been `idle` for 10 s or 120 s pass.
 - Every frame both ways is one line `{"ms":N,"dir":"http|send|recv","frame":…}`. Redaction on write: home directory to `/home/user`, user name to `user`, the target thread id to `00000000-0000-7000-8000-000000000001`, other thread ids in `thread/loaded/list` to numbered fakes, `userAgent` to `redacted`.
+- The real target thread id is printed once on stderr (`thread: <id>`), never into the output file: Step 5 passes it to `codex queue`. With `-thread` and no `-fire`, a thread missing from `thread/loaded/list` is recorded, not an error (Step 5 uses that for the closed-TUI check); `-fire` still refuses it.
 
 Run: `go test ./internal/codexwake/spike/ -count=1`
 Expected: FAIL before the implementation (`run` undefined), PASS after. Keep the pass output: Step 5 shows it to Eric.
@@ -115,7 +123,10 @@ Tell Eric the self-test command and its result, then:
 1. Read-only pass: `go run ./internal/codexwake/spike -cwd ~/agentbus-wake-spike -out /tmp/abw-1.jsonl -listen 60s`, and ask Eric to type `Say hi.` in the throwaway TUI as soon as it starts. If the handshake fails, vary `-url` and the dial options until it succeeds and record what was needed. If the thread can't be found by cwd, ask Eric for the throwaway thread's session id and pass `-thread`; the cwd check still applies.
 2. Fire pass, once the TUI is idle again: the same command with `-fire -out internal/codexwake/testdata/spike-0.177.3.jsonl`. Ask Eric what the TUI showed: did the user message appear, and did the turn run and answer?
 3. If the throwaway thread registered on agentbus, park it first (`agentbus park -as <its name>`) and note whether its file under `<data_directory>/park/` is still there after the fire pass.
-4. Tell Eric the spike is done and he can close the thread.
+4. Queue on the idle thread. Take the thread id from the recorder's stderr; every `codex queue` below uses that id and no other. Start the recorder read-only (`-listen 90s -out /tmp/abw-q1.jsonl`), then run `codex queue --thread <id> --message "Agentbus queue spike 1: reply with the single word ok."`. Record its exit code and output. Ask Eric what the TUI showed. When the thread is idle again, repeat with `--resume` and `spike 2` in the message (`/tmp/abw-q2.jsonl`).
+5. Queue on a busy thread. Ask Eric to type `Run the shell command "sleep 45", then reply with the single word done.` While that turn runs, with the recorder listening (`-listen 120s -out /tmp/abw-q3.jsonl`), run `codex queue --thread <id> --message "Agentbus queue spike 3: reply with the single word ok."`. Ask Eric: did the message appear inside the running turn, as its own turn after "done", or not at all? Repeat once with `--resume` and `spike 4`.
+6. Queue with the TUI closed. Ask Eric to quit the throwaway Codex. Run the queue command with `spike 5` and no `--resume`, then the recorder read-only with `-thread <id> -listen 60s -out /tmp/abw-q5.jsonl`. Repeat with `--resume` and `spike 6`. Then ask Eric to reopen the thread (`cd ~/agentbus-wake-spike && codex resume`, picking it) and say whether the queued messages ran, and when.
+7. Tell Eric the spike is done and he can close the thread. Keep the `/tmp/abw-q*.jsonl` files out of the repository; the findings note quotes the lines it needs, redacted.
 
 - [ ] **Step 6: Snapshot the schema**
 
@@ -134,8 +145,17 @@ Run `codex app-server generate-json-schema --out "$(mktemp -d)"` and copy only t
 - Finding 7: `thread/read` reports `active` during a turn and `idle` after it, and how long after `turn/start` it first reads `active`.
 - Finding 8: any server-to-client request (a frame with both `id` and `method`) the spike connection received.
 - Finding 9: the park observation from Step 5.3, or "not observed".
+- Finding 10: `codex queue` on the idle TUI thread, without and with `--resume`: exit code and output, whether a turn started and how long after the command, and whether the TUI showed and ran it (Eric's words).
+- Finding 11: `codex queue` on the busy thread, without and with `--resume`: the message ran as its own turn after the running one, was injected into the running turn (steered), or was lost.
+- Finding 12: `codex queue` with the TUI closed, without and with `--resume`: the command's result, whether the thread became loaded or a turn ran with no TUI open, and what happened to the queued messages when Eric reopened the thread.
 
-**Go/no-go.** GO needs Findings 1, 2, 3, 5 and 7 to hold. **If the TUI doesn't show or run the turn started by the second client (Finding 5), stop: commit the spike and the note, report to Eric, and build nothing else.** Stop and report the same way if `thread/read` never reflects a running turn and no status notification arrives (no way to know the thread is idle), or if a turn blocked waiting for an answer on the spike connection (Finding 8). Finding 4 does not gate: the bridge polls `thread/read` either way and uses notifications only to react sooner.
+**Outcome QUEUE (preferred; Eric's decision).** One variant of `codex queue` (without or with `--resume`; say which) meets all three: on the idle TUI thread it starts a turn (Finding 10), the TUI shows and runs that turn (Finding 10), and on the busy thread the message runs as its own turn after the running one, neither steered nor lost (Finding 11). Extra no-go for that variant: it must not run a turn on a thread whose TUI is closed (Finding 12); a turn nobody sees fails it. **If a variant passes, stop after this task:** commit (Step 8), report Findings 10 to 12 to the coordinator, and start none of Tasks 2 to 8. The spec is then amended and those tasks re-planned.
+
+**Outcome TURN/START.** No queue variant passes, and the criteria below hold: Tasks 2 to 8 run as written. The findings note says which queue criterion failed.
+
+**Outcome STOP.** Neither passes: commit, report to Eric, build nothing else.
+
+**Criteria for `turn/start`.** GO needs Findings 1, 2, 3, 5 and 7 to hold. **If the TUI doesn't show or run the turn started by the second client (Finding 5) and no queue variant passed, stop: commit the spike and the note, report to Eric, and build nothing else.** Stop and report the same way if `thread/read` never reflects a running turn and no status notification arrives (no way to know the thread is idle), or if a turn blocked waiting for an answer on the spike connection (Finding 8). Finding 4 does not gate: the bridge polls `thread/read` either way and uses notifications only to react sooner.
 
 - [ ] **Step 8: Read the recorded file for private data, then commit**
 
@@ -601,8 +621,8 @@ Expected: only skill and protocol text hashes or bodies change. Then `go test ./
 
 - Status: Accepted (approved by Eric 2026-12-12). Issue #77. Amends ADR 0012 ("Codex has no idle wake") for Codex with the app-server daemon.
 - Context: three sentences from the spec's Intent, and links to the spec, this plan and the findings note.
-- **Human decisions (Eric, 2026-12-12)**, labeled as such: (1) on by default, with an off switch (`codex_wake` and parking); this replaces the "Opt-in" acceptance criterion in issue #77's text. (2) The bridge runs inside each Codex thread's own `agentbus mcp` process.
-- **Implementation rulings (not human decisions)**: the spec's "My call" items (idle re-check before `turn/start`, loop guard, back off on `notLoaded`, spike first) and this plan's: values as built (settle, poll, grace, backoff, guard count); a successful `receive` is what clears the guard; a wake turn does not lift a park; `thread/read` polling is the status source and notifications only shorten the wait; the bridge never answers a server request; socket path lookup order; hand-written protocol structs with a schema snapshot.
+- **Human decisions (Eric, 2026-12-12)**, labeled as such: (1) on by default, with an off switch (`codex_wake` and parking); this replaces the "Opt-in" acceptance criterion in issue #77's text. (2) The bridge runs inside each Codex thread's own `agentbus mcp` process. (3) Spike both `turn/start` and `codex queue`, and prefer `codex queue` if it passes; this plan runs only because it did not, so the ADR says which criterion failed, citing Findings 10 to 12.
+- **Implementation rulings (not human decisions)**: the spec's "My call" items (idle re-check before `turn/start`, loop guard, back off on `notLoaded`, spike first) and this plan's: values as built (settle, poll, grace, backoff, guard count); a successful `receive` is what clears the guard; a wake turn does not lift a park; `thread/read` polling is the status source and notifications only shorten the wait; the bridge never answers a server request; socket path lookup order; hand-written protocol structs with a schema snapshot; a peer's automatic reply gets no mechanism of its own (the per-agent loop guard and ordinary message semantics, as on the other harnesses).
 - Consequences: one daemon connection per Codex thread; nothing on Windows or without the daemon; a custom `CODEX_HOME` that the MCP server's environment doesn't carry leaves the bridge off unless `codex` is on `PATH`; the wake appears in the transcript as a user message; the millisecond race with a human prompt is accepted.
 
 - [ ] **Step 5: Amend ADR 0012**

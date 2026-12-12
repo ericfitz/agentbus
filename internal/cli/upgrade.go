@@ -147,7 +147,8 @@ func liveWaits(dataDir string) int {
 
 // Upgrade runs `agentbus upgrade` in the mode o.Mode names. With no mode it
 // starts a drain or attaches to the one running, shows it until it ends, and
-// returns nil when it ends, ErrDrainCanceled when its drain is canceled or replaced, and ErrDetached when ctx is canceled (the drain continues).
+// returns nil when it ends, ErrDrainCanceled when its drain is canceled or
+// replaced, and ErrDetached when ctx is canceled (the drain continues).
 func Upgrade(ctx context.Context, o UpgradeOptions, out io.Writer) error {
 	b, err := bus.Open(o.Config, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	if err != nil {

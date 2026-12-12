@@ -17,7 +17,10 @@ var busyTimeoutMs = 5000
 
 // A call that met SQLITE_BUSY is attempted busyAttempts times in all, with
 // busyPauses between attempts. Each attempt still waits busyTimeoutMs inside
-// SQLite, so the worst case before an error is about 3 x 5 s + 0.2 s.
+// SQLite, so the worst case before an error is three waits of busyTimeoutMs
+// plus the pauses: about 15 s. Nothing can cut that short, because callers
+// pass context.Background() to Begin; threading a cancelable context through
+// the Bus methods is issue #79.
 const busyAttempts = 3
 
 var busyPauses = [busyAttempts - 1]time.Duration{50 * time.Millisecond, 150 * time.Millisecond}
@@ -45,6 +48,9 @@ func openDB(dsn string) (*sql.DB, error) {
 	return sql.OpenDB(&retryConnector{inner: inner}), nil
 }
 
+// retryConnector wraps the modernc connector. It needs no DriverContext:
+// driver.DriverContext is an interface of a Driver, sql.OpenDB takes the
+// connector directly, and nothing calls db.Driver().
 type retryConnector struct{ inner driver.Connector }
 
 func (c *retryConnector) Connect(ctx context.Context) (driver.Conn, error) {

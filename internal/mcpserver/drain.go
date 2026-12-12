@@ -13,15 +13,15 @@ import (
 // receive.
 const restartRequiredMessage = "agentbus upgrade (phase final): this server is shutting down. Restart your session or reconnect the agentbus MCP server (in Claude Code: /mcp), then register again with the same name and session_key."
 
+// marshalRefusal is json.Marshal; a test replaces it to fail the refusal.
+var marshalRefusal = json.Marshal
+
 // refuseWhenDrained answers every tool call except receive with
 // restart_required once this process is drained (a drain reached final since
 // it opened the bus). receive stays open so the final DM can be read.
 // It fails open, like the other middleware: a tools/call whose parameters are
 // not *mcp.CallToolParamsRaw, or whose refusal cannot be marshaled, goes to
 // the next handler, as does every other method.
-// marshalRefusal is json.Marshal; a test replaces it to fail the refusal.
-var marshalRefusal = json.Marshal
-
 func refuseWhenDrained(b *bus.Bus) mcp.Middleware {
 	return func(next mcp.MethodHandler) mcp.MethodHandler {
 		return func(ctx context.Context, method string, req mcp.Request) (mcp.Result, error) {

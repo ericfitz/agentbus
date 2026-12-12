@@ -662,8 +662,9 @@ func (b *Bus) ForceDrain() (DrainStatus, error) {
 
 // CancelDrain returns any phase to none and clears FinalAt, so no process
 // counts as drained. The cleared final_at is folded into started_at first, so
-// the drain clock stays monotonic. A notice goes to general and a DM to every participant,
-// live or not: one that left during the drain reads it when it returns.
+// the drain clock stays monotonic. A notice goes to general and a DM to every
+// participant, live or not: one that left during the drain reads it when it
+// returns.
 func (b *Bus) CancelDrain() (st DrainStatus, canceled bool, err error) {
 	canceled, err = b.cancelDrain()
 	if err != nil {

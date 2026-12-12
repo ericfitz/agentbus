@@ -11,16 +11,18 @@ import (
 	"unicode"
 )
 
-// migrations[v] upgrades a database at user_version v to v+1. Each step runs
-// inside one immediate write transaction with foreign keys off (a table
-// rebuild would otherwise cascade-delete embeddings), re-reads user_version
-// under the write lock so two processes starting together apply it once,
-// and stamps the new version before committing. The regular schema DDL
-// (CREATE ... IF NOT EXISTS) runs after migrate and recreates whatever a
-// rebuild dropped (indexes, triggers). An older binary opening the upgraded
-// file refuses it (ADR 0003 A6); every running old-binary session must be
-// restarted. Schema 17 is additive, but schema 16 processes are no longer
-// expected to keep working: min_compatible_schema is 17 (ADR 0037).
+// migrations[v] upgrades a database at user_version v to v+1. All pending
+// steps run inside one immediate write transaction with foreign keys off (a
+// table rebuild would otherwise cascade-delete embeddings), so a multi-step
+// migration is all or nothing (ADR 0037, human decision 13). The transaction
+// re-reads user_version under the write lock so two processes starting
+// together apply the steps once, and stamps each step's version before the one
+// commit. The regular schema DDL (CREATE ... IF NOT EXISTS) runs after migrate
+// and recreates whatever a rebuild dropped (indexes, triggers). An older
+// binary opening the upgraded file refuses it (ADR 0003 A6); every running
+// old-binary session must be restarted. Schema 17 is additive, but schema 16
+// processes are no longer expected to keep working: min_compatible_schema is
+// 17 (ADR 0037).
 var migrations = map[int]func(tx *sql.Tx) error{
 	1:  dropMessagesBytes,
 	2:  addTables,                               // message_tags (ADR 0009)

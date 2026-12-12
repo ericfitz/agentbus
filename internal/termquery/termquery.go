@@ -11,8 +11,10 @@
 // set, gets "dark" without a query, and Lip Gloss caches that for the life of
 // the process. So agentbus never learns the real background; the TUI sets
 // explicit, non-adaptive styles instead (composeStyles in internal/tui).
-// termenv's global output Profile is likewise frozen at Ascii, but agentbus
-// does not use it (TemplateFuncs only).
+// termenv's global output Profile is likewise frozen at Ascii. Outside tests
+// agentbus calls no termenv API (the tests pass termenv.ANSI to Lip Gloss's
+// SetColorProfile), and it never reads a color profile itself: the TUI's
+// colors are explicit values, not detected ones.
 //
 // Init-order rule: Go initializes packages in import-path order among those
 // whose imports are already initialized. This package imports only os and

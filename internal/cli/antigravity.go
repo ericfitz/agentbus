@@ -15,11 +15,12 @@ import (
 
 // Antigravity hook adapters (spec 4.3). Antigravity hooks resolve only by
 // session key (rootConversationId): no process or working-directory fallback
-// and no keyless-row check: a keyless row is one registered by a harness with
-// no session hook, and Antigravity has a session key (min_compatible_schema is
-// 17, so no pre-upgrade server exists). Any invalid, missing or malformed input prints nothing and
-// changes nothing. Diagnostics never contain stdin, subjects or message
-// bodies.
+// and no keyless-row check: a keyless row is one registered without a session
+// key (by a harness with no session hook, or by one whose hook did not run),
+// and Antigravity has a session key (min_compatible_schema is 17, so no
+// pre-upgrade server exists). Any invalid, missing or malformed input prints
+// nothing and changes nothing. Diagnostics never contain stdin, subjects or
+// message bodies.
 
 // agyInput reports whether hi is a well-formed event of the given name with
 // valid conversation ids, and whether it came from a subagent.

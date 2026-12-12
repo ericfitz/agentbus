@@ -57,7 +57,7 @@ type DrainOpenError struct {
 }
 
 func (e *DrainOpenError) Error() string {
-	return fmt.Sprintf("an agentbus upgrade is still draining (deadline %s) and this build would raise the database's compatibility floor from %d to %d, which would stop agents before they pause; it opens the database when the drain reaches its final phase. To end the wait now, force the drain from the agentbus upgrade or TUI that is already running.",
+	return fmt.Sprintf("an agentbus upgrade is still draining (deadline %s) and this build would raise the database's compatibility floor from %d to %d, which would stop agents before they pause; it opens the database when the drain reaches its final phase. agentbus upgrade --status shows the drain and --force ends the wait now.",
 		time.UnixMilli(e.DeadlineAt).Format("15:04:05"), e.Floor, e.NewFloor)
 }
 

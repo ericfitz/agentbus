@@ -506,3 +506,137 @@ func TestDrainDeadlineHiddenInFinal(t *testing.T) {
 		t.Fatalf("final summary: %q", got)
 	}
 }
+
+// scalarInt reads one integer from the bus database, bypassing Open.
+func scalarInt(t *testing.T, cfg config.Config, q string, args ...any) int64 {
+	t.Helper()
+	var n int64
+	if err := openRaw(t, cfg).QueryRow(q, args...).Scan(&n); err != nil {
+		t.Fatalf("%s: %v", q, err)
+	}
+	return n
+}
+
+func TestUpgradeStatusUnderFloorGuard(t *testing.T) {
+	cfg := drainingAtFloor16(t, nil)
+	out, err := upgradeOnce(t, cfg, "status")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"upgrade drain #1: draining", "pending  Sam", "read without migrating the database: this build opens it when the drain reaches final"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("output %q lacks %q", out, want)
+		}
+	}
+	if uv := scalarInt(t, cfg, "PRAGMA user_version"); uv != 16 {
+		t.Errorf("user_version = %d, want 16", uv)
+	}
+}
+
+func TestUpgradeForceUnderFloorGuard(t *testing.T) {
+	cfg := drainingAtFloor16(t, nil)
+	msgs := scalarInt(t, cfg, "SELECT count(*) FROM messages")
+	out, err := upgradeOnce(t, cfg, "force")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := "upgrade drain #1: deadline brought forward to now; running agents get the restart message within seconds"; !strings.Contains(out, want) {
+		t.Errorf("output %q lacks %q", out, want)
+	}
+	if d := scalarInt(t, cfg, "SELECT deadline_at FROM upgrade_drain WHERE id=1"); d > time.Now().UnixMilli() {
+		t.Errorf("deadline_at %d is still in the future", d)
+	}
+	if n := scalarInt(t, cfg, "SELECT count(*) FROM upgrade_drain WHERE id=1 AND phase='draining'"); n != 1 {
+		t.Error("phase is not draining")
+	}
+	if uv := scalarInt(t, cfg, "PRAGMA user_version"); uv != 16 {
+		t.Errorf("user_version = %d, want 16", uv)
+	}
+	if got := scalarInt(t, cfg, "SELECT count(*) FROM messages"); got != msgs {
+		t.Errorf("messages %d -> %d, want unchanged", msgs, got)
+	}
+}
+
+func TestUpgradeCancelRefusedUnderFloorGuard(t *testing.T) {
+	cfg := drainingAtFloor16(t, nil)
+	msgs := scalarInt(t, cfg, "SELECT count(*) FROM messages")
+	deadline := scalarInt(t, cfg, "SELECT deadline_at FROM upgrade_drain WHERE id=1")
+	out, err := upgradeOnce(t, cfg, "cancel")
+	if !errors.Is(err, ErrCancelBelowFloor) {
+		t.Fatalf("err = %v, want ErrCancelBelowFloor", err)
+	}
+	for _, want := range []string{"still draining", time.UnixMilli(deadline).Format("15:04:05"), "agentbus upgrade --force"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("error %q lacks %q", err, want)
+		}
+	}
+	if out != "" {
+		t.Errorf("output %q, want none", out)
+	}
+	if n := scalarInt(t, cfg, "SELECT count(*) FROM upgrade_drain WHERE id=1 AND phase='draining' AND deadline_at=?", deadline); n != 1 {
+		t.Error("the drain row changed")
+	}
+	if uv := scalarInt(t, cfg, "PRAGMA user_version"); uv != 16 {
+		t.Errorf("user_version = %d, want 16", uv)
+	}
+	if got := scalarInt(t, cfg, "SELECT count(*) FROM messages"); got != msgs {
+		t.Errorf("messages %d -> %d, want unchanged", msgs, got)
+	}
+}
+
+func TestUpgradeRunRefusedUnderFloorGuard(t *testing.T) {
+	cfg := drainingAtFloor16(t, nil)
+	out, err := upgradeOnce(t, cfg, "")
+	if !errors.Is(err, bus.ErrUpgradeDraining) {
+		t.Fatalf("err = %v, want ErrUpgradeDraining", err)
+	}
+	if !strings.Contains(err.Error(), "agentbus upgrade --status") || out != "" {
+		t.Errorf("err %q, out %q", err, out)
+	}
+}
+
+func TestUpgradeRejectsUnknownModeUnderFloorGuard(t *testing.T) {
+	cfg := drainingAtFloor16(t, nil)
+	if _, err := upgradeOnce(t, cfg, "bogus"); err == nil || errors.Is(err, ErrCancelBelowFloor) {
+		t.Fatalf("err = %v, want a refusal", err)
+	}
+	if uv := scalarInt(t, cfg, "PRAGMA user_version"); uv != 16 {
+		t.Errorf("user_version = %d, want 16", uv)
+	}
+}
+
+func TestUpgradeControlDrainMovedFallsBack(t *testing.T) {
+	cfg := drainingAtFloor16(t, nil)
+	o := upgradeOpts(cfg, "linux", homebrew)
+	o.Mode = "force"
+	o.beforeControl = func() {
+		rawExec(t, cfg, fmt.Sprintf("UPDATE upgrade_drain SET phase='final', final_at=%d WHERE id=1", time.Now().UnixMilli()))
+	}
+	var out bytes.Buffer
+	if err := Upgrade(ctxT(t), o, &out); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out.String(), "already final; nothing to force") {
+		t.Errorf("output %q", out.String())
+	}
+	if uv := scalarInt(t, cfg, "PRAGMA user_version"); uv != 17 {
+		t.Errorf("user_version = %d, want 17 (the ordinary path ran)", uv)
+	}
+
+	cfg = drainingAtFloor16(t, nil)
+	o = upgradeOpts(cfg, "linux", homebrew)
+	o.Mode = "status"
+	o.beforeControl = func() {
+		rawExec(t, cfg, fmt.Sprintf("UPDATE upgrade_drain SET phase='final', final_at=%d WHERE id=1", time.Now().UnixMilli()))
+	}
+	out.Reset()
+	if err := Upgrade(ctxT(t), o, &out); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(out.String(), "read without migrating") || !strings.Contains(out.String(), "upgrade drain #1: final") {
+		t.Errorf("status output %q", out.String())
+	}
+	if uv := scalarInt(t, cfg, "PRAGMA user_version"); uv != 17 {
+		t.Errorf("user_version = %d, want 17", uv)
+	}
+}

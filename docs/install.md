@@ -205,11 +205,14 @@ message on stderr, no block; the unpark hook prints nothing), and
 `agentbus wait` and `agentbus watch` keep retrying until the drain reaches its
 final phase (or the deadline passes), then deliver the final message;
 `agentbus wait`'s `-timeout` covers that time (`agentbus watch` has no
-`-timeout`). Other commands, including the new build's
-`agentbus upgrade --status`, `--force`, `--cancel` and `agentbus tui`, print
-the refusal and exit 1. To end the wait now, force
-the drain from the `agentbus upgrade` or TUI that is already running. No
-release raises the floor past schema 17 yet.
+`-timeout`). Other commands print the refusal and exit 1. From the new build,
+`agentbus upgrade --status` and `--force` still work without migrating the
+database (force brings the deadline forward to now, and the agentbus processes
+still running then send the restart message), and `agentbus upgrade --cancel`
+is refused (cancel from the attached `agentbus upgrade`'s build or a running
+TUI still works). `agentbus tui` and plain `agentbus upgrade` are refused and
+point to `agentbus upgrade --status`. No release raises the floor past
+schema 17 yet.
 
 **macOS and Linux.** The command prints the install command as soon as the
 drain starts (`brew upgrade agentbus`, or the `install.sh` one-liner; for an

@@ -1046,15 +1046,63 @@ func execRawData(dataDir string, stmts ...string) error {
 }
 
 func TestFloorGuardExitCodes(t *testing.T) {
-	dataDir := drainingFloor16Dir(t)
-	for _, args := range [][]string{{"status"}, {"upgrade", "-status"}, {"upgrade", "-force"}, {"upgrade", "-cancel"}} {
-		r := execBinData(t, dataDir, "", 30*time.Second, args...)
-		if r.code != 1 || !strings.Contains(r.stderr, "still draining") || r.stdout != "" {
-			t.Errorf("%v: %+v, want exit 1 and the refusal on stderr", args, r)
+	dataDir := func() string { return drainingFloor16Dir(t) }
+	scalar := func(dir, q string) int64 {
+		t.Helper()
+		dsn, err := bus.SQLiteDSN(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		db, err := sql.Open("sqlite", dsn)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = db.Close() }()
+		var n int64
+		if err := db.QueryRow(q).Scan(&n); err != nil {
+			t.Fatalf("%s: %v", q, err)
+		}
+		return n
+	}
+	for _, args := range [][]string{{"status"}, {"upgrade"}, {"tui"}} {
+		dir := dataDir()
+		r := execBinData(t, dir, "", 30*time.Second, args...)
+		if r.code != 1 || r.stdout != "" || !strings.Contains(r.stderr, "still draining") || !strings.Contains(r.stderr, "agentbus upgrade --status") {
+			t.Errorf("%v: %+v, want exit 1, no stdout, the refusal naming agentbus upgrade --status on stderr", args, r)
 		}
 	}
+	dir := dataDir()
+	r := execBinData(t, dir, "", 30*time.Second, "upgrade", "-status")
+	if r.code != 0 || !strings.Contains(r.stdout, "upgrade drain #1: draining") || !strings.Contains(r.stdout, "pending  Sam") {
+		t.Errorf("upgrade -status: %+v", r)
+	}
+	if uv := scalar(dir, "PRAGMA user_version"); uv != 16 {
+		t.Errorf("after -status user_version = %d, want 16", uv)
+	}
+	dir = dataDir()
+	r = execBinData(t, dir, "", 30*time.Second, "upgrade", "-force")
+	if r.code != 0 || !strings.Contains(r.stdout, "deadline brought forward") {
+		t.Errorf("upgrade -force: %+v", r)
+	}
+	if d := scalar(dir, "SELECT deadline_at FROM upgrade_drain WHERE id=1"); d > time.Now().UnixMilli() {
+		t.Errorf("after -force deadline_at %d is in the future", d)
+	}
+	if uv := scalar(dir, "PRAGMA user_version"); uv != 16 {
+		t.Errorf("after -force user_version = %d, want 16", uv)
+	}
+	dir = dataDir()
+	r = execBinData(t, dir, "", 30*time.Second, "upgrade", "-cancel")
+	if r.code != 1 || r.stdout != "" || !strings.Contains(r.stderr, "cannot cancel") || !strings.Contains(r.stderr, "agentbus upgrade --force") {
+		t.Errorf("upgrade -cancel: %+v, want exit 1 and the refusal naming --force", r)
+	}
+	if n := scalar(dir, "SELECT count(*) FROM upgrade_drain WHERE id=1 AND phase='draining'"); n != 1 {
+		t.Error("after -cancel the drain is not draining")
+	}
+	if uv := scalar(dir, "PRAGMA user_version"); uv != 16 {
+		t.Errorf("after -cancel user_version = %d, want 16", uv)
+	}
 	in := `{"cwd":` + strconv.Quote(t.TempDir()) + `}`
-	r := execBinData(t, dataDir, in, 30*time.Second, "stop-hook")
+	r = execBinData(t, dataDir(), in, 30*time.Second, "stop-hook")
 	if r.code != 0 || r.stdout != "" || !strings.Contains(r.stderr, "still draining") {
 		t.Errorf("stop-hook: %+v, want exit 0, no stdout, the refusal on stderr", r)
 	}

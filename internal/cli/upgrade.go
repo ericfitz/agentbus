@@ -25,7 +25,8 @@ type UpgradeOptions struct {
 	Install InstallMechanism
 	Poll    time.Duration // 1 s in main
 
-	beforePoll func() // test seam: called before each DrainStatus poll
+	beforePoll    func() // test seam: called before each DrainStatus poll
+	beforeControl func() // test seam: called after the refused Open, before OpenDrainControl
 }
 
 // ErrNoDrain is returned by --force when no drain is running (main exits 2).
@@ -41,6 +42,11 @@ var ErrDetached = errors.New("detached")
 // canceled, or replaced by another drain; main exits 6 so
 // `agentbus upgrade && <install>` does not go on.
 var ErrDrainCanceled = errors.New("upgrade drain canceled")
+
+// ErrCancelBelowFloor is returned by --cancel when this build's Open is
+// refused by the floor guard: a cancel cannot tell the agents without the
+// database migrating, and there is no cancel that sends no notice.
+var ErrCancelBelowFloor = errors.New("cannot cancel from this build while the upgrade is still draining")
 
 const noDrainLine = "no upgrade drain in progress"
 
@@ -145,10 +151,20 @@ func liveWaits(dataDir string) int {
 func Upgrade(ctx context.Context, o UpgradeOptions, out io.Writer) error {
 	b, err := bus.Open(o.Config, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	if err != nil {
-		return err
+		var de *bus.DrainOpenError
+		if !errors.As(err, &de) || !errors.Is(err, bus.ErrUpgradeDraining) {
+			return err
+		}
+		return upgradeBelowFloor(ctx, o, out, err, de)
 	}
 	defer func() { _ = b.Close() }()
+	return upgradeOpen(ctx, b, o, out)
+}
+
+// upgradeOpen runs the mode on an opened bus.
+func upgradeOpen(ctx context.Context, b *bus.Bus, o UpgradeOptions, out io.Writer) error {
 	s := &sticky{w: out}
+	var err error
 	switch o.Mode {
 	case "status":
 		err = upgradeStatus(b, o, s)
@@ -165,6 +181,71 @@ func Upgrade(ctx context.Context, o UpgradeOptions, out io.Writer) error {
 		return err
 	}
 	return s.err
+}
+
+// upgradeBelowFloor handles Open's refusal under the floor guard (ADR 0037
+// ruling 17): --status and --force read and shorten the drain without
+// migrating the database; --cancel is refused because only a migrated build
+// can send the cancellation notice; everything else gets the refusal.
+func upgradeBelowFloor(ctx context.Context, o UpgradeOptions, out io.Writer, refusal error, de *bus.DrainOpenError) error {
+	switch o.Mode {
+	case "cancel":
+		//nolint:staticcheck // the closing period is the specified wording (ADR 0037 ruling 17)
+		return fmt.Errorf("%w: it cannot tell the agents before it migrates the database. Wait for the deadline (%s) or run agentbus upgrade --force; the agentbus processes still running then send the restart message.",
+			ErrCancelBelowFloor, time.UnixMilli(de.DeadlineAt).Format("15:04:05"))
+	case "status", "force":
+	default:
+		return refusal // "" and any unknown mode
+	}
+	if o.beforeControl != nil {
+		o.beforeControl()
+	}
+	moved, err := upgradeControl(o, out)
+	if err != nil || !moved {
+		return err
+	}
+	// The drain left draining while this build looked: the ordinary path
+	// runs once, and its Open error, if any, is the answer.
+	b, err := bus.Open(o.Config, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	if err != nil {
+		return err
+	}
+	defer func() { _ = b.Close() }()
+	return upgradeOpen(ctx, b, o, out)
+}
+
+// upgradeControl runs --status or --force on the drain-control handle. moved
+// is true when the drain is not draining (any more), so the caller runs the
+// ordinary path.
+func upgradeControl(o UpgradeOptions, out io.Writer) (moved bool, err error) {
+	c, err := bus.OpenDrainControl(o.Config)
+	if err != nil {
+		return false, err
+	}
+	defer func() { _ = c.Close() }()
+	st, err := c.Status()
+	if err != nil {
+		return false, err
+	}
+	if st.Phase != bus.DrainDraining {
+		return true, nil
+	}
+	s := &sticky{w: out}
+	if o.Mode == "force" {
+		if err := c.Force(st.ID); errors.Is(err, bus.ErrDrainMoved) {
+			return true, nil
+		} else if err != nil {
+			return false, err
+		}
+		s.printf("upgrade drain #%d: deadline brought forward to now; running agents get the restart message within seconds\n", st.ID)
+		return false, s.err
+	}
+	s.printf("upgrade drain #%d: %s, started by build %s, %s\n", st.ID, st.Phase, st.StartedBuild, DrainDeadline(st, time.Now()))
+	if s.err == nil {
+		s.err = WriteDrainTable(s.w, st)
+	}
+	s.printf("read without migrating the database: this build opens it when the drain reaches final\n")
+	return false, s.err
 }
 
 // windowsWaiting reports whether a Windows drain still holds the old

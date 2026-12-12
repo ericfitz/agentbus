@@ -1,0 +1,16 @@
+## Coordinated upgrade
+
+- `agentbus upgrade --status` and `--force` work from a new build that cannot
+  open the database yet because a drain is still `draining` (#75, ADR 0037).
+  They read and shorten the drain without migrating the database: `--force`
+  brings the deadline forward to now, and the agentbus processes still running
+  then send the restart message. `agentbus upgrade --cancel` from that build is
+  refused, naming the deadline and `--force` (cancel from the attached
+  `agentbus upgrade`'s build or a running TUI still works). `agentbus tui` and
+  plain `agentbus upgrade` are refused and point to `agentbus upgrade --status`.
+  This matters only once a release raises the compatibility floor past
+  schema 17.
+
+## Antigravity
+
+## Fixes

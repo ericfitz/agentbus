@@ -49,7 +49,11 @@ var migrations = map[int]func(tx *sql.Tx) error{
 // the step itself has nothing to do beyond stamping the version.
 func addTables(*sql.Tx) error { return nil }
 
-// migrate brings db from user_version from up to schemaVersion.
+// migrate brings db from user_version from up to schemaVersion. Every pending
+// step runs in one transaction (ADR 0037 human decision 13): the floor guard
+// is checked once under the write lock, and a migration of several steps is
+// all or nothing. It starts from the user_version read under the lock, not
+// from the caller's earlier read, which another process may have advanced.
 func migrate(db *sql.DB, from int) error {
 	ctx := context.Background()
 	conn, err := db.Conn(ctx)
@@ -61,25 +65,6 @@ func migrate(db *sql.DB, from int) error {
 		return err
 	}
 	defer func() { _, _ = conn.ExecContext(ctx, "PRAGMA foreign_keys = ON") }()
-	for v := from; v < schemaVersion; v++ {
-		step, ok := migrations[v]
-		if !ok {
-			return fmt.Errorf("no migration from schema version %d", v)
-		}
-		if err := runMigration(ctx, conn, v, step); err != nil {
-			return fmt.Errorf("migrate schema version %d to %d: %w", v, v+1, err)
-		}
-	}
-	return nil
-}
-
-// migrateHook is a test seam: it is called with "enter" before a step's
-// transaction begins and with "locked" once the write lock is held. A test that
-// sets it must not call t.Parallel, and no parallel test may call Open while it
-// is set, because every Open that migrates calls it.
-var migrateHook = func(string) {}
-
-func runMigration(ctx context.Context, conn *sql.Conn, v int, step func(*sql.Tx) error) error {
 	migrateHook("enter")
 	tx, err := conn.BeginTx(ctx, nil)
 	if err != nil {
@@ -91,13 +76,35 @@ func runMigration(ctx context.Context, conn *sql.Conn, v int, step func(*sql.Tx)
 	if err := tx.QueryRow("PRAGMA user_version").Scan(&cur); err != nil {
 		return err
 	}
-	if cur != v {
+	if cur >= schemaVersion {
 		return nil // another process got here first
 	}
 	// A drain may have started while this process waited for the lock.
 	if err := floorGuard(tx, time.Now().UnixMilli()); err != nil {
 		return err
 	}
+	for v := cur; v < schemaVersion; v++ {
+		step, ok := migrations[v]
+		if !ok {
+			return fmt.Errorf("no migration from schema version %d", v)
+		}
+		if err := runStep(tx, v, step); err != nil {
+			return fmt.Errorf("migrate schema version %d to %d: %w", v, v+1, err)
+		}
+	}
+	return tx.Commit()
+}
+
+// migrateHook is a test seam: it is called with "enter" before the migration
+// transaction begins and with "locked" once the write lock is held, each once
+// per migrate. A test that sets it must not call t.Parallel, and no parallel
+// test may call Open while it is set, because every Open that migrates calls
+// it.
+var migrateHook = func(string) {}
+
+// runStep runs one step inside the migration transaction, checks foreign keys
+// and stamps the next user_version.
+func runStep(tx *sql.Tx, v int, step func(*sql.Tx) error) error {
 	if err := step(tx); err != nil {
 		return err
 	}
@@ -108,10 +115,8 @@ func runMigration(ctx context.Context, conn *sql.Conn, v int, step func(*sql.Tx)
 	if bad != 0 {
 		return fmt.Errorf("%d foreign key violation(s) after rebuild", bad)
 	}
-	if _, err := tx.Exec(fmt.Sprintf("PRAGMA user_version = %d", v+1)); err != nil {
-		return err
-	}
-	return tx.Commit()
+	_, err := tx.Exec(fmt.Sprintf("PRAGMA user_version = %d", v+1))
+	return err
 }
 
 // splitTagSets (schema 4 -> 5, #13) creates tag_subscription_tags and

@@ -17,3 +17,6 @@
 
 - After a canceled drain and a backward clock step, the next drain could miss a
   process it should stop. Cancel now keeps the drain clock monotonic (#76).
+- A migration of several steps is now all or nothing: every pending step runs
+  in one transaction, and a failure in a later step rolls back the earlier ones
+  (#76).

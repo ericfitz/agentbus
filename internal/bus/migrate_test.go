@@ -822,9 +822,10 @@ func TestMigrateV9AddsTagRanges(t *testing.T) {
 	}
 }
 
-// TestMigrateV9FailureLeavesV9AndRetries (#20): the step is one
-// transaction, so a failure after its writes leaves the file at v9 without
-// the columns, and the next open runs the step again and succeeds.
+// TestMigrateV9FailureLeavesV9AndRetries (#20): the migration is one
+// transaction (every pending step shares it, #76), so a failure after the
+// step's writes leaves the file at v9 without the columns, and the next open
+// runs the step again and succeeds.
 func TestMigrateV9FailureLeavesV9AndRetries(t *testing.T) {
 	cfg := shapeV9(t)
 	orig := migrations[9]
@@ -2083,4 +2084,42 @@ func TestSessionKeyUniqueIndex(t *testing.T) {
 	mustExec(t, b.db, ins, "A/child", "K")
 	mustExec(t, b.db, ins, "C", "")
 	mustExec(t, b.db, ins, "D", "")
+}
+
+// TestMigrateIsAtomicAcrossSteps (#76, ADR 0037 human decision 13): every
+// pending step runs in one transaction, so a failure in a later step rolls
+// back the earlier ones too. Not parallel: it replaces migrations[15] and
+// migrations[16].
+func TestMigrateIsAtomicAcrossSteps(t *testing.T) {
+	cfg := drainingAtFloor16(t)
+	db := rawDB(t, cfg)
+	setFloorState(t, db, 15, 17)
+	orig15, orig16 := migrations[15], migrations[16]
+	t.Cleanup(func() { migrations[15], migrations[16] = orig15, orig16 })
+	migrations[15] = func(tx *sql.Tx) error {
+		_, err := tx.Exec("CREATE TABLE half_done (x INTEGER)")
+		return err
+	}
+	migrations[16] = func(*sql.Tx) error { return errors.New("injected failure in the second step") }
+	err := openClose(t, cfg)
+	if err == nil || !strings.Contains(err.Error(), "migrate schema version 16 to 17") {
+		t.Fatalf("Open = %v, want a failure naming schema version 16 to 17", err)
+	}
+	if uv, _ := userVersionAndFloor(t, db); uv != 15 {
+		t.Fatalf("user_version = %d, want 15 (all steps rolled back)", uv)
+	}
+	var has int
+	if err := db.QueryRow("SELECT count(*) FROM sqlite_master WHERE name='half_done'").Scan(&has); err != nil || has != 0 {
+		t.Fatalf("half_done exists after a failed migration: %d, %v", has, err)
+	}
+	migrations[16] = func(*sql.Tx) error { return nil }
+	if err := openClose(t, cfg); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.QueryRow("SELECT count(*) FROM sqlite_master WHERE name='half_done'").Scan(&has); err != nil || has != 1 {
+		t.Fatalf("half_done after a successful migration: %d, %v", has, err)
+	}
+	if uv, _ := userVersionAndFloor(t, db); uv != 17 {
+		t.Fatalf("user_version = %d, want 17", uv)
+	}
 }

@@ -164,6 +164,41 @@ func TestFloorGuardUnderMigrationLock(t *testing.T) {
 	}
 }
 
+// TestFloorGuardCheckedOncePerMigration (#76, ADR 0037 human decision 13): the
+// guard runs under the write lock before any step, so a drain that starts
+// while a two-step migration waits keeps both steps from running. Not
+// parallel: it replaces migrateHook and migrations[15] and [16].
+func TestFloorGuardCheckedOncePerMigration(t *testing.T) {
+	cfg := drainingAtFloor16(t)
+	db := rawDB(t, cfg)
+	mustExec(t, db, "UPDATE upgrade_drain SET phase='none' WHERE id=1")
+	setFloorState(t, db, 15, 16)
+	orig15, orig16 := migrations[15], migrations[16]
+	t.Cleanup(func() { migrations[15], migrations[16] = orig15, orig16 })
+	migrations[15] = func(tx *sql.Tx) error {
+		_, err := tx.Exec("CREATE TABLE half_done (x INTEGER)")
+		return err
+	}
+	migrations[16] = func(*sql.Tx) error { return nil }
+	migrateHook = func(stage string) {
+		if stage == "enter" {
+			mustExec(t, db, "UPDATE upgrade_drain SET phase='draining' WHERE id=1")
+		}
+	}
+	t.Cleanup(func() { migrateHook = func(string) {} })
+	err := openClose(t, cfg)
+	if !errors.Is(err, ErrUpgradeDraining) {
+		t.Fatalf("Open = %v, want ErrUpgradeDraining", err)
+	}
+	var has int
+	if err := db.QueryRow("SELECT count(*) FROM sqlite_master WHERE name='half_done'").Scan(&has); err != nil || has != 0 {
+		t.Fatalf("half_done exists after a refused migration: %d, %v", has, err)
+	}
+	if uv, _ := userVersionAndFloor(t, db); uv != 15 {
+		t.Fatalf("user_version = %d, want 15", uv)
+	}
+}
+
 func TestFloorGuardNoDrainTable(t *testing.T) {
 	cfg := drainingAtFloor16(t)
 	db := rawDB(t, cfg)

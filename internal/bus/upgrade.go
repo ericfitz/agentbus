@@ -884,9 +884,9 @@ func (b *Bus) drainGate(tx *sql.Tx, o RegisterOptions, keyed bool) error {
 }
 
 // clearPredecessorIsParticipant reports whether a Clear or ClearOnNewKey
-// register of a key no live row holds would rekey a participant: registerKeyed
-// takes case 4 only when no row holds the key, and rekeys this process's
-// newest top-level row. False when a row holds the key, there is no
+// register of a key no top-level non-TUI row holds would rekey a participant:
+// registerKeyed takes case 4 only when no row holds the key, and rekeys this
+// process's newest top-level row. False when a row holds the key, there is no
 // predecessor, it is not a participant, or o.Rename names another row.
 func (b *Bus) clearPredecessorIsParticipant(tx *sql.Tx, o RegisterOptions) (bool, error) {
 	var held int

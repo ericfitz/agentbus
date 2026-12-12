@@ -48,9 +48,9 @@ func openDB(dsn string) (*sql.DB, error) {
 	return sql.OpenDB(&retryConnector{inner: inner}), nil
 }
 
-// retryConnector wraps the modernc connector. It needs no DriverContext:
-// driver.DriverContext is an interface of a Driver, sql.OpenDB takes the
-// connector directly, and nothing calls db.Driver().
+// retryConnector wraps the modernc connector. It implements no
+// driver.DriverContext: sql.OpenDB takes the connector directly, so nothing
+// calls OpenConnector or db.Driver().
 type retryConnector struct{ inner driver.Connector }
 
 func (c *retryConnector) Connect(ctx context.Context) (driver.Conn, error) {

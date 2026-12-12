@@ -357,3 +357,56 @@ func TestDsnFilePath(t *testing.T) {
 		})
 	}
 }
+
+// The file vanishes after the existence check: SQLite must refuse to create
+// it (mode=rw), not open a new empty database.
+func TestDrainControlOpenNeverCreatesTheFile(t *testing.T) {
+	old := statFile
+	statFile = func(string) (os.FileInfo, error) { return nil, nil }
+	t.Cleanup(func() { statFile = old })
+	cfg := config.Default()
+	cfg.DataDirectory = t.TempDir()
+	if c, err := OpenDrainControl(cfg); err == nil {
+		_ = c.Close()
+		t.Fatal("OpenDrainControl on a missing file: want an error")
+	}
+	if FloorCurrent(cfg) {
+		t.Fatal("FloorCurrent on a missing file: want false")
+	}
+	if m, _ := filepath.Glob(filepath.Join(cfg.DataDirectory, "agentbus.db*")); len(m) != 0 {
+		t.Fatalf("created %v", m)
+	}
+}
+
+func TestDrainControlStatusReadyGoneAndStrangers(t *testing.T) {
+	cfg := drainingAtFloor16(t)
+	db := rawDB(t, cfg)
+	mustExec(t, db, "UPDATE upgrade_participants SET ready_at=1234, ready_text='paused at step 3' WHERE sender='Sam'")
+	mustExec(t, db, "INSERT INTO upgrade_participants(sender, drain_dm_seq) VALUES('Gone', 2)")
+	now := time.Now().UnixMilli()
+	mustExec(t, db, "INSERT INTO sessions(sender, context, owner, heartbeat, registered_at) VALUES('Gone','repo','o',1,1)")
+	mustExec(t, db, "INSERT INTO sessions(sender, context, owner, heartbeat, registered_at) VALUES('Stranger','repo','o',?,?)", now, now)
+	c := openControl(t, cfg)
+	before := snapshot(t, db)
+	st, err := c.Status()
+	if err != nil {
+		t.Fatal(err)
+	}
+	byName := map[string]DrainParticipant{}
+	for _, p := range st.Participants {
+		byName[p.Sender] = p
+	}
+	t.Logf("status %+v", st)
+	if p := byName["Sam"]; !p.Ready || p.ReadyAt != 1234 || p.Reply != "paused at step 3" || !p.Live {
+		t.Errorf("Sam = %+v, want ready with reply", p)
+	}
+	if p, ok := byName["Gone"]; !ok || p.Live {
+		t.Errorf("Gone = %+v (found %v), want a participant that is not live", p, ok)
+	}
+	if st.LiveSessions != 2 {
+		t.Errorf("LiveSessions = %d, want 2 (Sam and the non-participant; Gone has lapsed)", st.LiveSessions)
+	}
+	if after := snapshot(t, db); after != before {
+		t.Errorf("snapshot changed")
+	}
+}

@@ -35,10 +35,10 @@ func OpenDrainControl(cfg config.Config) (*DrainControl, error) {
 	if err != nil {
 		return nil, err
 	}
-	if _, err := os.Stat(path); err != nil {
+	if _, err := statFile(path); err != nil {
 		return nil, fmt.Errorf("no agentbus database to control: %w", err)
 	}
-	db, err := openDB(dsn)
+	db, err := openDB(dsn + noCreateMode)
 	if err != nil {
 		return nil, err
 	}
@@ -68,10 +68,10 @@ func FloorCurrent(cfg config.Config) bool {
 	if err != nil {
 		return false
 	}
-	if _, err := os.Stat(path); err != nil {
-		return false // opening a missing file would create it
+	if _, err := statFile(path); err != nil {
+		return false // a clear answer without opening
 	}
-	db, err := openDB(dsn)
+	db, err := openDB(dsn + noCreateMode)
 	if err != nil {
 		return false
 	}
@@ -79,6 +79,15 @@ func FloorCurrent(cfg config.Config) bool {
 	floor, found, err := minCompatible(db)
 	return err == nil && found && floor >= minCompatibleSchema
 }
+
+// noCreateMode makes SQLite open an existing file read-write and never create
+// one, so a file removed after the Stat check is an open error, not a new
+// empty database.
+const noCreateMode = "&mode=rw"
+
+// statFile is os.Stat; a test replaces it to simulate the file vanishing
+// between the check and the open.
+var statFile = os.Stat
 
 // dsnFilePath returns the file path a "file:" DSN from SQLiteDSN names.
 func dsnFilePath(dsn string) (string, error) {

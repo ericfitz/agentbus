@@ -625,3 +625,63 @@ func TestUpgradeControlDrainMovedFallsBack(t *testing.T) {
 		t.Errorf("user_version = %d, want 17", uv)
 	}
 }
+
+// A second sequential --force is no longer refused by the floor guard (the
+// first run moved the deadline to now), so it takes the ordinary path and
+// migrates: "already final" with a live participant, ErrNoDrain without one.
+func TestUpgradeForceTwiceUnderFloorGuard(t *testing.T) {
+	t.Run("live participant", func(t *testing.T) {
+		cfg := drainingAtFloor16(t, nil)
+		out, err := upgradeOnce(t, cfg, "force")
+		if err != nil || !strings.Contains(out, "deadline brought forward to now") {
+			t.Fatalf("first force: out %q err %v", out, err)
+		}
+		if uv := scalarInt(t, cfg, "PRAGMA user_version"); uv != 16 {
+			t.Fatalf("user_version after the first force = %d, want 16", uv)
+		}
+		out, err = upgradeOnce(t, cfg, "force")
+		if err != nil || !strings.Contains(out, "already final; nothing to force") {
+			t.Fatalf("second force: out %q err %v", out, err)
+		}
+		if uv := scalarInt(t, cfg, "PRAGMA user_version"); uv != 17 {
+			t.Errorf("user_version after the second force = %d, want 17", uv)
+		}
+	})
+	t.Run("no live participant", func(t *testing.T) {
+		cfg := drainingAtFloor16(t, nil)
+		if out, err := upgradeOnce(t, cfg, "force"); err != nil {
+			t.Fatalf("first force: out %q err %v", out, err)
+		}
+		rawExec(t, cfg, "DELETE FROM upgrade_participants", "DELETE FROM sessions")
+		out, err := upgradeOnce(t, cfg, "force")
+		if !errors.Is(err, ErrNoDrain) {
+			t.Fatalf("second force: out %q err %v, want ErrNoDrain", out, err)
+		}
+	})
+}
+
+// The drain moves after Status and before Force: Force returns
+// ErrDrainMoved and the ordinary path runs once.
+func TestUpgradeControlDrainMovesBetweenStatusAndForce(t *testing.T) {
+	cfg := drainingAtFloor16(t, nil)
+	o := upgradeOpts(cfg, "linux", homebrew)
+	o.Mode = "force"
+	calls := 0
+	o.betweenStatusAndForce = func() {
+		calls++
+		rawExec(t, cfg, fmt.Sprintf("UPDATE upgrade_drain SET phase='final', final_at=%d WHERE id=1", time.Now().UnixMilli()))
+	}
+	var out bytes.Buffer
+	if err := Upgrade(ctxT(t), o, &out); err != nil {
+		t.Fatal(err)
+	}
+	if calls != 1 || !strings.Contains(out.String(), "already final; nothing to force") {
+		t.Errorf("calls %d, output %q", calls, out.String())
+	}
+	if strings.Contains(out.String(), "brought forward") {
+		t.Errorf("Force wrote despite the move: %q", out.String())
+	}
+	if uv := scalarInt(t, cfg, "PRAGMA user_version"); uv != 17 {
+		t.Errorf("user_version = %d, want 17 (the ordinary path ran)", uv)
+	}
+}

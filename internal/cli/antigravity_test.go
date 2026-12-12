@@ -411,6 +411,12 @@ func TestIdentityAntigravityHandoffSourceByProduct(t *testing.T) {
 		{"desktop with the harness's own source", func(h *HookInput) {
 			h.TranscriptPath, h.ArtifactDirectoryPath, h.Source = desktop, desktop, "clear"
 		}, "clear"},
+		{"desktop with an unknown source", func(h *HookInput) {
+			h.TranscriptPath, h.ArtifactDirectoryPath, h.Source = desktop, desktop, "new"
+		}, "startup"},
+		{"cli with an unknown source", func(h *HookInput) {
+			h.TranscriptPath, h.ArtifactDirectoryPath, h.Source = rec.TranscriptPath, rec.ArtifactDirectoryPath, "new"
+		}, ""},
 	}
 	for i, tc := range cases {
 		key := "PROD" + string(rune('A'+i))

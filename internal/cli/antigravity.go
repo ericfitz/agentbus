@@ -108,6 +108,11 @@ func IdentityAntigravity(cfg *config.Config, hi HookInput, ok bool, out, warn io
 		return
 	}
 	source := hi.Source
+	switch source {
+	case "startup", "resume", "clear", "compact":
+	default:
+		source = "" // an unknown source is no source: classify by product
+	}
 	if source == "" && agyMultiConversation(hi) {
 		// Desktop and IDE hold several conversations: a new key is a new tab,
 		// not /clear (ADR 0036 amendment, ADR 0037 human decision 15).

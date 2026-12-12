@@ -25,8 +25,9 @@ type UpgradeOptions struct {
 	Install InstallMechanism
 	Poll    time.Duration // 1 s in main
 
-	beforePoll    func() // test seam: called before each DrainStatus poll
-	beforeControl func() // test seam: called after the refused Open, before OpenDrainControl
+	beforePoll            func() // test seam: called before each DrainStatus poll
+	betweenStatusAndForce func() // test seam: called after Status, before Force
+	beforeControl         func() // test seam: called after the refused Open, before OpenDrainControl
 }
 
 // ErrNoDrain is returned by --force when no drain is running (main exits 2).
@@ -233,6 +234,9 @@ func upgradeControl(o UpgradeOptions, out io.Writer) (moved bool, err error) {
 	}
 	s := &sticky{w: out}
 	if o.Mode == "force" {
+		if o.betweenStatusAndForce != nil {
+			o.betweenStatusAndForce()
+		}
 		if err := c.Force(st.ID); errors.Is(err, bus.ErrDrainMoved) {
 			return true, nil
 		} else if err != nil {

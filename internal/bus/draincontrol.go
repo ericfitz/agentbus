@@ -72,11 +72,14 @@ func (c *DrainControl) Close() error { return c.db.Close() }
 
 // Status reads the drain without advancing it. Live means the session's
 // heartbeat is within attachmentExpiryMs of now (no sleep/wake grace); Old is
-// always false.
+// always false. It is best effort: it reads the row, the live rows and the
+// participants, then the row again, and starts over when the drain id, phase
+// or final_at moved; after three straddled passes the last, possibly mixed,
+// result is returned (readDrainStatus does the same for a Bus).
 func (c *DrainControl) Status() (DrainStatus, error) {
 	var st DrainStatus
 	for range 3 {
-		r, err := readDrainRow(c.db)
+		r, err := scanDrainRow(c.db)
 		if err != nil {
 			return DrainStatus{}, err
 		}
@@ -90,27 +93,17 @@ func (c *DrainControl) Status() (DrainStatus, error) {
 			FinalAt: r.finalAt, EndedAt: r.endedAt, StartedBuild: r.build,
 			Participants: []DrainParticipant{}, LiveSessions: len(live),
 		}
-		rows, err := c.db.Query("SELECT sender, ready_at, ready_text FROM upgrade_participants ORDER BY sender")
+		parts, err := readParticipants(c.db)
 		if err != nil {
-			return DrainStatus{}, internal(err)
+			return DrainStatus{}, err
 		}
-		for rows.Next() {
-			var p partRow
-			if err := rows.Scan(&p.sender, &p.readyAt, &p.reply); err != nil {
-				_ = rows.Close()
-				return DrainStatus{}, internal(err)
-			}
+		for _, p := range parts {
 			st.Participants = append(st.Participants, DrainParticipant{
 				Sender: p.sender, Ready: p.readyAt > 0, ReadyAt: p.readyAt, Reply: p.reply,
 				Live: live[p.sender],
 			})
 		}
-		err = rows.Err()
-		_ = rows.Close()
-		if err != nil {
-			return DrainStatus{}, internal(err)
-		}
-		again, err := readDrainRow(c.db)
+		again, err := scanDrainRow(c.db)
 		if err != nil {
 			return DrainStatus{}, err
 		}

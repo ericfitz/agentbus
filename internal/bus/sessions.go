@@ -462,7 +462,7 @@ func registerRefusal(held, name string) *Error {
 // rows after the flip whatever the clock says, so a backward clock step
 // cannot make them old (ADR 0037 ruling 3). A read error is returned.
 func (b *Bus) registeredAtFor(q queryRower, now int64) (int64, error) {
-	r, err := readDrainRow(q)
+	r, err := b.readDrainRow(q)
 	if err != nil {
 		return 0, err
 	}

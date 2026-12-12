@@ -66,6 +66,10 @@ type Bus struct {
 	// afterDrainStatusRead is a test seam: readDrainStatus calls it after its
 	// third read, before the consistency check.
 	afterDrainStatusRead func()
+
+	// drainRowReads counts readDrainRow calls; a test reads its delta to pin
+	// how many drain-row reads one poll makes.
+	drainRowReads atomic.Int64
 	// remembered is the row this process last wrote for each name it
 	// registered, so it can put a swept row back (ADR 0022). Guarded by
 	// rememberedMu: Heartbeat runs on a background goroutine.
@@ -372,8 +376,10 @@ func Open(cfg config.Config, log *slog.Logger) (*Bus, error) {
 	}
 	// A process that opens once final_at is set opened after the flip, even
 	// if the clock has stepped back since (ADR 0037 ruling 3). A read error
-	// leaves openedAt as it is.
-	if r, err := readDrainRow(db); err == nil && r.finalAt > 0 {
+	// leaves openedAt as it is. The residual: a process that opened before the
+	// flip, with the clock then stepped back below its openedAt, is not
+	// drained; TestOpenedBeforeFlipWithClockBackIsNotDrained pins it.
+	if r, err := scanDrainRow(db); err == nil && r.finalAt > 0 {
 		b.openedAt = max(b.openedAt, r.finalAt+1)
 	}
 	return b, nil

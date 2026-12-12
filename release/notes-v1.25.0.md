@@ -14,3 +14,6 @@
 ## Antigravity
 
 ## Fixes
+
+- After a canceled drain and a backward clock step, the next drain could miss a
+  process it should stop. Cancel now keeps the drain clock monotonic (#76).

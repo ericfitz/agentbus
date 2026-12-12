@@ -1692,6 +1692,13 @@ func TestDrainExitDeliveredAfterTakeover(t *testing.T) {
 	if err != nil || !d || !dl || left <= 0 {
 		t.Fatalf("after takeover: drained=%v delivered=%v left=%v err=%v", d, dl, left, err)
 	}
+	var key, owner string
+	if err := b.db.QueryRow("SELECT session_key, owner FROM sessions WHERE sender='Sam'").Scan(&key, &owner); err != nil {
+		t.Fatal(err)
+	}
+	if key != "KT" || owner != nb.owner {
+		t.Fatalf("taken-over row: session_key=%q owner=%q, want KT and %q", key, owner, nb.owner)
+	}
 }
 
 // A final DM with final_dm_seq 0 was never recorded, so it counts as
@@ -1898,7 +1905,10 @@ func TestClearOnBindingOnlyKeyChecksPredecessor(t *testing.T) {
 				mustExec(t, a.db, "DELETE FROM upgrade_participants WHERE sender='alpha'")
 			}
 			o := c.opts
-			o.Name, o.Context, o.Resume, o.SessionKey = "ghost", "repo", true, "K9"
+			o.Context, o.Resume, o.SessionKey = "repo", true, "K9"
+			if o.Name == "" {
+				o.Name = "ghost"
+			}
 			reg, err := a.RegisterSession(o)
 			if c.refused {
 				wantUpgradeRefusal(t, err, DrainDraining)
@@ -1987,16 +1997,159 @@ func TestReadDrainStatusDoesNotMixDrains(t *testing.T) {
 	}
 }
 
-// One upgradeStop pass with no drain reads the drain row once.
-func TestUpgradeStopReadsDrainRowOnce(t *testing.T) {
-	b := newTestBus(t)
-	b.GuardUpgrade()
-	before := drainRowReads.Load()
-	if b.upgradeStop("repo") {
-		t.Fatal("no drain: must not stop")
+// One upgradeStop pass reads the drain row once per call site: advanceDrain's
+// read, plus readDrainStatus's read and its consistency re-read when the
+// phase needs the participants.
+func TestUpgradeStopDrainRowReadsPerPhase(t *testing.T) {
+	reads := func(b *Bus) int64 {
+		t.Helper()
+		before := b.drainRowReads.Load()
+		b.upgradeStop("Sam")
+		return b.drainRowReads.Load() - before
 	}
-	if n := drainRowReads.Load() - before; n != 1 {
-		t.Fatalf("drain row reads = %d, want 1", n)
+	t.Run("none", func(t *testing.T) {
+		b := newTestBus(t)
+		b.GuardUpgrade()
+		if n := reads(b); n != 1 {
+			t.Fatalf("drain row reads = %d, want 1", n)
+		}
+	})
+	t.Run("draining with a pending participant", func(t *testing.T) {
+		b := newTestBus(t)
+		agentOn(t, b.cfg, "Sam", "K1")
+		if _, _, err := b.StartDrain("1"); err != nil {
+			t.Fatal(err)
+		}
+		b.GuardUpgrade()
+		if n := reads(b); n != 3 {
+			t.Fatalf("drain row reads = %d, want 3", n)
+		}
+	})
+	t.Run("final with an old row", func(t *testing.T) {
+		b := newTestBus(t)
+		agentOn(t, b.cfg, "Sam", "K1")
+		if _, _, err := b.StartDrain("1"); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := b.ForceDrain(); err != nil {
+			t.Fatal(err)
+		}
+		b.GuardUpgrade()
+		if n := reads(b); n != 3 {
+			t.Fatalf("drain row reads = %d, want 3", n)
+		}
+	})
+}
+
+// The drain clock stays monotonic across a canceled drain (ADR 0037 ruling
+// 3): cancel folds final_at into started_at, so the next start and flip stay
+// above every process that clamped to the old final_at.
+func TestCancelKeepsDrainClockMonotonic(t *testing.T) {
+	t.Run("cancel from final", func(t *testing.T) {
+		b := newTestBus(t)
+		agentOn(t, b.cfg, "Sam", "K1")
+		if _, _, err := b.StartDrain("1"); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := b.ForceDrain(); err != nil {
+			t.Fatal(err)
+		}
+		f1 := time.Now().Add(time.Hour).UnixMilli() // the clock was ahead, then stepped back
+		mustExec(t, b.db, "UPDATE upgrade_drain SET final_at=? WHERE id=1", f1)
+		late := otherBus(t, b.cfg)
+		if late.OpenedAt() != f1+1 {
+			t.Fatalf("late.OpenedAt = %d, want %d", late.OpenedAt(), f1+1)
+		}
+		st, canceled, err := b.CancelDrain()
+		if err != nil || !canceled {
+			t.Fatalf("cancel: %v %v", canceled, err)
+		}
+		if st.FinalAt != 0 || st.EndedAt != 0 {
+			t.Fatalf("after cancel: FinalAt=%d EndedAt=%d, want 0 0", st.FinalAt, st.EndedAt)
+		}
+		st, started, err := b.StartDrain("2")
+		if err != nil || !started {
+			t.Fatalf("restart: %v %v", started, err)
+		}
+		if st.StartedAt < f1+1 {
+			t.Fatalf("StartedAt = %d, want >= %d", st.StartedAt, f1+1)
+		}
+		st, err = b.ForceDrain()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if st.FinalAt < f1+1 || !late.Drained() {
+			t.Fatalf("FinalAt = %d (want >= %d), late.Drained = %v", st.FinalAt, f1+1, late.Drained())
+		}
+	})
+	t.Run("cancel while draining", func(t *testing.T) {
+		b := newTestBus(t)
+		if _, _, err := b.StartDrain("1"); err != nil { // no participant: completes at once
+			t.Fatal(err)
+		}
+		f0 := time.Now().Add(time.Hour).UnixMilli()
+		mustExec(t, b.db, "UPDATE upgrade_drain SET final_at=? WHERE id=1", f0)
+		agentOn(t, b.cfg, "Sam", "K1")
+		st, started, err := b.StartDrain("2")
+		if err != nil || !started || st.StartedAt != f0+1 || st.Phase != DrainDraining {
+			t.Fatalf("second drain: %+v %v %v", st, started, err)
+		}
+		if _, canceled, err := b.CancelDrain(); err != nil || !canceled {
+			t.Fatalf("cancel: %v %v", canceled, err)
+		}
+		st, started, err = b.StartDrain("3")
+		if err != nil || !started {
+			t.Fatalf("third drain: %v %v", started, err)
+		}
+		if st.StartedAt <= f0 {
+			t.Fatalf("StartedAt = %d, want > %d", st.StartedAt, f0)
+		}
+	})
+}
+
+// Only final_at moving between the reads is a straddled pass too.
+func TestReadDrainStatusRetriesWhenOnlyFinalAtMoves(t *testing.T) {
+	b := newTestBus(t)
+	agentOn(t, b.cfg, "Sam", "K1")
+	if _, _, err := b.StartDrain("1"); err != nil {
+		t.Fatal(err)
+	}
+	st, err := b.ForceDrain()
+	if err != nil || st.Phase != DrainFinal {
+		t.Fatalf("%+v %v", st, err)
+	}
+	calls := 0
+	b.afterDrainStatusRead = func() {
+		calls++
+		if calls == 1 {
+			mustExec(t, b.db, "UPDATE upgrade_drain SET final_at = final_at + 5 WHERE id=1")
+		}
+	}
+	got, err := b.readDrainStatus()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if calls != 2 || got.FinalAt != st.FinalAt+5 {
+		t.Fatalf("seam ran %d times, FinalAt = %d, want 2 and %d", calls, got.FinalAt, st.FinalAt+5)
+	}
+}
+
+// The documented residual (ADR 0037 ruling 3): a process whose openedAt is
+// above the final_at that a stepped-back clock produced is not drained.
+func TestOpenedBeforeFlipWithClockBackIsNotDrained(t *testing.T) {
+	b := newTestBus(t)
+	a := agentOn(t, b.cfg, "Sam", "K1")
+	if _, _, err := b.StartDrain("1"); err != nil {
+		t.Fatal(err)
+	}
+	b.Now = func() time.Time { return time.Now().Add(-time.Hour) }
+	st, err := b.ForceDrain()
+	if err != nil || st.FinalAt == 0 {
+		t.Fatalf("%+v %v", st, err)
+	}
+	a.openedAt = st.FinalAt + 1
+	if a.Drained() {
+		t.Fatal("a process that opened above final_at must not count as drained")
 	}
 }
 

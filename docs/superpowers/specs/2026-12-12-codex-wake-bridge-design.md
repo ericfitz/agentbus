@@ -1,6 +1,9 @@
 # Codex wake bridge: design
 
-Issue: #77. Status: draft for Eric's approval. Date: 2026-12-12.
+Issue: #77. Status: approved by Eric 2026-12-12 (commit bed8a7e); amended
+2026-12-13 after the spike, which chose `codex queue` as the wake mechanism
+(findings: `2026-12-12-codex-wake-spike-findings.md`). Two open questions
+below await Eric. The text says which option it assumes for each.
 
 ## Intent
 
@@ -13,9 +16,11 @@ only at the end of its next turn, usually after a human prompts it. On
 arrived between 19:21Z and 20:18Z, and nothing happened until Eric prompted it.
 Agents waiting on a Codex agent stall.
 
-Codex 0.177.3 runs its threads inside a local app-server daemon that exposes a
-JSON-RPC protocol on a Unix control socket, including `turn/start`. Agentbus
-can use it to start the turn that Codex won't start by itself.
+Codex 0.177 runs its threads inside a local app-server daemon. The Codex CLI
+can queue a message for a thread on that daemon (`codex queue`), and the
+daemon runs the message as a turn. Agentbus runs that command to start the
+turn Codex won't start by itself, and reads the thread's status from the
+daemon's control socket to decide when.
 
 ## Goals
 
@@ -29,7 +34,8 @@ can use it to start the turn that Codex won't start by itself.
 ## Non-goals
 
 - Putting message content into Codex. The agent still calls `receive`.
-- Waking Codex threads whose `agentbus mcp` process is not running.
+- Waking Codex threads whose `agentbus mcp` process is not running. That
+  includes a thread the daemon has unloaded (Open question 1).
 - Replacing the Stop hook. Messages that arrive during a turn stay its job.
 - Windows named-pipe support for the daemon (later, if Codex offers it).
 
@@ -37,18 +43,88 @@ can use it to start the turn that Codex won't start by itself.
 
 - A wake loop: the woken turn's own messages, a peer's automatic reply, or a
   failed `receive` keep starting turns.
-- Injecting text into a running turn (`turn/start` on an active thread steers
-  that turn instead of starting a new one).
+- Injecting text into a running turn. `codex queue` doesn't: on a busy thread
+  the message runs as its own turn after the running one (Finding 11).
 - Duplicate turns for one burst of messages, or a turn per message.
-- A competing writer on a live thread (`codex exec resume`, `--last`).
+- A competing writer on a live thread: `codex exec resume`, `--last`, or
+  `codex queue --resume` aimed at a thread that the daemon doesn't have loaded
+  while another process may host it.
 - Acking or advancing cursors outside the agent's own `receive`.
 
-## Decisions made by Eric (2026-12-12)
+## Decisions made by Eric
 
-1. **Human decision:** on by default, with an off switch (config key and
-   parking).
-2. **Human decision:** the bridge runs inside each Codex thread's own
-   `agentbus mcp` process (approach 1 below).
+1. **Human decision (2026-12-12):** on by default, with an off switch (config
+   key and parking).
+2. **Human decision (2026-12-12):** the bridge runs inside each Codex thread's
+   own `agentbus mcp` process (approach 1 below).
+3. **Human decision (2026-12-12):** spike both `turn/start` and `codex queue`,
+   and prefer `codex queue` if it passes. It passed (Findings 10 and 11).
+4. **Human decision (2026-12-13):** the bridge wakes a Codex agent with
+   `codex queue --thread <id> --message <text> --resume`, always with
+   `--resume`. Reason: without `--resume`, on a thread the daemon has unloaded
+   (it unloads an idle thread about 60 s after the last client leaves), the
+   message is stored in Codex's queue store and no turn runs (Finding 12,
+   spike 7). With `--resume` the daemon reloads the thread and runs the turn
+   headless. The cost is a SessionStart (about 11 s against about 2 s), which
+   re-runs the agentbus register hook. On a busy thread a queued message runs
+   as its own turn after the current one (Finding 11). On an idle thread with
+   a TUI open, the TUI shows and runs it (Finding 10).
+
+## Open questions for Eric
+
+### Open question 1: who wakes a thread the daemon has unloaded?
+
+Decision 4's reason is to reach an unloaded thread. Under decision 2 the bridge
+lives in the thread's `agentbus mcp` process, and that process does not outlive
+the loaded thread. Evidence, 2026-12-13: the agentbus log lists eight
+`agentbus mcp` starts under the daemon since the daemon's own start, one of
+them at the moment spike 6's `--resume` reloaded the spike thread. The
+process table showed one of the eight still running, with one Codex TUI open.
+The exit itself was not timed against the unload.
+
+So when a thread is unloaded, no bridge is running for it, and nothing in this
+design runs `codex queue` for it. `--resume` is on every command, but here it
+only covers a thread that unloads between the bridge's status read and the
+command.
+
+- **Option A (this spec assumes it):** keep decision 2. A Codex agent is woken
+  while its thread is loaded: with a TUI open, or for about 60 s after the
+  last client leaves. After that it is offline like any closed session, and
+  its messages wait for the next session.
+- **Option B:** add a waker that outlives the thread (approach 2 or 3 below).
+  It needs its own design: a process to install or spawn and clean up, a
+  participant in the upgrade drain, and a new rule for who is woken, because
+  an identity whose MCP server has exited has no live session today and is not
+  woken. It reverses or extends decision 2.
+- **Recommendation:** A for #77, and a separate issue for B if closed
+  sessions should be woken.
+
+### Open question 2: does the bridge still read thread status from the daemon?
+
+`codex queue` is safe on a busy thread, so the idle check no longer prevents
+steering. The bridge could drop its daemon connection and only run the
+command.
+
+- **Option A (this spec assumes it):** keep a read-only connection
+  (`initialize`, `thread/loaded/list`, `thread/read`, and the
+  `thread/status/changed` notification) and fire only when the thread is
+  `idle`. "When it fires" stays as approved. Cost: a WebSocket client, a fake
+  daemon for the tests, and a dependency on the app-server protocol, which
+  was verified on 0.177.4 only.
+- **Option B:** no daemon connection; the bridge is `Bus.Wait` plus the
+  command. Much less code. It changes approved behavior in three ways:
+  1. A message that arrives mid-turn is queued, the Stop hook delivers it,
+     and the queued turn then runs with nothing to receive. Several arrivals
+     in one long turn stack that many stale turns. The duplicate-turn
+     anti-goal would have to be reworded.
+  2. The bridge can't tell whether the daemon hosts the thread. It needs a
+     replacement check (for example, that its parent process is the daemon),
+     or `codex queue --resume` may load a thread that another process hosts.
+  3. It needs new rules: arm only after the first successful `receive` that
+     follows a register, and allow one outstanding wake until the next
+     successful `receive`, with no timed re-wake, because a queued item
+     can't be cancelled. The loop guard below could then never trip.
+- **Recommendation:** A.
 
 ## Approaches considered
 
@@ -76,9 +152,12 @@ All of these hold, checked when the identity registers (and again when it
 re-registers or renames):
 
 - `codex_wake` is true in config.json (new key, default true).
+- Not Windows.
 - The MCP client is Codex (`clientInfo.name` is `codex-mcp-client`).
-- The registered row is top-level (no `/` in the name) and keyed: its session
-  key is a valid Codex thread id.
+- The registered row is top-level (no `/` in the name) and keyed, and its
+  session key is a Codex thread id (next section).
+- A `codex` binary that supports `codex queue` is found ("When `codex queue`
+  fails" below).
 - The daemon socket exists. Its path comes from `codex app-server daemon
   version` (`socketPath`, today `~/.codex/app-server-control/app-server-control.sock`).
   The builder decides whether to run that command once per process or read a
@@ -88,11 +167,24 @@ re-registers or renames):
 If any check fails, the bridge stays off for that process and logs one line at
 info level saying why. Nothing is shown to the agent.
 
-Session key and thread id: Codex passes its thread id as the hook's
-`session_id`, which becomes the session key (agentmesh-codex's key
+### How the bridge finds the thread id
+
+The thread id is the registered row's session key. Codex passes its thread id
+as the SessionStart hook's `session_id`, the hook hands it to the agent, and
+the agent passes it to `register` as `session_key` (agentmesh-codex's key
 `01a26b37-207a-77d2-b3c9-388a0ed1051e` is the thread it confirmed with
-`thread/loaded/list`). The bridge doesn't validate the format beyond
-`bus.ValidSessionKey`. Being in `thread/loaded/list` is the real check.
+`thread/loaded/list`). The bridge reads nothing else to find it: no `--last`,
+no lookup by directory, no thread name.
+
+`codex queue --thread` also accepts an exact session name, and
+`bus.ValidSessionKey` allows any 1-128 bytes of `[A-Za-z0-9_-]`, including a
+leading `-`. So the bridge requires the key to be a canonical lower-case UUID
+(8-4-4-4-12 hex digits) and stays off for anything else, with the reason
+`session key is not a Codex thread id`. A key that is a UUID but not this
+thread's fails the `thread/loaded/list` check. *(My call.)*
+
+A new session key on the same process (`/clear`, `/new`) restarts the bridge
+on the new thread. A keyless re-register stops it.
 
 ### Noticing messages
 
@@ -117,43 +209,126 @@ replied ready, in phase final, or for a row older than `final_at`.
 
 - Only when the thread's status is `idle`. Status comes from `thread/read`
   and `thread/status/changed` (`idle`, `active`, `notLoaded`,
-  `systemError`). `systemError` is never woken: log it once and wait for a
-  later `idle`.
-- Race with the user: a human can start a turn in the TUI between the idle
-  check and `turn/start`. The protocol has no expected-idle guard
-  (`TurnStartParams` has no such field, and the response carries only
-  `turn`). The bridge therefore calls `thread/read` immediately before
-  `turn/start` and fires only if the thread is still `idle`. The remaining
-  window of milliseconds is an accepted residual. If the returned `turn` shows
-  that an existing turn was steered (the same turn id as the one active
-  before), log a warning. *(My call.)*
-- One wake per idle period. After a `turn/start`, the bridge doesn't fire
-  again until it has seen the thread go active and then idle again, and the
-  agent still has messages it would be woken for.
+  `systemError`). The reason is no longer steering: it keeps mid-turn
+  messages the Stop hook's job and avoids a second, stale turn for them.
+  `systemError` and any status the bridge doesn't know are never woken: log
+  once and wait for a later `idle`.
+- Never at a thread the daemon reports `notLoaded` or doesn't list as
+  loaded, although `--resume` could load it: another process may host it
+  (the competing-writer anti-goal). Whether Codex 0.177 ever hosts a thread
+  outside the daemon was not checked; this rule makes the answer irrelevant.
+  *(My call; see Open question 1.)*
+- Race with the user: a human can start a turn in the TUI between the status
+  read and the command. The bridge reads `thread/read` immediately before it
+  runs `codex queue`. If the human wins the remaining window, the queued
+  message runs as its own turn after theirs (Finding 11). At worst that turn's
+  `receive` returns nothing new, because the Stop hook already delivered the
+  messages. That is an accepted residual. *(My call.)*
+- One wake per idle period. After a `codex queue` that was accepted, the
+  bridge doesn't fire again until it has seen the thread go active and then
+  idle again, and the agent still has messages it would be woken for. If the
+  thread never leaves `idle` within a grace period (builder's call; about
+  30 s, which covers the 11 s reload of Finding 12), the wake counts as spent
+  and the bridge re-arms.
 - Burst coalescing: after the first qualifying message, wait a short settle
   delay (builder's call; about 2 s) before checking status and firing, so a
   burst produces one turn.
 - When the thread is active, do nothing. If the turn ends and the messages are
   still unreceived (the Stop hook ran just before they arrived, or the agent
   ignored the Stop hook), the next idle status triggers the wake.
-- Loop guard: if `turn/start` has fired N times in a row (builder's call;
-  about 3) without the agent calling `receive` in between, stop waking until it
-  does, and log a warning. This covers an agent that can't or won't call
-  `receive`. The counter is per process and resets on rename. *(My call.)*
+- Loop guard: if N wakes in a row (builder's call; about 3) were accepted
+  without the agent calling `receive` in between, stop waking until it does,
+  and log a warning. This covers an agent that can't or won't call `receive`.
+  Only a successful `receive` as the bridge's identity clears it. The counter
+  is per process and resets on rename. *(My call.)*
 
-### The turn
+### The wake command
 
-`turn/start` with `threadId` and one text input, fixed except for the
-identity name and counts:
+One process per wake, run without a shell:
+
+    codex queue --thread=<thread id> --message=<text> --resume
+
+Exactly those four arguments, `--resume` always (decision 4). The `=` forms
+keep either value from being read as a flag; `codex queue` 0.177.3 accepts
+them (checked 2026-12-13). No `--remote`, `-C`, `--profile`, `-c`, `--enable`
+or `--disable`: the queued message uses the thread's own model, sandbox and
+approval policy. The bridge only ever names its own thread.
+
+The text is fixed except for the identity name and counts:
 
 > Agentbus: N new message(s) for <as> on <channels>. Call receive (ack the
 > previous batch) and handle what concerns you.
 
-The turn appears in the Codex transcript as a user message. The
-leading "Agentbus:" labels it. This matches the Stop hook's head (`stopReason`), including the status nudge
-when there is one. No subjects, senders or content. `turnTrigger` is set to an
-agentbus value if the protocol accepts one (builder checks). No other
-parameters: the thread keeps its own model, sandbox and approval policy.
+It matches the Stop hook's head (`stopReason`), including the status nudge
+when there is one. No subjects, senders or content. The turn appears in the
+Codex transcript as a user message; the leading "Agentbus:" labels it. The
+rollout records it with `turn_trigger: "queue"`. The bridge refuses to run the
+command for a text that doesn't begin with `Agentbus: `, is empty or over
+4096 bytes, or contains a control character.
+
+The child inherits the MCP server's environment unchanged. Its stdin is
+closed and its stdout and stderr are captured, never inherited: the MCP
+server's own stdio is the MCP stream. It is killed when the MCP server stops.
+
+A wake turn must not lift a park. Codex runs the UserPromptSubmit hook
+(`agentbus unpark`) for a turn another client starts: after a `turn/start`
+wake, the spike identity's park file was gone (Finding 9). The same is assumed
+for a queued turn. `agentbus unpark` therefore does nothing when the hook's
+`prompt` is the wake text. *(My call. Not observed for a queued turn: the
+live check covers it.)*
+
+### When `codex queue` fails
+
+The binary is `codex` on the MCP server's `PATH`; failing that, the managed
+daemon's own binary, `<codex home>/packages/app-server-daemon/current/bin/codex`
+(`<codex home>` is `$CODEX_HOME`, else `~/.codex`). On 2026-12-13 the
+daemon-started `agentbus mcp` had the Homebrew `codex` (0.177.3) on its `PATH`
+and no `CODEX_HOME`; both binaries exist and both have `queue`. *(My call.)*
+
+Before the first wake, the bridge runs `<binary> queue --help` once. A binary
+is accepted when that exits 0 and its output names `--thread`, `--message` and
+`--resume`. What a `codex` without `queue` prints was not observed, so the
+check is for what must be present.
+
+| Case | The bridge |
+|---|---|
+| No binary found | stays off; reason `codex not found` |
+| The probe fails for every binary found (too old, or it hangs) | stays off; reason `codex queue not supported` |
+| Exit 0 | counts one wake. A failed resume only warns and still exits 0 (`codex queue --help`), so exit 0 is "accepted", not "a turn ran": the status watch above is what sees the turn. Non-empty stderr, or stdout without `Queued message`, is logged once as a warning |
+| Exit 2 (arguments rejected; observed for a missing or unknown flag) | turns itself off until it next starts; reason `codex queue rejected the arguments`. The same arguments would fail the same way |
+| Any other non-zero exit, or the process can't start (exit 1 observed for a thread id with no rollout and for a name matching no session) | counts no wake; waits a backoff (builder's call; about 5 s doubling to 10 min, reset by an accepted command) and re-evaluates. One warning with the exit code and the start of stderr; one line on recovery |
+| Timeout (builder's call; about 60 s) or killed by a signal | kills it and counts one wake, because the message may already be stored. No retry inside the same idle period |
+
+Nothing reaches the agent in any of these cases, and no tool call waits on
+the command.
+
+### Second run and overlapping wakes
+
+`codex queue` has no idempotency key and no way to cancel a queued item, and
+each accepted command becomes one turn. Deduplication is therefore the
+bridge's own, in memory:
+
+- **One process.** One goroutine runs the commands, never two at once. A
+  second command for the same thread needs the first wake's idle period to be
+  spent (active then idle, or the grace period), messages still unreceived,
+  and the loop guard not tripped.
+- **The same messages again.** If the agent took its turn and did not call
+  `receive`, the next idle period wakes it again for the same messages, up to
+  the loop guard. That is intended.
+- **Two `agentbus mcp` processes for one thread** (a restart overlap). Only
+  the one that still owns the identity (`Bus.Owns`) fires.
+- **A restarted process.** The state is gone, so it may wake once more for
+  messages the old process already woke for, if the thread is idle and they
+  are still unreceived. That is at most one extra turn per restart, and the
+  loop guard starts again from zero.
+- **Leftovers of a failed run.** An item that was stored but never ran (a
+  failed resume, or a timeout) stays in Codex's queue store. The bridge
+  doesn't read or clean that store. Whether Codex runs such an item at a
+  later load was not observed (Finding 12). If it does, the agent gets one
+  late wake turn, and calling `receive` is still the right response to it.
+- **A reload.** When `--resume` does reload a thread, SessionStart runs, Codex
+  starts a new `agentbus mcp`, and the agent registers again in it. That is
+  an ordinary resume: the new process starts its own bridge from zero.
 
 ### Lifetime and failure
 
@@ -164,10 +339,13 @@ parameters: the thread keeps its own model, sandbox and approval policy.
   builder's call), and log once per state change rather than per attempt.
 - `notLoaded` or a thread missing from `thread/loaded/list`: treat it like a
   dropped daemon, back off and re-check, because a daemon restart reloads
-  threads. Stop only when the MCP server stops. *(My call; it replaces "stop
-  the bridge" and resolves the conflict with reconnect.)*
+  threads. Never fire at it. Stop only when the MCP server stops. *(My call.)*
 - Every error fails quiet toward the agent: the bridge never writes to the
   MCP stream and never blocks a tool call.
+- On its socket connection the bridge only reads: it never sends
+  `turn/start`, `turn/steer`, `turn/interrupt`, `thread/start` or
+  `thread/resume`, and never answers a server request. The resume that
+  `--resume` asks for is done by the `codex` CLI.
 - Upgrade drain: the bridge is part of the MCP server process that is already
   a drain participant, so it needs no participant row of its own. It stops
   firing once the drain silences the identity (see above).
@@ -180,53 +358,67 @@ parameters: the thread keeps its own model, sandbox and approval policy.
   exists.
 - `agentbus park` silences everything but DMs, as for the other harnesses.
 
-## Spike first (go/no-go)
+## Spike outcome
 
-Before the plan's other tasks, a throwaway spike against the real daemon
-settles what the tests' fake daemon must imitate:
+The spike ran on 2026-12-13 against one throwaway thread (findings note,
+Findings 1 to 12). Outcome QUEUE: `codex queue` starts a turn on an idle
+thread, the TUI shows and runs it, and on a busy thread the message runs as
+its own turn afterward. `turn/start` would also have passed. Decision 4 picks
+the `--resume` variant. The recorder (`internal/codexwake/spike`) and its
+recording stay: they re-record on a new Codex version, and the status
+client's tests compare against the recording.
 
-- The WebSocket upgrade over the Unix socket: URL, path, Host, any
-  subprotocol or auth.
-- The `initialize` params the daemon requires: `clientInfo` and
-  capabilities.
-- That an interactive `codex` TUI thread appears in `thread/loaded/list`.
-  agentmesh-codex saw its own TUI thread there on 2026-12-12.
-- Whether a second client gets `thread/status/changed` for that thread.
-- That a `turn/start` from a second client on an idle TUI thread starts a turn
-  the TUI shows and runs.
+## Protocol and CLI facts
 
-Record the handshake and the frames in testdata. Do the spike on a throwaway
-Codex thread that Eric opens for it, never on another agent's live thread.
-If the TUI doesn't run or show a turn started by a second client, stop and
-report to Eric before building the rest. *(My call.)*
-
-## Protocol facts (Codex 0.177.3, verified 2026-12-12)
+Daemon 0.177.4 and CLI 0.177.3, from the findings note unless marked.
 
 - `codex app-server daemon version` reports `socketPath`, `appServerVersion`
   and `status`.
-- The control socket expects WebSocket framing over the Unix socket. Raw
-  newline-delimited JSON times out (reported by agentmesh-codex).
-- Requests used: `initialize`, then `initialized`, `thread/loaded/list`,
-  `thread/read`, `turn/start` (requires `threadId` and `input`). Notification
-  used: `thread/status/changed`.
-- `turn/start` on an active thread steers the running turn ("turnTrigger …
-  ignored when this request steers an already-active turn"). That's why the
-  idle check is mandatory.
-- Whether a second client receives `thread/status/changed` for a thread it
-  didn't start, without `thread/resume`, is unverified. The builder confirms
-  it with a spike first. If it doesn't, poll `thread/read` while messages are
-  pending (about every 5 s) instead of subscribing, and don't call
-  `thread/resume`.
-- Schemas: `codex app-server generate-json-schema --out DIR`. Generated code
-  or hand-written structs is the builder's call; check a schema snapshot into
-  testdata either way.
+- The control socket takes a plain WebSocket upgrade to `ws://localhost/`: no
+  path, subprotocol or auth header (Finding 1). Frames carry no `jsonrpc`
+  field, and notifications can arrive before `initialized` (Finding 2).
+- Requests the bridge sends: `initialize`, then `initialized`,
+  `thread/loaded/list`, `thread/read`. Notification used:
+  `thread/status/changed`, which a second client receives for the thread
+  without `thread/resume`; it never receives `turn/started` or
+  `turn/completed` (Finding 4). `thread/read` tracks a turn within a second
+  (Finding 7).
+- The daemon sends other threads' `thread/goal/updated` to every client
+  (Finding 4). The bridge opts out of `thread/goal/updated`,
+  `account/updated`, `remoteControl/status/changed` and `thread/closed` with
+  `capabilities.optOutNotificationMethods`. The field is in the 0.177.4
+  schema snapshot; the spike did not send it, so the client must also
+  tolerate those notifications.
+- No server-to-client request was seen in nine recordings (Finding 8).
+- `codex queue --thread <THREAD> --message <TEXT> [--resume]`: "Queue a
+  message for an existing session". `--thread` is a "Session UUID or exact
+  session name". `--resume`: "After queueing, try to resume the thread on the
+  local daemon or selected --remote server. A failed resume produces a warning
+  and the command still succeeds" (`codex queue --help`, 0.177.3).
+- On success without `--resume` the command exits 0 and prints `Queued message
+  <id> for thread <id>.` (Finding 12, spike 7).
+- Exit codes, checked 2026-12-13 with CLI 0.177.3 in an empty `CODEX_HOME`,
+  without `--resume`: 2 for a missing required flag or an unknown flag; 1 for
+  a UUID with no rollout (`failed to queue session message: thread/queue/add
+  failed: … no rollout found for thread id …`); 1 for a name that matches no
+  session (`No active session found matching '…'`).
+- Schemas: `codex app-server generate-json-schema --out DIR`; the snapshot is
+  in `internal/codexwake/testdata/schema/0.177.4/`.
+
+Not observed, and settled by the live check:
+
+- How long `codex queue --resume` runs, and what it prints.
+- The text of the failed-resume warning.
+- Whether a stored item runs when its thread is next loaded.
+- Whether UserPromptSubmit fires for a queued turn, and with which `prompt`.
 
 ## Constraints
 
-- Pure Go, `CGO_ENABLED=0`. The WebSocket client library is the builder's
-  call (for example `github.com/coder/websocket`). It must build for every
-  release target; on Windows the bridge compiles but is off.
-- No new long-lived process, file or install step.
+- Pure Go, `CGO_ENABLED=0`. The WebSocket client library is
+  `github.com/coder/websocket`, already a dependency since the spike. It must
+  build for every release target; on Windows the bridge compiles but is off.
+- No new long-lived process, file or install step. The only process the
+  bridge starts is the short-lived `codex queue`.
 - The protocol text and docs keep saying "Codex has no idle wake" where the
   bridge doesn't apply. Update install.md, README, the skill, ADR 0012's note
   and the protocol text (`identity.go`) for the daemon case.
@@ -235,26 +427,37 @@ report to Eric before building the rest. *(My call.)*
 ## Testing
 
 - Unit: a fake daemon (WebSocket over a Unix socket in a temp dir) that
-  records requests and plays scripted status changes.
+  records requests and plays scripted status changes, and a fake `codex`
+  executable that records its arguments and plays the recorded exit codes and
+  output. Both fakes have their own tests. No test runs the real `codex` or
+  touches the real daemon.
 - Required cases:
   - A message after turn end with no human input gives exactly one
-    `turn/start`, and no second one before active→idle.
-  - A burst of N messages gives one `turn/start`.
-  - A message during an active turn gives no `turn/start`. When the turn ends
-    with the message still unreceived, one fires.
-  - Own messages never fire. Parked: only DMs fire.
+    `codex queue`, with exactly the four arguments above, and no second one
+    before active→idle.
+  - A burst of N messages gives one command.
+  - A message during an active turn gives none. When the turn ends with the
+    message still unreceived, one runs.
+  - A thread that reads `notLoaded` is never queued for.
+  - Own messages never fire. Parked: only DMs fire, and the park survives the
+    wake turn's hook.
   - The loop guard stops after N wakes without a `receive` and resumes after
     one.
   - `codex_wake: false`, a non-Codex client, a subagent identity, a keyless
-    row, no socket, or a thread not loaded: no connection attempt, or a clean
-    stop.
+    row, a session key that is not a UUID, no `codex` binary, a `codex`
+    without `queue`, no socket, or a thread not loaded: no command and no
+    connection, or a clean stop.
+  - Each row of the failure table: exit 0, exit 2, exit 1, a timeout.
+  - A thread id or text the runner doesn't accept is refused without running
+    anything.
   - Connection drop and reconnect.
   - The drain silences it.
 - Live check (Eric, documented in install.md): a Codex agent idles, another
-  agent DMs it, and Codex takes one turn and calls `receive`.
+  agent DMs it, and Codex takes one turn and calls `receive`. The same check
+  records what the list above leaves unobserved.
 
 ## Left to the builder
 
-The settle delay, the loop-guard count, backoff, the polling interval if
-needed, the socket-path lookup, the WebSocket library, and the code layout
-(probably `internal/codexwake`, started from `internal/mcpserver`).
+The settle delay, the loop-guard count, the grace period, the backoffs, the
+command timeout, the polling interval, the socket-path lookup, and the code
+layout (`internal/codexwake`, started from `internal/mcpserver`).

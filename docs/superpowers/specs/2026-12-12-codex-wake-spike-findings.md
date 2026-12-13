@@ -53,3 +53,53 @@ Run 2026-12-13 against one throwaway TUI thread. The daemon (`appServerVersion`)
 - Without `--resume`, the message waits in the queue store while the thread is unloaded and no turn runs (Finding 12, spike 7). A wake must reach an agent whose thread the daemon has unloaded, so the bridge uses `codex queue --resume`.
 
 `turn/start` would also have passed (Findings 1, 2, 3, 5 and 7 hold; Finding 8 found nothing blocking), but QUEUE is preferred and wins.
+
+## Live check (2026-12-13)
+
+Dev build 1.24.0-47-g2f3293c on macOS, Codex CLI 0.177.3, app-server daemon
+0.177.4, one spike thread. The steps are those in docs/install.md, "Codex idle
+wake". Times are UTC, from the agentbus log's `codex wake` lines, the thread's
+rollout and the bus's receipt cursors.
+
+The four things the spec listed as not observed:
+
+- **How long `codex queue --resume` runs, and what it prints.** Six wakes, all
+  exit 0 with `Queued message ` on stdout (`confirmed=true`), in 62 to 202 ms;
+  the first was the slowest. The wake prompt appeared in the rollout about
+  125 to 150 ms after the command returned, and each turn ended 5 to 6.5 s later.
+- **The failed-resume warning.** Not printed: no wake wrote to stderr.
+- **A stored item when its thread is next loaded.** Not observed. Once the
+  thread unloaded, the bridge had exited with it (below), so nothing was queued
+  to store.
+- **UserPromptSubmit for a queued turn.** Not distinguished: Codex's rollout
+  does not record hooks. Either way the park survived (step 3), which is what
+  the skip in UnparkHook is for.
+
+The steps:
+
+1. Idle wake: a DM to the idle TUI started one turn, 2.0 s after the send (the
+   settle plus the command), with the decision 8 text and no channel names.
+   The agent received; no second turn.
+2. A DM during a 30 s shell command: no extra turn. The agent's own receive at
+   the end of its task took the DM, so the Stop hook had nothing to deliver.
+3. Parked: two channel messages started nothing; a DM started one turn, and the
+   park file was still there afterwards.
+4. TUI closed:
+   - A DM within seconds of quitting ran a headless turn (73 ms), which
+     `codex resume` showed afterwards.
+   - The bridge's `agentbus mcp` exits when the daemon unloads the thread:
+     about 60 s after the last turn ended (79 s once, counted from a turn that
+     ended before the quit). A DM after that ran nothing and waited, unread,
+     for the next session (decision 5).
+   - Each headless wake renews that 60 s. Three DMs, each 40 to 45 s after the
+     previous wake turn ended, each ran a turn (62 to 68 ms); the bridge exited
+     60 s after the last one. A quit thread keeps taking wake turns for as long
+     as wakeable messages keep arriving less than a minute apart.
+   - `codex resume` alone starts no bridge: the agent has to take a turn and
+     register before the bridge runs.
+5. `codex_wake: false` (machine config): register logged `codex wake off`,
+   reason `codex_wake is false`, and an idle DM started nothing.
+
+Other agents on the machine logged `codex wake off`, reason `client is not
+Codex`: Claude Code, Antigravity, and a Python MCP shim that sends clientInfo
+name `codex`.

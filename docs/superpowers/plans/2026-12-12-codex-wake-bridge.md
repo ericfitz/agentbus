@@ -21,7 +21,7 @@
 - Task 1 is done. Its outcome is QUEUE.
 - **Human decision (Eric, 2026-12-13):** the bridge wakes a Codex agent with `codex queue --thread <id> --message <text> --resume`, always with `--resume` (spec, decision 4).
 - Tasks 2 to 8 below replace the first draft's. They build the bridge around that command.
-- The spec has two open questions for Eric, and this plan assumes Option A for both. Open question 1 (unloaded threads) changes no task under Option A. Open question 2 (keep the read-only status connection) decides whether Tasks 2 and 3 exist and what Tasks 6 and 7 look like. **Do not start Task 2, 3, 6 or 7 until Eric has answered Open question 2.** Tasks 4 and 5 depend on neither.
+- Eric answered the spec's open questions on 2026-12-13 (spec decisions 5 to 7): in-process bridge only, keep the read-only status connection, never fire at a `notLoaded` thread. This plan already assumed all three; no task changes.
 
 ## Global Constraints
 
@@ -753,13 +753,13 @@ git commit -m "feat(mcp): codex_wake key; start the Codex wake bridge after regi
 - Modify: `internal/cli/identity.go` (`protocol`, the sentence wrapped across :368-369), `internal/cli/stophook.go` (comment at :89), `internal/cli/skills/using-agentbus/SKILL.md` (:329-333; :388 stays)
 - Modify: `internal/cli/testdata/install_golden/*` (regenerated), `internal/cli/cli_test.go` (`TestIdentityLineIsPrescriptive`, :124)
 - Modify: `docs/install.md` (:662-664, :900, new section "Codex idle wake", live check after the "Live verification: Claude Code and Codex" block that starts at :789), `README.md` (:108-109)
-- Modify: `docs/superpowers/specs/2026-12-12-codex-wake-bridge-design.md` (status line; the open questions become decisions)
+- Modify: `docs/superpowers/specs/2026-12-12-codex-wake-bridge-design.md` (status line)
 - Modify: `docs/superpowers/specs/2026-12-12-codex-wake-spike-findings.md` (append the live-check observations, Step 10)
 
 The line numbers are from 2026-12-13, before Task 7 added a paragraph to install.md; find each passage by its text.
 
 **Interfaces:**
-- Consumes: the findings note (Task 1), Eric's answers to the spec's two open questions, the values as built (Tasks 3 to 7).
+- Consumes: the findings note (Task 1), the spec's decisions 5 to 7, the values as built (Tasks 3 to 7).
 
 - [ ] **Step 1: Pin the new protocol sentence first**
 
@@ -791,9 +791,9 @@ Expected: only skill and protocol text hashes or bodies change. Then `go test ./
 
 - Status: Accepted (approved by Eric 2026-12-12; mechanism decided 2026-12-13). Issue #77. Amends ADR 0012 ("Codex has no idle wake") for Codex with the app-server daemon.
 - Context: three sentences from the spec's Intent, and links to the spec, this plan and the findings note.
-- **Human decisions**, labeled as such and dated: (1) 2026-12-12: on by default, with an off switch (`codex_wake` and parking); this replaces the "Opt-in" acceptance criterion in issue #77's text. (2) 2026-12-12: the bridge runs inside each Codex thread's own `agentbus mcp` process. (3) 2026-12-12: spike both `turn/start` and `codex queue`, and prefer `codex queue` if it passes; it passed (Findings 10 and 11). (4) 2026-12-13: the wake is `codex queue --thread <id> --message <text> --resume`, always with `--resume`, with the reason and the cost from the spec. (5) and (6): Eric's answers to the spec's two open questions, with the date he gave them. If either is still open, stop and ask before writing the ADR.
-- **Implementation rulings (not human decisions)**: the spec's "My call" items (the session key must be a canonical UUID; never fire at a thread that is not loaded; the status read before the command and the accepted residual of one stale turn; the loop guard; a wake turn does not lift a park; the binary lookup order and the `queue --help` probe; the exit-code table, including that a timeout counts as a wake) and this plan's: values as built (settle, poll, grace, backoffs, timeout, guard count); a successful `receive` is what clears the guard; `thread/read` polling is the status source and notifications only shorten the wait; the bridge never answers a server request; socket path lookup order; hand-written protocol structs with a schema snapshot; the `=` argument forms; a peer's automatic reply gets no mechanism of its own (the per-agent loop guard and ordinary message semantics, as on the other harnesses).
-- Consequences: one daemon connection per Codex thread, and one short-lived `codex` process per wake; nothing on Windows, without the daemon, or for a thread the daemon has unloaded (unless decision 5 says otherwise); a custom `CODEX_HOME` that the MCP server's environment doesn't carry leaves the bridge off; the wake appears in the transcript as a user message; if a human prompt wins the race, the wake runs as one extra turn after theirs; a message stored by a command that then failed may run later as a late wake turn.
+- **Human decisions**, labeled as such and dated: (1) 2026-12-12: on by default, with an off switch (`codex_wake` and parking); this replaces the "Opt-in" acceptance criterion in issue #77's text. (2) 2026-12-12: the bridge runs inside each Codex thread's own `agentbus mcp` process. (3) 2026-12-12: spike both `turn/start` and `codex queue`, and prefer `codex queue` if it passes; it passed (Findings 10 and 11). (4) 2026-12-13: the wake is `codex queue --thread <id> --message <text> --resume`, always with `--resume`, with the reason and the cost from the spec. (5), (6) and (7), 2026-12-13: the spec's decisions 5 to 7 (in-process bridge only; keep the read-only status connection; never fire at a `notLoaded` thread).
+- **Implementation rulings (not human decisions)**: the spec's "My call" items (the session key must be a canonical UUID; the status read before the command and the accepted residual of one stale turn; the loop guard; a wake turn does not lift a park; the binary lookup order and the `queue --help` probe; the exit-code table, including that a timeout counts as a wake) and this plan's: values as built (settle, poll, grace, backoffs, timeout, guard count); a successful `receive` is what clears the guard; `thread/read` polling is the status source and notifications only shorten the wait; the bridge never answers a server request; socket path lookup order; hand-written protocol structs with a schema snapshot; the `=` argument forms; a peer's automatic reply gets no mechanism of its own (the per-agent loop guard and ordinary message semantics, as on the other harnesses).
+- Consequences: one daemon connection per Codex thread, and one short-lived `codex` process per wake; nothing on Windows, without the daemon, or for a thread the daemon has unloaded; a custom `CODEX_HOME` that the MCP server's environment doesn't carry leaves the bridge off; the wake appears in the transcript as a user message; if a human prompt wins the race, the wake runs as one extra turn after theirs; a message stored by a command that then failed may run later as a late wake turn.
 
 - [ ] **Step 5: Amend ADR 0012**
 
@@ -815,7 +815,7 @@ Append `## Amendment (2026-12-13)`: Codex gets an idle wake through `codex queue
 
 - [ ] **Step 7: Update the spec**
 
-The status line becomes `Status: approved by Eric 2026-12-12, amended 2026-12-13 (ADR 0038).` The "Open questions for Eric" section is replaced by his two answers, added to "Decisions made by Eric" as human decisions 5 and 6.
+The status line becomes `Status: approved by Eric 2026-12-12, amended 2026-12-13 (ADR 0038).` Decisions 5 to 7 are already recorded; check that nothing in the spec still refers to open questions.
 
 - [ ] **Step 8: Verify and commit**
 

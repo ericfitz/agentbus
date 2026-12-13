@@ -2,8 +2,8 @@
 
 Issue: #77. Status: approved by Eric 2026-12-12 (commit bed8a7e); amended
 2026-12-13 after the spike, which chose `codex queue` as the wake mechanism
-(findings: `2026-12-12-codex-wake-spike-findings.md`). Two open questions
-below await Eric. The text says which option it assumes for each.
+(findings: `2026-12-12-codex-wake-spike-findings.md`). Eric answered the
+amendment's open questions on 2026-12-13 (decisions 5 to 7).
 
 ## Intent
 
@@ -35,7 +35,7 @@ daemon's control socket to decide when.
 
 - Putting message content into Codex. The agent still calls `receive`.
 - Waking Codex threads whose `agentbus mcp` process is not running. That
-  includes a thread the daemon has unloaded (Open question 1).
+  includes a thread the daemon has unloaded (decision 5).
 - Replacing the Stop hook. Messages that arrive during a turn stay its job.
 - Windows named-pipe support for the daemon (later, if Codex offers it).
 
@@ -69,75 +69,29 @@ daemon's control socket to decide when.
    re-runs the agentbus register hook. On a busy thread a queued message runs
    as its own turn after the current one (Finding 11). On an idle thread with
    a TUI open, the TUI shows and runs it (Finding 10).
-
-## Open questions for Eric
-
-### Open question 1: who wakes a thread the daemon has unloaded?
-
-Decision 4's reason is to reach an unloaded thread. Under decision 2 the bridge
-lives in the thread's `agentbus mcp` process, and that process does not outlive
-the loaded thread. Evidence, 2026-12-13: the agentbus log lists eight
-`agentbus mcp` starts under the daemon since the daemon's own start, one of
-them at the moment spike 6's `--resume` reloaded the spike thread. The
-process table showed one of the eight still running, with one Codex TUI open.
-The exit itself was not timed against the unload.
-
-So when a thread is unloaded, no bridge is running for it, and nothing in this
-design runs `codex queue` for it. `--resume` is on every command, but here it
-only covers a thread that unloads between the bridge's status read and the
-command.
-
-- **Option A (this spec assumes it):** keep decision 2. A Codex agent is woken
-  while its thread is loaded: with a TUI open, or for about 60 s after the
-  last client leaves. After that it is offline like any closed session, and
-  its messages wait for the next session.
-- **Option B:** add a waker that outlives the thread (approach 2 or 3 below).
-  It needs its own design: a process to install or spawn and clean up, a
-  participant in the upgrade drain, and a new rule for who is woken, because
-  an identity whose MCP server has exited has no live session today and is not
-  woken. It reverses or extends decision 2.
-- **Recommendation:** A for #77, and a separate issue for B if closed
-  sessions should be woken.
-
-A second choice sits under either option: what a running bridge does when the
-daemon reports its own thread `notLoaded`.
-
-- **Never fire (this spec assumes it; my call).** Another process may host
-  the thread, and `--resume` would then load it in the daemon as well. That
-  possibility was not checked on Codex 0.177.
-- **Fire, as decision 4's text says.** `--resume` loads the thread and the
-  turn runs headless. It matters only while the bridge is still running and
-  the thread is not loaded, which is the moment of an unload or a thread the
-  daemon never hosted.
-- **Recommendation:** never fire, until someone has checked that the daemon
-  is the only host a Codex thread can have.
-
-### Open question 2: does the bridge still read thread status from the daemon?
-
-`codex queue` is safe on a busy thread, so the idle check no longer prevents
-steering. The bridge could drop its daemon connection and only run the
-command.
-
-- **Option A (this spec assumes it):** keep a read-only connection
-  (`initialize`, `thread/loaded/list`, `thread/read`, and the
-  `thread/status/changed` notification) and fire only when the thread is
-  `idle`. "When it fires" stays as approved. Cost: a WebSocket client, a fake
-  daemon for the tests, and a dependency on the app-server protocol, which
-  was verified on 0.177.4 only.
-- **Option B:** no daemon connection; the bridge is `Bus.Wait` plus the
-  command. Much less code. It changes approved behavior in three ways:
-  1. A message that arrives mid-turn is queued, the Stop hook delivers it,
-     and the queued turn then runs with nothing to receive. Several arrivals
-     in one long turn stack that many stale turns. The duplicate-turn
-     anti-goal would have to be reworded.
-  2. The bridge can't tell whether the daemon hosts the thread. It needs a
-     replacement check (for example, that its parent process is the daemon),
-     or `codex queue --resume` may load a thread that another process hosts.
-  3. It needs new rules: arm only after the first successful `receive` that
-     follows a register, and allow one outstanding wake until the next
-     successful `receive`, with no timed re-wake, because a queued item
-     can't be cancelled. The loop guard below could then never trip.
-- **Recommendation:** A.
+5. **Human decision (2026-12-13):** only the in-process bridge wakes a Codex
+   thread (decision 2 stands). The bridge's `agentbus mcp` process does not
+   outlive the loaded thread, so a Codex agent is woken while its thread is
+   loaded: with a TUI open, or for about 60 s after the last client leaves.
+   After that it is offline like any closed session, and its messages wait for
+   its next session. `--resume` stays on every command; it covers a thread
+   that unloads between the status read and the command. A waker that
+   outlives the thread is a separate issue. Evidence: the agentbus log lists
+   eight `agentbus mcp` starts under the daemon, one at the moment spike 6's
+   `--resume` reloaded the spike thread; the exit was not timed against the
+   unload.
+6. **Human decision (2026-12-13):** the bridge keeps a read-only daemon
+   connection (`initialize`, `thread/loaded/list`, `thread/read`, and the
+   `thread/status/changed` notification) and fires only when the thread is
+   `idle`. Rejected: no connection, only the command, which would add a stale
+   turn after every mid-turn message the Stop hook already delivered (they
+   stack), could not tell whether the daemon hosts the thread, and would need
+   new arming and dedupe rules.
+7. **Human decision (2026-12-13):** a running bridge never fires at a thread
+   the daemon reports `notLoaded` or does not list as loaded. Another process
+   may host it, and `--resume` would then load it in the daemon too; whether
+   Codex 0.177 can host a thread outside the daemon was not checked. Revisit
+   if someone shows the daemon is a thread's only possible host.
 
 ## Approaches considered
 
@@ -230,7 +184,7 @@ replied ready, in phase final, or for a row older than `final_at`.
   loaded, although `--resume` could load it: another process may host it
   (the competing-writer anti-goal). Whether Codex 0.177 ever hosts a thread
   outside the daemon was not checked; this rule makes the answer irrelevant.
-  *(My call; see Open question 1.)*
+  *(Decision 7.)*
 - Race with the user: a human can start a turn in the TUI between the status
   read and the command. The bridge reads `thread/read` immediately before it
   runs `codex queue`. If the human wins the remaining window, the queued

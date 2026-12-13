@@ -1,0 +1,254 @@
+package fakecodex
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"os/exec"
+	"strings"
+	"testing"
+	"time"
+)
+
+const testThread = "00000000-0000-7000-8000-000000000001"
+
+// run executes the fake with args and returns stdout, stderr and the exit
+// code. It fails the test when the process cannot be started or waited on.
+func run(t *testing.T, path string, args ...string) (string, string, int) {
+	t.Helper()
+	var out, errb bytes.Buffer
+	cmd := exec.Command(path, args...)
+	cmd.Stdout, cmd.Stderr = &out, &errb
+	err := cmd.Run()
+	code := 0
+	var ee *exec.ExitError
+	if errors.As(err, &ee) {
+		code = ee.ExitCode()
+	} else if err != nil {
+		t.Fatalf("run %v: %v", args, err)
+	}
+	return out.String(), errb.String(), code
+}
+
+func queueArgs(thread, msg string) []string {
+	return []string{"queue", "--thread=" + thread, "--message=" + msg, "--resume"}
+}
+
+func TestFakeHelpIsRecorded(t *testing.T) {
+	f := Install(t)
+	want, err := os.ReadFile("testdata/queue-help-0.177.3.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, _, code := run(t, f.Path(), "queue", "--help")
+	if code != 0 || out != string(want) {
+		t.Fatalf("exit %d, stdout matches fixture: %v", code, out == string(want))
+	}
+	for _, flag := range []string{"--thread", "--message", "--resume"} {
+		if !strings.Contains(out, flag) {
+			t.Errorf("help lacks %s", flag)
+		}
+	}
+	f.SetHelp("x", 3)
+	out, _, code = run(t, f.Path(), "queue", "--help")
+	if code != 3 || out != "x" {
+		t.Fatalf("after SetHelp: exit %d stdout %q", code, out)
+	}
+}
+
+func TestFakeQueueDefault(t *testing.T) {
+	f := Install(t)
+	msg := "Agentbus: 2 new message(s) for codex-a on #general, #-x. Call receive (ack the previous batch) and handle what concerns you."
+	out, errb, code := run(t, f.Path(), queueArgs(testThread, msg)...)
+	if code != 0 || errb != "" || out != fmt.Sprintf(StdoutQueued, testThread) {
+		t.Fatalf("exit %d stdout %q stderr %q", code, out, errb)
+	}
+	calls := f.QueueCalls()
+	if len(calls) != 1 || calls[0].Thread != testThread || calls[0].Message != msg {
+		t.Fatalf("QueueCalls = %#v", calls)
+	}
+	if got := f.Calls(); len(got) != 1 || len(got[0]) != 4 || got[0][2] != "--message="+msg {
+		t.Fatalf("Calls = %#v", got)
+	}
+}
+
+func TestFakeScriptedOutcomes(t *testing.T) {
+	f := Install(t)
+	f.SetQueue(1, "", fmt.Sprintf(StderrNoRollout, testThread))
+	out, errb, code := run(t, f.Path(), queueArgs(testThread, "Agentbus: x")...)
+	if code != 1 || out != "" || errb != fmt.Sprintf(StderrNoRollout, testThread) {
+		t.Fatalf("exit %d stdout %q stderr %q", code, out, errb)
+	}
+	f.SetQueue(0, "", "warning: resume failed\n")
+	out, errb, code = run(t, f.Path(), queueArgs(testThread, "Agentbus: x")...)
+	if code != 0 || out != "" || errb != "warning: resume failed\n" {
+		t.Fatalf("exit %d stdout %q stderr %q", code, out, errb)
+	}
+	// Literal percent signs that are not %s pass through untouched.
+	f.SetQueue(0, "100% done %d\n", "")
+	out, _, _ = run(t, f.Path(), queueArgs(testThread, "Agentbus: x")...)
+	if out != "100% done %d\n" {
+		t.Fatalf("stdout = %q", out)
+	}
+}
+
+func TestFakeRejectsUnknownShapes(t *testing.T) {
+	cases := map[string][]string{
+		"no arguments":    {},
+		"queue only":      {"queue"},
+		"no resume":       {"queue", "--thread=x", "--message=y"},
+		"space forms":     {"queue", "--thread", "x", "--message", "y", "--resume"},
+		"extra flag":      {"queue", "--thread=x", "--message=y", "--resume", "--remote=z"},
+		"exec resume":     {"exec", "resume", "--last"},
+		"wrong order":     {"queue", "--message=y", "--thread=x", "--resume"},
+		"help extra":      {"queue", "--help", "--resume"},
+		"top-level help":  {"--help"},
+		"resume wrong":    {"queue", "--thread=x", "--message=y", "--resumed"},
+		"missing command": {"--thread=x", "--message=y", "--resume"},
+	}
+	for name, args := range cases {
+		t.Run(name, func(t *testing.T) {
+			f := Install(t)
+			out, errb, code := run(t, f.Path(), args...)
+			if code != 2 || out != "" || errb != StderrUsage {
+				t.Fatalf("exit %d stdout %q stderr %q", code, out, errb)
+			}
+			if got := f.Calls(); len(got) != 1 || strings.Join(got[0], "|") != strings.Join(args, "|") {
+				t.Fatalf("Calls = %#v, want one entry %v", got, args)
+			}
+			if got := f.QueueCalls(); len(got) != 0 {
+				t.Fatalf("QueueCalls = %#v", got)
+			}
+		})
+	}
+}
+
+func TestFakeDelayAndKill(t *testing.T) {
+	f := Install(t)
+	f.SetQueueDelay(5 * time.Second)
+	cmd := exec.Command(f.Path(), queueArgs(testThread, "Agentbus: x")...)
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() { done <- cmd.Wait() }()
+	select {
+	case err := <-done:
+		t.Fatalf("returned early: %v", err)
+	case <-time.After(100 * time.Millisecond):
+	}
+	if n := f.Running(); n != 1 {
+		t.Fatalf("Running = %d, want 1", n)
+	}
+	// The delayed call is the sleep itself: no shell is left holding a child.
+	pids := f.Pids()
+	if len(pids) != 1 {
+		t.Fatalf("Pids = %v", pids)
+	}
+	comm, err := exec.Command("ps", "-o", "comm=", "-p", fmt.Sprint(pids[0])).Output()
+	if err != nil || !strings.Contains(string(comm), "sleep") {
+		t.Fatalf("recorded pid is %q (%v), want sleep", comm, err)
+	}
+	start := time.Now()
+	f.KillAll()
+	select {
+	case <-done:
+	case <-time.After(time.Second):
+		t.Fatal("kill did not end the call within 1s")
+	}
+	if time.Since(start) > time.Second {
+		t.Fatal("slow kill")
+	}
+	if n := f.Running(); n != 0 {
+		t.Fatalf("Running after kill = %d", n)
+	}
+}
+
+func TestFakeDelayThenExit(t *testing.T) {
+	f := Install(t)
+	f.SetQueue(1, "", "boom\n")
+	f.SetQueueDelay(100 * time.Millisecond)
+	start := time.Now()
+	_, errb, code := run(t, f.Path(), queueArgs(testThread, "Agentbus: x")...)
+	if code != 1 || errb != "boom\n" || time.Since(start) < 100*time.Millisecond {
+		t.Fatalf("exit %d stderr %q after %v", code, errb, time.Since(start))
+	}
+}
+
+func TestFakeMaxConcurrent(t *testing.T) {
+	f := Install(t)
+	f.SetQueueDelay(300 * time.Millisecond)
+	if n := f.MaxConcurrent(); n != 0 {
+		t.Fatalf("MaxConcurrent before any call = %d", n)
+	}
+	for range 2 {
+		run(t, f.Path(), queueArgs(testThread, "Agentbus: x")...)
+	}
+	if n := f.MaxConcurrent(); n != 1 {
+		t.Fatalf("sequential MaxConcurrent = %d, want 1", n)
+	}
+
+	g := Install(t)
+	g.SetQueueDelay(300 * time.Millisecond)
+	var cmds []*exec.Cmd
+	for range 2 {
+		c := exec.Command(g.Path(), queueArgs(testThread, "Agentbus: x")...)
+		if err := c.Start(); err != nil {
+			t.Fatal(err)
+		}
+		cmds = append(cmds, c)
+	}
+	for _, c := range cmds {
+		if err := c.Wait(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if n := g.MaxConcurrent(); n != 2 {
+		t.Fatalf("overlapping MaxConcurrent = %d, want 2", n)
+	}
+}
+
+func TestFakeInstallManaged(t *testing.T) {
+	f := Install(t)
+	home := t.TempDir()
+	managed := f.InstallManaged(home)
+	if !strings.HasSuffix(managed, "/packages/app-server-daemon/current/bin/codex") || !strings.HasPrefix(managed, home) {
+		t.Fatalf("managed path %q", managed)
+	}
+	if _, _, code := run(t, managed, queueArgs(testThread, "Agentbus: x")...); code != 0 {
+		t.Fatalf("managed copy exit %d", code)
+	}
+	run(t, f.Path(), "queue", "--help")
+	if got := f.Calls(); len(got) != 2 {
+		t.Fatalf("Calls = %#v, want both copies recorded", got)
+	}
+	if got := f.QueueCalls(); len(got) != 1 {
+		t.Fatalf("QueueCalls = %#v", got)
+	}
+	// Control files are shared: scripting through f changes the managed copy.
+	f.SetQueue(7, "", "")
+	if _, _, code := run(t, managed, queueArgs(testThread, "Agentbus: x")...); code != 7 {
+		t.Fatalf("managed copy exit %d, want 7", code)
+	}
+}
+
+func TestFakeReadsStdinOnlyWhenAsked(t *testing.T) {
+	f := Install(t)
+	f.SetQueueReadsStdin(true)
+	// An open pipe with no writer closing would hang a reader; the null
+	// device (Stdin nil) returns at once.
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	if err := exec.CommandContext(ctx, f.Path(), queueArgs(testThread, "Agentbus: x")...).Run(); err != nil {
+		t.Fatalf("reader on null stdin: %v", err)
+	}
+}
+
+func TestFakeCallsEmptyBeforeUse(t *testing.T) {
+	f := Install(t)
+	if len(f.Calls()) != 0 || len(f.QueueCalls()) != 0 || len(f.Pids()) != 0 || f.Running() != 0 {
+		t.Fatal("a fresh fake reports activity")
+	}
+}

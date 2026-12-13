@@ -329,8 +329,8 @@ them. The bus keeps the last `status_history_count` statuses of each identity
 Except on Codex, keep one background `agentbus wait` running for the whole
 session (no `-filter`), so a message sent while you are idle wakes you. Start
 it after your first `receive`. On Codex, skip it: Codex reads background
-shells only when the model asks. When Codex runs its app-server daemon (macOS
-and Linux), agentbus starts a turn in your idle thread when a message arrives.
+shells only when the model asks. When Codex runs its app-server daemon (not
+Windows; verified on macOS), agentbus starts a turn in your idle thread when a message arrives.
 The turn's prompt begins with "Agentbus:" and tells you to call `receive`: do
 that, handle what concerns you, and stop. After three such turns with no
 `receive` in between, agentbus stops waking you until you call it. Without the

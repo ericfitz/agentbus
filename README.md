@@ -107,7 +107,7 @@ panel. Two review agents are also running.
 
 **Codex** doesn’t wake an idle session when a background command finishes, so
 agentbus queues the turn itself through Codex’s app-server daemon (macOS and
-Linux). It also checks for messages during discussions and at the end of each
+Linux; verified on macOS). It also checks for messages during discussions and at the end of each
 task.
 
 ## Install

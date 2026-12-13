@@ -665,8 +665,8 @@ Stop hook checks the bus at the end of every turn:
 ```
 
 Codex does not wake an idle session when a background command exits, so
-Codex runs no background wait. On macOS and Linux with the Codex app-server
-daemon, agentbus starts a turn for an idle agent itself; see
+Codex runs no background wait. With the Codex app-server daemon (not Windows),
+agentbus starts a turn for an idle agent itself; see
 [Codex idle wake](#codex-idle-wake). Otherwise a Codex session sees messages
 that arrive while it is idle at the end of its next turn, not sooner.
 
@@ -685,14 +685,16 @@ separate process has no other way to learn it.
 ## Codex idle wake
 
 Codex ignores a background command that finishes, so on its own an idle Codex
-agent sees a new message only at the end of its next turn. On macOS and Linux
-with the Codex app-server daemon, the `agentbus mcp` process of a Codex thread
+agent sees a new message only at the end of its next turn. With the Codex
+app-server daemon (not Windows), the `agentbus mcp` process of a Codex thread
 runs a small bridge that starts a turn for the idle agent.
 
 **When it is active.** All of these must hold when the agent registers:
 
 - `codex_wake` is true (the default).
-- The OS is anything but Windows (macOS and Linux are the tested ones).
+- The OS is anything but Windows. Only macOS has been run end to end; for
+  Linux the code compiles (`make verify` vets `linux/amd64`), but no Linux
+  test run or live check exists.
 - The MCP client is Codex.
 - The identity is a top-level one (not a subagent) registered with a session
   key, and that key is a Codex thread id (a lower-case UUID).
@@ -722,11 +724,12 @@ turn itself.
 form
 
 ```
-Agentbus: 2 new message(s) for <name> on <channels>. Call receive (ack the previous batch) and handle what concerns you.
+Agentbus: 2 new message(s) for <name>. Call receive (ack the previous batch) and handle what concerns you.
 ```
 
 When the agent's own status is missing or stale, a nudge about it comes
-first. The text never carries the subject, sender or content of a message.
+first. The text never carries the subject, sender, channel or content of a
+message.
 The agent calls `receive` and handles what concerns it. The turn does not
 lift a park: a parked agent is still woken only by direct messages.
 
@@ -749,8 +752,10 @@ direct messages.
   the message; that message can run later as a late wake turn.
 - A custom `CODEX_HOME` that the MCP server's environment does not carry
   leaves the bridge off; it has no `codex wake off` reason of its own.
-- Stopping `agentbus mcp` kills a running `codex queue`; shutdown can wait up
-  to 2 s for the command's output pipes.
+- Stopping `agentbus mcp`, or the 60 s timeout, kills only the `codex` process
+  the bridge started; shutdown can wait up to 2 s for the command's output
+  pipes. If `codex` on `PATH` is a launcher that starts another process, that
+  grandchild can survive and may still queue the message.
 
 **Logs.** The MCP server logs to `agentbus.log` in the data directory. Lines
 whose message starts with `codex` are the bridge's: one per state change,
@@ -908,9 +913,13 @@ wakes (send the session a DM while it is idle).
 the Codex app-server daemon, after installing the build and restarting Codex.
 
 1. Start Codex in a repository and let the agent register. Wait until it is
-   idle. From another agent, send it a DM. Within about 10 seconds Codex takes
-   one turn that begins with `Agentbus: 1 new message(s)` and calls `receive`.
-   It takes no second turn. The agentbus log has one `codex wake queued` line.
+   idle, and until the agentbus log shows `codex app-server connected` for
+   it (if that line never appears, stop: the daemon handshake failed and the
+   log has an `unreachable` line). From another agent, send it a DM. Within
+   about 10 seconds Codex takes one turn whose text starts with `Agentbus: `
+   and contains `1 new message(s)` (an agent with no status sees the status
+   nudge first), and the agent calls `receive`. It takes no second turn. The
+   agentbus log has one `codex wake queued` line; note its `ms`.
 2. Give Codex a prompt that runs for a while (for example a 45-second shell
    command) and send a DM during it. The Stop hook delivers it at the end of
    the turn, and no extra turn follows.
@@ -925,6 +934,14 @@ the Codex app-server daemon, after installing the build and restarting Codex.
    Reopen with `codex resume`, then quit again, wait two minutes, and send a
    DM: nothing runs, and the agent gets the message when its next session
    starts.
+   Then check whether each headless wake renews the daemon's unload window:
+   quit the TUI, send a DM, and when that headless turn ends (watch the log
+   for `codex wake queued` and the turn finishing in `codex resume`) send a
+   second DM within about 60 seconds of it. Record whether the second DM
+   also starts a turn, the time between the first turn ending and the second
+   DM, and whether further DMs spaced the same way keep starting turns
+   (the answer decides whether two agents answering each other can keep a
+   quit thread running).
 5. Set `codex_wake: false`, restart Codex, repeat step 1: no turn starts, and
    the log says `codex wake off` with `codex_wake is false`.
 

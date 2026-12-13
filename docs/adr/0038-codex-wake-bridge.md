@@ -10,7 +10,7 @@ The Codex daemon exposes a status protocol and a `codex queue` command that stor
 
 ## Decision
 
-When a Codex thread is idle and its agent has an unreceived message that would wake it, the `agentbus mcp` process of that thread runs `codex queue --thread=<thread id> --message=<text> --resume`. The text is fixed except for the agent name, the count and the channels, and begins with `Agentbus: `; it tells the agent to call `receive`. A read-only connection to the daemon's control socket (`initialize`, `initialized`, `thread/loaded/list`, `thread/read`) says whether the thread is loaded and idle.
+When a Codex thread is idle and its agent has an unreceived message that would wake it, the `agentbus mcp` process of that thread runs `codex queue --thread=<thread id> --message=<text> --resume`. The text is fixed except for the agent name, and the count (no channel names, decision 8), and begins with `Agentbus: `; it tells the agent to call `receive`. A read-only connection to the daemon's control socket (`initialize`, `initialized`, `thread/loaded/list`, `thread/read`) says whether the thread is loaded and idle.
 
 ### Human decisions (Eric)
 
@@ -21,6 +21,7 @@ When a Codex thread is idle and its agent has an unreceived message that would w
 5. **In-process bridge only (2026-12-13)**, spec decision 5.
 6. **Keep the read-only status connection (2026-12-13)**, spec decision 6.
 7. **Never fire at a thread the daemon reports `notLoaded` or does not list as loaded (2026-12-13)**, spec decision 7.
+8. **The wake text names no channels (2026-12-13)**, spec decision 8. Peers choose channel names (tag subscriptions) and the text becomes a user-role turn; long names could also push it past the 4096-byte limit and suppress the wake.
 
 ### Implementation rulings (not human decisions)
 

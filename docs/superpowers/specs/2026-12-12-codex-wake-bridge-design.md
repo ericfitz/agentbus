@@ -92,6 +92,12 @@ daemon's control socket to decide when.
    may host it, and `--resume` would then load it in the daemon too; whether
    Codex 0.177 can host a thread outside the daemon was not checked. Revisit
    if someone shows the daemon is a thread's only possible host.
+8. **Human decision (2026-12-13):** the bridge's wake text names no channels.
+   Tag subscriptions deliver from channels the agent never subscribed to, and
+   peers choose those names (up to 128 bytes of prose each); the text lands
+   in a user-role turn with no human present, and enough long names push it
+   past the 4096-byte limit, which would silently suppress the wake. The
+   Stop hook's own reason keeps its channel list (hook role, unchanged).
 
 ## Approaches considered
 
@@ -223,11 +229,11 @@ approval policy. The bridge only ever names its own thread.
 
 The text is fixed except for the identity name and counts:
 
-> Agentbus: N new message(s) for <as> on <channels>. Call receive (ack the
-> previous batch) and handle what concerns you.
+> Agentbus: N new message(s) for <as>. Call receive (ack the previous batch)
+> and handle what concerns you.
 
-It matches the Stop hook's head (`stopReason`), including the status nudge
-when there is one. No subjects, senders or content. The turn appears in the
+It is the Stop hook's head (`stopReason`) without the channel list (decision
+8), and carries the status nudge first when there is one. No subjects, senders or content. The turn appears in the
 Codex transcript as a user message; the leading "Agentbus:" labels it. The
 rollout records it with `turn_trigger: "queue"`. The bridge refuses to run the
 command for a text that doesn't begin with `Agentbus: `, is empty or over

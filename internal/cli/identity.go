@@ -367,7 +367,7 @@ const protocol = `Then follow this protocol:
   Exit 2 is an error: read stderr, do
   not restart it in a loop, tell the user if it persists.
   On Codex, never run a background wait: when Codex runs its app-server
-  daemon (macOS and Linux), agentbus starts a turn for you when a message
+  daemon (not Windows; verified on macOS), agentbus starts a turn for you when a message
   arrives while you are idle, and that turn tells you to call receive;
   otherwise Codex has no idle wake, so rely on receive at the end of each
   task. Every subscribed message

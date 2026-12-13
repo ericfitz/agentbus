@@ -37,15 +37,40 @@ func DefaultTiming() Timing {
 	}
 }
 
+// withDefaults replaces every zero or negative field with its default.
+func (t Timing) withDefaults() Timing {
+	def := DefaultTiming()
+	for _, f := range []struct {
+		v *time.Duration
+		d time.Duration
+	}{
+		{&t.Settle, def.Settle}, {&t.Poll, def.Poll}, {&t.WokenPoll, def.WokenPoll},
+		{&t.WokenGrace, def.WokenGrace}, {&t.BackoffMin, def.BackoffMin},
+		{&t.BackoffMax, def.BackoffMax}, {&t.QueueBackoffMin, def.QueueBackoffMin},
+		{&t.QueueBackoffMax, def.QueueBackoffMax},
+	} {
+		if *f.v <= 0 {
+			*f.v = f.d
+		}
+	}
+	if t.MaxWakes <= 0 {
+		t.MaxWakes = def.MaxWakes
+	}
+	return t
+}
+
 // Deps is everything the bridge needs from outside the package.
 type Deps struct {
 	As, ThreadID string
 	Find         func(ctx context.Context) (Queuer, error) // codex lookup and probe
 	Dial         func(ctx context.Context) (*Client, error)
-	Wait         func(ctx context.Context) error // nil: a message as would be woken for is unreceived; blocks until then
-	Prompt       func() string                   // the turn text now, or "" for "do not wake now"
-	Log          *slog.Logger
-	Timing       Timing
+	// Wait returns nil once a message as would be woken for is unreceived,
+	// blocking until then. It must honor ctx: a Wait that ignores it keeps Run
+	// from ever returning.
+	Wait   func(ctx context.Context) error
+	Prompt func() string // the turn text now, or "" for "do not wake now"
+	Log    *slog.Logger
+	Timing Timing
 }
 
 // Bridge wakes an idle Codex thread with `codex queue`. Create it with New
@@ -60,19 +85,20 @@ type Bridge struct {
 	recv  chan struct{} // NoteReceive signal, capacity 1
 
 	flags map[string]bool // log keys that are currently set; Run's goroutine only
+
+	// cmdBackoff is the delay after the next failed command. It lives here,
+	// not in a session, so a reconnect does not reset the doubling.
+	cmdBackoff time.Duration
 }
 
 // New returns a Bridge. A zero Timing means DefaultTiming.
 func New(d Deps) *Bridge {
-	t := d.Timing
-	if t == (Timing{}) {
-		t = DefaultTiming()
-	}
+	t := d.Timing.withDefaults()
 	l := d.Log
 	if l == nil {
 		l = slog.New(slog.DiscardHandler)
 	}
-	return &Bridge{d: d, t: t, l: l, recv: make(chan struct{}, 1), flags: map[string]bool{}}
+	return &Bridge{d: d, t: t, l: l, recv: make(chan struct{}, 1), flags: map[string]bool{}, cmdBackoff: t.QueueBackoffMin}
 }
 
 // NoteReceive records that the agent's receive succeeded: it clears the loop
@@ -177,7 +203,6 @@ func (b *Bridge) session(ctx context.Context, c *Client, q Queuer, backoff *time
 	if b.set("connected") {
 		b.l.Info("codex app-server connected", "as", b.d.As)
 	}
-	cmdBackoff := b.t.QueueBackoffMin
 	for {
 		// 2. Armed.
 		if err := b.armed(ctx, c); err != nil {
@@ -188,7 +213,7 @@ func (b *Bridge) session(ctx context.Context, c *Client, q Queuer, backoff *time
 			return err
 		}
 		// 4. Evaluate.
-		n, err := b.evaluate(ctx, c, q, &cmdBackoff)
+		n, err := b.evaluate(ctx, c, q)
 		if err != nil {
 			return err
 		}
@@ -281,7 +306,14 @@ func (b *Bridge) armed(ctx context.Context, c *Client) error {
 		default:
 		}
 		if err == nil {
+			if b.flags["waitfail"] {
+				b.clear("waitfail")
+				b.l.Info("codex wake wait recovered", "as", b.d.As)
+			}
 			return nil
+		}
+		if b.set("waitfail") {
+			b.l.Warn("codex wake wait failed; retrying every poll", "as", b.d.As, "err", err)
 		}
 		if err := b.pause(ctx, c, b.t.Poll, false); err != nil {
 			return err
@@ -323,7 +355,7 @@ func (b *Bridge) guardCleared() {
 func (b *Bridge) tripped() bool { return b.wakes.Load() >= int64(b.t.MaxWakes) }
 
 // evaluate is step 4: decide whether to run the command now.
-func (b *Bridge) evaluate(ctx context.Context, c *Client, q Queuer, cmdBackoff *time.Duration) (nextStep, error) {
+func (b *Bridge) evaluate(ctx context.Context, c *Client, q Queuer) (nextStep, error) {
 	for {
 		if b.tripped() {
 			return nextArm, b.guardOK(ctx, c)
@@ -346,7 +378,7 @@ func (b *Bridge) evaluate(ctx context.Context, c *Client, q Queuer, cmdBackoff *
 		switch st {
 		case StatusIdle:
 			b.clear("systemerror")
-			return b.fire(ctx, c, q, text, cmdBackoff)
+			return b.fire(ctx, c, q, text)
 		case StatusNotLoaded:
 			return nextRecheck, nil
 		case StatusActive:
@@ -367,22 +399,22 @@ func (b *Bridge) evaluate(ctx context.Context, c *Client, q Queuer, cmdBackoff *
 }
 
 // fire runs the command and handles its result.
-func (b *Bridge) fire(ctx context.Context, c *Client, q Queuer, text string, cmdBackoff *time.Duration) (nextStep, error) {
+func (b *Bridge) fire(ctx context.Context, c *Client, q Queuer, text string) (nextStep, error) {
 	res, err := q.Queue(ctx, b.d.ThreadID, text)
 	if ctx.Err() != nil {
 		return 0, ctx.Err()
 	}
 	if err != nil {
 		if b.set("refused") {
-			b.l.Warn("codex wake text refused; retrying with backoff", "as", b.d.As, "err", err)
+			b.l.Warn("codex queue refused its input; retrying with backoff", "as", b.d.As, "err", err)
 		}
-		return b.failed(ctx, c, cmdBackoff)
+		return b.failed(ctx, c)
 	}
 	b.clear("refused")
 	switch res.Outcome {
 	case OutcomeQueued:
 		b.counted()
-		*cmdBackoff = b.t.QueueBackoffMin
+		b.cmdBackoff = b.t.QueueBackoffMin
 		if b.flags["queuefail"] {
 			b.clear("queuefail")
 			b.l.Info("codex queue recovered", "as", b.d.As)
@@ -401,7 +433,7 @@ func (b *Bridge) fire(ctx context.Context, c *Client, q Queuer, text string, cmd
 			b.l.Warn("codex queue failed; retrying with backoff", "as", b.d.As,
 				"exit", res.ExitCode, "stderr", res.Stderr)
 		}
-		return b.failed(ctx, c, cmdBackoff)
+		return b.failed(ctx, c)
 	case OutcomeRejected:
 		b.l.Warn("codex queue rejected the arguments; turning the bridge off", "as", b.d.As,
 			"exit", res.ExitCode, "stderr", res.Stderr)
@@ -414,9 +446,9 @@ func (b *Bridge) fire(ctx context.Context, c *Client, q Queuer, text string, cmd
 	}
 }
 
-func (b *Bridge) failed(ctx context.Context, c *Client, cmdBackoff *time.Duration) (nextStep, error) {
-	d := *cmdBackoff
-	*cmdBackoff = next(d, b.t.QueueBackoffMax)
+func (b *Bridge) failed(ctx context.Context, c *Client) (nextStep, error) {
+	d := b.cmdBackoff
+	b.cmdBackoff = next(d, b.t.QueueBackoffMax)
 	return nextArm, b.pause(ctx, c, d, false)
 }
 

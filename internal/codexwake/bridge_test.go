@@ -129,6 +129,7 @@ type rig struct {
 	log      *logRec
 	pending  atomic.Int64
 	waitCall atomic.Int64
+	waitFail atomic.Bool   // Wait returns an error until cleared
 	waitRet  chan struct{} // a token each time Wait returned nil
 	dials    atomic.Int64
 	finds    atomic.Int64
@@ -186,6 +187,9 @@ func newRig(t *testing.T, o rigOpts) *rig {
 		},
 		Wait: func(ctx context.Context) error {
 			r.waitCall.Add(1)
+			if r.waitFail.Load() {
+				return errors.New("bus read failed")
+			}
 			tick := time.NewTicker(2 * time.Millisecond)
 			defer tick.Stop()
 			for {
@@ -341,7 +345,9 @@ func TestNoFireWhileActiveThenFiresOnIdle(t *testing.T) {
 }
 
 func TestNoFireWhenThreadTurnsActiveDuringSettle(t *testing.T) {
-	r := newRig(t, rigOpts{})
+	slow := testTiming
+	slow.Settle = 200 * time.Millisecond // a wide window between the token and the read
+	r := newRig(t, rigOpts{timing: slow})
 	r.start()
 	r.pending.Store(1)
 	<-r.waitRet
@@ -751,4 +757,104 @@ func TestRunStopsOnCancel(t *testing.T) {
 			t.Fatal("the blocked Queue call did not see its context cancelled")
 		}
 	})
+}
+
+func TestTimingDefaults(t *testing.T) {
+	def := DefaultTiming()
+	if got := (Timing{}).withDefaults(); got != def {
+		t.Fatalf("zero Timing = %+v, want defaults", got)
+	}
+	got := Timing{Settle: 5 * time.Millisecond, Poll: -1, MaxWakes: -2}.withDefaults()
+	want := def
+	want.Settle = 5 * time.Millisecond
+	if got != want {
+		t.Fatalf("partial Timing = %+v, want %+v", got, want)
+	}
+	if New(Deps{}).t != def {
+		t.Fatal("New with zero Timing did not use the defaults")
+	}
+	// A nil Log must not panic.
+	b := New(Deps{ThreadID: tid, Find: func(context.Context) (Queuer, error) { return nil, errors.New("x") }})
+	if got := b.Run(context.Background()); got != "codex lookup failed" {
+		t.Fatalf("Run = %q", got)
+	}
+}
+
+func TestPartialTimingStillWakes(t *testing.T) {
+	partial := testTiming
+	partial.MaxWakes = 0 // would block every wake if taken literally
+	r := newRig(t, rigOpts{timing: partial})
+	r.start()
+	r.pending.Store(1)
+	eventually(t, "a wake", r.calls(1))
+}
+
+func TestWaitFailureWarnsOnce(t *testing.T) {
+	r := newRig(t, rigOpts{})
+	r.waitFail.Store(true)
+	r.start()
+	eventually(t, "several failed waits", func() bool { return r.waitCall.Load() >= 3 })
+	if n := r.log.count(slog.LevelWarn, "wait failed"); n != 1 {
+		t.Fatalf("wait warnings = %d, want 1", n)
+	}
+	r.waitFail.Store(false)
+	r.pending.Store(1)
+	eventually(t, "a wake", r.calls(1))
+	if n := r.log.count(slog.LevelWarn, "wait failed"); n != 1 {
+		t.Fatalf("wait warnings after recovery = %d, want 1", n)
+	}
+	if n := r.log.count(slog.LevelInfo, "wait recovered"); n != 1 {
+		t.Fatalf("recovery lines = %d, want 1", n)
+	}
+}
+
+func TestQueueBackoffSurvivesReconnect(t *testing.T) {
+	r := newRig(t, rigOpts{})
+	r.q.fn = func(context.Context, int) (Result, error) {
+		return Result{Outcome: OutcomeFailed, ExitCode: 1}, nil
+	}
+	r.start()
+	r.pending.Store(1)
+	eventually(t, "three failed commands", r.calls(3))
+	r.d.DropConnections()
+	eventually(t, "a fifth call", r.calls(5))
+	cs := r.q.snapshot()
+	if n := r.d.Connections(); n < 2 {
+		t.Fatalf("Connections = %d, want a reconnect", n)
+	}
+	// Failures 1 to 3 doubled the backoff to its 120 ms cap; a reconnect must
+	// not reset it to 30 ms.
+	if gap := cs[4].start.Sub(cs[3].end); gap < testTiming.QueueBackoffMax {
+		t.Fatalf("retry after the reconnect came after %v, want at least %v", gap, testTiming.QueueBackoffMax)
+	}
+}
+
+func TestLoopGuardSurvivesReconnect(t *testing.T) {
+	r := newRig(t, rigOpts{})
+	r.q.leave = true
+	r.start()
+	r.pending.Store(1)
+	eventually(t, "three wakes", r.calls(3))
+	r.d.DropConnections()
+	eventually(t, "a second connection", func() bool { return r.d.Connections() >= 2 })
+	r.noMoreThan(t, 3)
+	r.b.NoteReceive()
+	eventually(t, "a fourth wake", r.calls(4))
+}
+
+func TestThreadReadErrorMidSessionRechecks(t *testing.T) {
+	r := newRig(t, rigOpts{})
+	r.start()
+	eventually(t, "armed after a successful ready check", func() bool { return r.waitCall.Load() >= 1 })
+	r.d.FailRead(&fakedaemon.RPCError{Code: -32603, Message: "no rollout"})
+	r.pending.Store(1)
+	r.noMoreThan(t, 0)
+	if n := r.d.Connections(); n != 1 {
+		t.Fatalf("Connections = %d, want 1 (a daemon error is not a lost connection)", n)
+	}
+	if n := r.log.count(-100, "not loaded"); n != 1 {
+		t.Fatalf("not-loaded records = %d, want 1", n)
+	}
+	r.d.FailRead(nil)
+	eventually(t, "a wake", r.calls(1))
 }

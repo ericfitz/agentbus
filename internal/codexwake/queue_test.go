@@ -433,3 +433,37 @@ func TestFindCodexPathAndManagedSameBinaryProbedOnce(t *testing.T) {
 		t.Fatalf("%d probes, want 1", n)
 	}
 }
+
+// A daemon that codex starts for --resume can keep stdout open after codex
+// itself exited 0. The runner must not hang on it, and must still report the
+// message as queued.
+func TestQueueGrandchildHoldsPipes(t *testing.T) {
+	f, c := newCodex(t)
+	f.SetQueueLeavesChild(10 * time.Second)
+	start := time.Now()
+	res, err := c.Queue(context.Background(), tid, goodMsg)
+	if err != nil || res.Outcome != OutcomeQueued || res.ExitCode != 0 || !res.Confirmed {
+		t.Fatalf("res = %+v err %v", res, err)
+	}
+	if d := time.Since(start); d > 4*time.Second {
+		t.Fatalf("took %v, the pipe holder was waited for", d)
+	}
+	if f.Running() != 1 {
+		t.Fatalf("Running = %d, want the grandchild still alive", f.Running())
+	}
+	f.KillAll()
+}
+
+func TestQueueCancelledBeforeStart(t *testing.T) {
+	f, c := newCodex(t)
+	before := len(f.Calls())
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	res, err := c.Queue(ctx, tid, goodMsg)
+	if err != nil || res.Outcome != OutcomeUnknown || res.ExitCode != -1 {
+		t.Fatalf("res = %+v err %v", res, err)
+	}
+	if n := len(f.Calls()); n != before {
+		t.Fatalf("a cancelled context still ran the binary (%d calls)", n-before)
+	}
+}

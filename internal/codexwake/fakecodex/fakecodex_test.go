@@ -134,22 +134,30 @@ func TestFakeDelayAndKill(t *testing.T) {
 	}
 	done := make(chan error, 1)
 	go func() { done <- cmd.Wait() }()
+	// The delayed call is the sleep itself: no shell is left holding a
+	// child. Poll until the shell has recorded its pid and exec'd sleep.
+	var pids []int
+	deadline := time.Now().Add(3 * time.Second)
+	for {
+		pids = f.Pids()
+		if len(pids) == 1 {
+			comm, err := exec.Command("ps", "-o", "comm=", "-p", fmt.Sprint(pids[0])).Output()
+			if err == nil && strings.Contains(string(comm), "sleep") {
+				break
+			}
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("no recorded pid running sleep within 3s; Pids = %v", pids)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
 	select {
 	case err := <-done:
 		t.Fatalf("returned early: %v", err)
-	case <-time.After(100 * time.Millisecond):
+	default:
 	}
 	if n := f.Running(); n != 1 {
 		t.Fatalf("Running = %d, want 1", n)
-	}
-	// The delayed call is the sleep itself: no shell is left holding a child.
-	pids := f.Pids()
-	if len(pids) != 1 {
-		t.Fatalf("Pids = %v", pids)
-	}
-	comm, err := exec.Command("ps", "-o", "comm=", "-p", fmt.Sprint(pids[0])).Output()
-	if err != nil || !strings.Contains(string(comm), "sleep") {
-		t.Fatalf("recorded pid is %q (%v), want sleep", comm, err)
 	}
 	start := time.Now()
 	f.KillAll()
@@ -250,5 +258,15 @@ func TestFakeCallsEmptyBeforeUse(t *testing.T) {
 	f := Install(t)
 	if len(f.Calls()) != 0 || len(f.QueueCalls()) != 0 || len(f.Pids()) != 0 || f.Running() != 0 {
 		t.Fatal("a fresh fake reports activity")
+	}
+}
+
+func TestFakeLeavesChild(t *testing.T) {
+	f := Install(t)
+	f.SetQueueLeavesChild(time.Second)
+	if _, _, code := run(t, f.Path(), queueArgs(testThread, "Agentbus: x")...); code != 0 {
+		// run waits for the pipes only when they are buffers; here it
+		// returns once the child closes them, so this can take 5 s.
+		t.Fatalf("exit %d", code)
 	}
 }

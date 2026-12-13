@@ -112,6 +112,10 @@ if [ $# -eq 4 ] && [ "$1" = queue ] && [ "$4" = --resume ]; then
     if [ -f "$CTL/read_stdin" ]; then cat > /dev/null; fi
     emit "$CTL/queue.out" "$thread"
     emit "$CTL/queue.err" "$thread" >&2
+    if [ -f "$CTL/leave_child" ]; then
+      sleep "$(cat "$CTL/leave_child")" &
+      printf '%%s\n' "$!" >> "$CTL/pids"
+    fi
     finish "$CTL/queue.delay" "$(cat "$CTL/queue.exit")"
   fi
 fi
@@ -138,6 +142,7 @@ func Install(t testing.TB) *Fake {
 	if err := os.WriteFile(filepath.Join(f.bin, "codex"), []byte(f.code), 0o755); err != nil {
 		t.Fatalf("fakecodex: %v", err)
 	}
+	t.Cleanup(f.KillAll) // a test that fails early leaves no sleeper behind
 	return f
 }
 
@@ -227,6 +232,21 @@ func (f *Fake) SetQueueReadsStdin(on bool) {
 	if err := os.Remove(p); err != nil && !os.IsNotExist(err) {
 		f.t.Fatalf("fakecodex: %v", err)
 	}
+}
+
+// SetQueueLeavesChild makes the queue call start a background child that
+// inherits stdout and stderr and outlives the call, as a daemon the real
+// codex spawned for --resume might. d is the child's lifetime; zero turns it
+// off. The child's pid is in Pids, so Running and KillAll cover it.
+func (f *Fake) SetQueueLeavesChild(d time.Duration) {
+	f.t.Helper()
+	if d <= 0 {
+		if err := os.Remove(filepath.Join(f.ctl, "leave_child")); err != nil && !os.IsNotExist(err) {
+			f.t.Fatalf("fakecodex: %v", err)
+		}
+		return
+	}
+	f.write("leave_child", seconds(d))
 }
 
 func seconds(d time.Duration) string { return strconv.FormatFloat(d.Seconds(), 'f', 3, 64) }

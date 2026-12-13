@@ -40,16 +40,16 @@ Run 2026-12-13 against one throwaway TUI thread. The daemon (`appServerVersion`)
 - With `--resume` (spike 4, `abw-q4`): 9 ms (ms 44578 to 44587).
 - The rollout agrees: each queued turn started 7 ms after the previous turn's `task_complete`. Exit codes and output were not recorded.
 
-**Finding 12: `codex queue` with the TUI closed.** Both commands exited 0, and each message ran as its own `queue` turn with no TUI open.
+**Finding 12: `codex queue` with the TUI closed.** Every command exited 0. Spikes 5 and 6 each ran as their own `queue` turn with no TUI open; spike 7, without `--resume` on an unloaded thread, ran no turn.
 - **Without `--resume` (spike 5):** the turn ran at once, because the daemon still had the thread loaded after `/exit`. The `abw-q5` recorder connected 0.9 s after that turn completed (first frame emitted at 05:51:33.98Z; the rollout has the turn completing at 05:51:33.11Z), so it saw no status change. The daemon then unloaded the idle thread about 60 s later (`abw-q5`: `notLoaded` and `thread/closed`).
 - **With `--resume` (spike 6):** the daemon reloaded the thread and ran the turn headless (`abw-q6`: idle at the end). It took 11 s against about 2 s for the others, because the reload ran SessionStart: the turn received the agentbus register instruction and re-registered before answering.
 - **On reopen:** Eric reopened the thread with `codex resume` (TUI 0.177.3). It showed spikes 5 and 6 as two turns, each answered "ok". Nothing ran only on reopen; the rollout ends at spike 6's completion.
-- **Not observed:** `codex queue` *without* `--resume` on a thread that is already `notLoaded`. Spike 5 hit a thread that was closed in the TUI but still loaded.
+- **Without `--resume` on a `notLoaded` thread (spike 7, 2026-12-13, daemon 0.177.4):** a recorder first confirmed the thread was `notLoaded` and absent from `thread/loaded/list`. Then `codex queue` exited 0 and printed `Queued message <id> for thread <id>.`, but no turn ran: in 90 s the recorder (connected 3 s before the command) saw no frame for the thread, and the rollout gained no lines. The message stays pending in `~/.codex/queue_1.sqlite` (`queued_items`). Whether it runs when the thread is next loaded was not observed.
 
 ## Decision
 
 **QUEUE.** Both variants meet all three criteria: they start a turn on the idle thread, the TUI shows and runs it (Finding 10), and on a busy thread the message runs as its own turn afterward (Finding 11).
 - With `--resume`, the turn also runs once the daemon has unloaded the thread, at the cost of a SessionStart.
-- Without `--resume`, the behavior on an unloaded thread is unknown (Finding 12). Settle that with one more run before the re-plan picks a variant.
+- Without `--resume`, the message waits in the queue store while the thread is unloaded and no turn runs (Finding 12, spike 7). A wake must reach an agent whose thread the daemon has unloaded, so the bridge uses `codex queue --resume`.
 
 `turn/start` would also have passed (Findings 1, 2, 3, 5 and 7 hold; Finding 8 found nothing blocking), but QUEUE is preferred and wins.

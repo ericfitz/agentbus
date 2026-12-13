@@ -2,6 +2,7 @@ package cli
 
 import (
 	"context"
+	"fmt"
 	"io"
 	"log/slog"
 	"strings"
@@ -13,6 +14,10 @@ import (
 )
 
 const wantWakeHead = "Agentbus: 1 new message(s) for Sam on dm/Sam. Call receive (ack the previous batch) and handle what concerns you."
+
+// wantIdleWake is IdleWakePrompt's text for one DM to Sam: no channel names
+// (human decision 8, 2026-12-13).
+const wantIdleWake = "Agentbus: 1 new message(s) for Sam. Call receive (ack the previous batch) and handle what concerns you."
 
 // wakeTail is the Stop hook's tail after the head, byte for byte.
 func wakeTail(as string) string {
@@ -63,8 +68,8 @@ func wakeSend(t *testing.T, from *bus.Bus, as, channel string) {
 func TestIdleWakePromptText(t *testing.T) {
 	cfg, sam, pat := wakeTestBus(t)
 	wakeSend(t, pat, "Pat", bus.DMChannel("Sam"))
-	if got := IdleWakePrompt(sam, cfg, "Sam"); got != wantWakeHead {
-		t.Fatalf("got %q want %q", got, wantWakeHead)
+	if got := IdleWakePrompt(sam, cfg, "Sam"); got != wantIdleWake {
+		t.Fatalf("got %q want %q", got, wantIdleWake)
 	}
 }
 
@@ -72,8 +77,57 @@ func TestIdleWakePromptMatchesStopReasonHead(t *testing.T) {
 	cfg, sam, pat := wakeTestBus(t)
 	wakeSend(t, pat, "Pat", bus.DMChannel("Sam"))
 	got := IdleWakePrompt(sam, cfg, "Sam")
-	if got == "" || !strings.HasPrefix(stopReason(sam, cfg, "Sam", true), got+" Then, except on Codex") {
-		t.Fatalf("stopReason does not start with %q", got)
+	// The bridge text is the Stop hook's head minus the channel list.
+	want := strings.Replace(wantWakeHead, " on dm/Sam", "", 1)
+	if got != want || !strings.HasPrefix(stopReason(sam, cfg, "Sam", false), got+" Then, except on Codex") {
+		t.Fatalf("got %q want %q; stopReason(false) must start with it", got, want)
+	}
+}
+
+func TestIdleWakePromptNamesNoChannels(t *testing.T) {
+	cfg, sam, pat := wakeTestBus(t)
+	for i := 0; i < 40; i++ {
+		name := fmt.Sprintf("general-%s-%02d", strings.Repeat("x", 100), i)
+		if _, err := pat.CreateChannel("Pat", name, "ordinary"); err != nil {
+			t.Fatal(err)
+		}
+		if err := sam.Subscribe("Sam", name, "now"); err != nil {
+			t.Fatal(err)
+		}
+		wakeSend(t, pat, "Pat", name)
+	}
+	wakeSend(t, pat, "Pat", bus.DMChannel("Sam"))
+	got := IdleWakePrompt(sam, cfg, "Sam")
+	if got == "" || strings.Contains(got, "general") || strings.Contains(got, " on ") || len(got) > 4096 {
+		t.Fatalf("channel names in wake text: %q", got)
+	}
+}
+
+func TestIsWakePrompt(t *testing.T) {
+	yes := []string{
+		wantIdleWake,
+		"  " + wantIdleWake + "\n",
+		"Agentbus: 12+ new message(s) for Sam Lee. " + wakeHeadEnd,
+		"Agentbus: you have no status; call set_status. " + wantIdleWake,
+	}
+	for _, p := range yes {
+		if !isWakePrompt(p) {
+			t.Errorf("must be a wake prompt: %q", p)
+		}
+	}
+	no := []string{
+		"", "Agentbus: hello", "fix the build",
+		"Agentbus: 1 new message(s) for Sam on dm/Sam. " + wakeHeadEnd, // the old, channel-listing form
+		"Agentbus: 1 new message(s) for Sam. " + wakeHeadEnd + " and more",
+		wantIdleWake + "\nrm -rf",
+		"x\r\n" + wantIdleWake,
+		"Agentbus: hi. " + wakeHeadEnd,
+		"Agentbus: x new message(s) for Sam. " + wakeHeadEnd,
+	}
+	for _, p := range no {
+		if isWakePrompt(p) {
+			t.Errorf("must not be a wake prompt: %q", p)
+		}
 	}
 }
 
@@ -114,15 +168,15 @@ func TestIdleWakePromptParked(t *testing.T) {
 	}
 	wakeSend(t, pat, "Pat", bus.DMChannel("Sam"))
 	got := IdleWakePrompt(sam, cfg, "Sam")
-	if got != wantWakeHead {
-		t.Fatalf("got %q want %q", got, wantWakeHead)
+	if got != wantIdleWake {
+		t.Fatalf("got %q want %q", got, wantIdleWake)
 	}
 }
 
 func TestIdleWakePromptNoLiveSession(t *testing.T) {
 	cfg, sam, pat := wakeTestBus(t)
 	wakeSend(t, pat, "Pat", bus.DMChannel("Sam"))
-	if got := IdleWakePrompt(sam, cfg, "Sam"); got != wantWakeHead {
+	if got := IdleWakePrompt(sam, cfg, "Sam"); got != wantIdleWake {
 		t.Fatalf("setup: got %q", got)
 	}
 	// Age every session past the expiry; a Register by another process sweeps

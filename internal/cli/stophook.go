@@ -7,6 +7,7 @@ import (
 	"io"
 	"log/slog"
 	"os"
+	"regexp"
 	"sort"
 	"strings"
 	"time"
@@ -165,8 +166,9 @@ const wakeHeadEnd = "Call receive (ack the previous batch) and handle what conce
 // or "" when it must not wake now: during an upgrade drain silence, with no
 // live session for as, on any error, and when no unreceived message passes
 // WakeMatch. A status nudge alone is never a prompt. It is the nudge (when
-// there is one), a space, and the head with channels; every result begins
-// with "Agentbus: ".
+// there is one), a space, and the head without channels; every result begins
+// with "Agentbus: ". Channel names are chosen by peers (tag subscriptions) and
+// the text lands in a user-role turn, so it names none (human decision 8).
 func IdleWakePrompt(b *bus.Bus, cfg config.Config, as string) string {
 	if b.DrainSilencesStop(as) {
 		return ""
@@ -174,7 +176,7 @@ func IdleWakePrompt(b *bus.Bus, cfg config.Config, as string) string {
 	if live, err := b.SessionLive(as); err != nil || !live {
 		return ""
 	}
-	head := wakeHead(b, cfg, as, true)
+	head := wakeHead(b, cfg, as, false)
 	if head == "" {
 		return ""
 	}
@@ -184,12 +186,14 @@ func IdleWakePrompt(b *bus.Bus, cfg config.Config, as string) string {
 	return head
 }
 
+// wakePromptRE is the shape of IdleWakePrompt: an optional status nudge, then
+// "Agentbus: N new message(s) for <name>." and the fixed ending. N may carry a
+// "+". Names have no "/", which rejects the old text listing "on dm/<name>".
+var wakePromptRE = regexp.MustCompile(`^(?:Agentbus: [^\r\n]*?\. )?Agentbus: [0-9]+\+? new message\(s\) for [^\r\n/]+\. ` +
+	regexp.QuoteMeta(wakeHeadEnd) + `$`)
+
 // isWakePrompt reports whether prompt is a turn the wake bridge queued: one
-// line, starting and ending as every wake text does.
+// line of the shape IdleWakePrompt produces.
 func isWakePrompt(prompt string) bool {
-	p := strings.TrimSpace(prompt)
-	if strings.ContainsAny(p, "\r\n") {
-		return false // a wake prompt is always one line
-	}
-	return strings.HasPrefix(p, "Agentbus: ") && strings.HasSuffix(p, wakeHeadEnd)
+	return wakePromptRE.MatchString(strings.TrimSpace(prompt))
 }

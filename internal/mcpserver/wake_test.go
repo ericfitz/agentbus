@@ -236,7 +236,7 @@ func (e *wakeEnv) dm(to, content string) {
 }
 
 func wakeText(as string) string {
-	return "Agentbus: 1 new message(s) for " + as + " on dm/" + as + ". Call receive (ack the previous batch) and handle what concerns you."
+	return "Agentbus: 1 new message(s) for " + as + ". Call receive (ack the previous batch) and handle what concerns you."
 }
 
 func eventually(t *testing.T, what string, cond func() bool) {

@@ -285,8 +285,12 @@ func TestSetStatusNotifies(t *testing.T) {
 
 	d.Notify(false)
 	d.SetStatus(id, "systemError")
-	// The next frame must be the read response, not a notification.
-	r := call(t, ws, 5, "thread/read", `{"threadId":"`+id+`"}`)
+	// The first frame must be the read response, not a notification.
+	send(t, ws, `{"id":5,"method":"thread/read","params":{"threadId":"`+id+`"}}`)
+	r := recv(t, ws)
+	if r["id"] != float64(5) || r["method"] != nil {
+		t.Fatalf("first frame after Notify(false) = %v", r)
+	}
 	st := r["result"].(map[string]any)["thread"].(map[string]any)["status"].(map[string]any)
 	if st["type"] != "systemError" {
 		t.Errorf("status after Notify(false) = %v", st)
@@ -444,5 +448,67 @@ func TestCleanupRemovesSocketDir(t *testing.T) {
 	})
 	if _, err := os.Stat(dir); !os.IsNotExist(err) {
 		t.Errorf("socket dir %s survives cleanup (err=%v)", dir, err)
+	}
+}
+
+func TestRepliesRecorded(t *testing.T) {
+	d := Start(t)
+	ws := dial(t, d)
+	handshake(t, ws)
+	if len(d.Replies()) != 0 {
+		t.Fatalf("Replies() = %v before any", d.Replies())
+	}
+	send(t, ws, `{"id":7,"result":{}}`)
+	send(t, ws, `not json`)
+	// Frames are handled in order: once this answers, both are recorded.
+	call(t, ws, 9, "thread/loaded/list", `{}`)
+	got := d.Replies()
+	if len(got) != 2 || string(got[0]) != `{"id":7,"result":{}}` || string(got[1]) != "not json" {
+		t.Errorf("Replies() = %q", got)
+	}
+}
+
+func TestDuplicateInitializeRefused(t *testing.T) {
+	d := Start(t)
+	ws := dial(t, d)
+	handshake(t, ws)
+	m := call(t, ws, 5, "initialize", `{}`)
+	e, _ := m["error"].(map[string]any)
+	if e == nil || e["code"] != float64(-32600) {
+		t.Fatalf("reply = %v", m)
+	}
+}
+
+func TestInitializedBeforeInitializeRefused(t *testing.T) {
+	d := Start(t)
+	ws := dial(t, d)
+	send(t, ws, `{"method":"initialized"}`)
+	m := recv(t, ws)
+	if m["error"] == nil || m["id"] != nil {
+		t.Fatalf("reply = %v", m)
+	}
+}
+
+func TestStatusNeverPrecedesInitializeResponse(t *testing.T) {
+	d := Start(t)
+	d.AddThread("t", "idle")
+	for i := 0; i < 20; i++ {
+		ws, _, err := tryDial(d)
+		if err != nil {
+			t.Fatal(err)
+		}
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			for j := 0; j < 20; j++ {
+				d.SetStatus("t", "active")
+			}
+		}()
+		send(t, ws, `{"id":1,"method":"initialize","params":{}}`)
+		if m := recv(t, ws); m["id"] != float64(1) {
+			t.Fatalf("first frame = %v, want the initialize response", m)
+		}
+		<-done
+		_ = ws.CloseNow()
 	}
 }

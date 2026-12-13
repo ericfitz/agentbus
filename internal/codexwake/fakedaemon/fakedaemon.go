@@ -32,6 +32,7 @@ type RPCError struct {
 
 const (
 	codeMethodNotFound = -32601
+	codeInvalidRequest = -32600
 	codeInvalidParams  = -32602
 	codeInternal       = -32603
 	codeNotInitialized = -32002
@@ -67,6 +68,7 @@ type Daemon struct {
 	failRead    *RPCError
 	requests    map[string][]json.RawMessage
 	methods     []string
+	replies     []json.RawMessage // frames without a method
 	nconn       int
 	lastRequest *http.Request // the most recent handshake request
 }
@@ -212,6 +214,15 @@ func (d *Daemon) Methods() []string {
 	return append([]string(nil), d.methods...)
 }
 
+// Replies returns every frame received that is not a request or
+// notification: a client's answer to a server request, or an unparsable
+// frame, raw and in order. The bridge must never send one.
+func (d *Daemon) Replies() []json.RawMessage {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return append([]json.RawMessage(nil), d.replies...)
+}
+
 // Connections is the number of connections accepted so far.
 func (d *Daemon) Connections() int {
 	d.mu.Lock()
@@ -326,7 +337,10 @@ type request struct {
 func (d *Daemon) serve(c *conn, data []byte) {
 	var req request
 	if err := json.Unmarshal(data, &req); err != nil || req.Method == "" {
-		return // not a request; a client's answer or noise
+		d.mu.Lock()
+		d.replies = append(d.replies, append(json.RawMessage(nil), data...))
+		d.mu.Unlock()
+		return
 	}
 	params := req.Params
 	if params == nil {
@@ -355,19 +369,25 @@ func (d *Daemon) serve(c *conn, data []byte) {
 		d.mu.Lock()
 		failMsg := d.failInit
 		d.mu.Unlock()
+		if initialized {
+			fail(codeInvalidRequest, "Already initialized")
+			return
+		}
 		if failMsg != "" {
 			fail(codeInternal, failMsg)
 			return
 		}
-		d.mu.Lock()
-		c.initialized = true
-		d.mu.Unlock()
 		reply(map[string]any{
 			"codexHome":      "/home/user/.codex",
 			"platformFamily": "unix",
 			"platformOs":     "macos",
 			"userAgent":      "fakedaemon",
 		})
+		// Only after the response is written may a status notification
+		// reach this connection, so none can overtake the response.
+		d.mu.Lock()
+		c.initialized = true
+		d.mu.Unlock()
 		// The daemon sends this before it sees the client's initialized.
 		c.write(d.ctx, notification("remoteControl/status/changed", map[string]any{
 			"environmentId":  nil,
@@ -376,7 +396,10 @@ func (d *Daemon) serve(c *conn, data []byte) {
 			"status":         "disabled",
 		}))
 	case "initialized":
-		// A notification: no reply.
+		// A notification: no reply, unless it comes before initialize.
+		if !initialized {
+			c.write(d.ctx, errorResponse(json.RawMessage("null"), codeNotInitialized, "Not initialized"))
+		}
 	case "thread/loaded/list":
 		if !initialized {
 			fail(codeNotInitialized, "Not initialized")

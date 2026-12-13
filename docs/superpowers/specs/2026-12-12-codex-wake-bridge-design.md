@@ -99,6 +99,19 @@ command.
 - **Recommendation:** A for #77, and a separate issue for B if closed
   sessions should be woken.
 
+A second choice sits under either option: what a running bridge does when the
+daemon reports its own thread `notLoaded`.
+
+- **Never fire (this spec assumes it; my call).** Another process may host
+  the thread, and `--resume` would then load it in the daemon as well. That
+  possibility was not checked on Codex 0.177.
+- **Fire, as decision 4's text says.** `--resume` loads the thread and the
+  turn runs headless. It matters only while the bridge is still running and
+  the thread is not loaded, which is the moment of an unload or a thread the
+  daemon never hosted.
+- **Recommendation:** never fire, until someone has checked that the daemon
+  is the only host a Codex thread can have.
+
 ### Open question 2: does the bridge still read thread status from the daemon?
 
 `codex queue` is safe on a busy thread, so the idle check no longer prevents

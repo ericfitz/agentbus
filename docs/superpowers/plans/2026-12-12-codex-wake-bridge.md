@@ -678,7 +678,7 @@ func wakeOff(cfg config.Config, goos, client, name, parent, sessionKey string) s
 
 `registered` rules: a register with `parent != ""` changes nothing. The same `(name, sessionKey)` as the running bridge changes nothing, including when that bridge has turned itself off (it is not restarted by a repeat register). Anything else stops the running bridge, then starts a new one if `wakeOff` is `""`. The bridge's deps:
 
-- `Find`: `codexwake.FindCodex`, wrapped to return it as a `Queuer`.
+- `Find`: the `wakeFindCodex` seam (below), which wraps `codexwake.FindCodex` and returns the `*Codex` as a `Queuer`, or its error unchanged.
 - `Wait`: `b.Wait(ctx, as, nil, false, cli.WakeMatch(b, as), 0)`, mapping "returned messages" to `nil`.
 - `Prompt`: `""` unless `b.Owns(as)`; else `cli.IdleWakePrompt(b, cfg, as)`. `Owns` keeps a second `agentbus mcp` that briefly shares the thread (a restart overlap) from firing too.
 - `Dial`: `codexwake.Dial(ctx, DialOptions{SocketPath, Version, ThreadID: sessionKey})`.
@@ -703,7 +703,7 @@ Expected: PASS.
 
 - [ ] **Step 3: Write the failing wiring tests**
 
-Seams in `wake.go`: `wakeGOOS = runtime.GOOS`, `wakeSocketPath = codexwake.SocketPath`, `wakeFindCodex = codexwake.FindCodex`, `wakeTiming = codexwake.DefaultTiming`. Tests set short timing, point `wakeSocketPath` at a `fakedaemon`, set `wakeFindCodex` to a recording double (as in Task 6) unless the test names `fakecodex`, connect with `mcp.NewClient(&mcp.Implementation{Name: "codex-mcp-client", Version: "0.177.3"}, nil)` over in-memory transports (as `TestRegisterRecordsClientInfoFromInitialize`, `server_test.go:1220`, does, but building the server with `newServer(ctx, b, cfg, log, mgr)` and a manager from `newWakeManager`, because `NewServer` passes a nil manager), register with `session_key` `00000000-0000-7000-8000-000000000001`, which the fake has loaded and idle, and set `StatusStaleMinutes` to 0 unless the test is about the nudge.
+Seams in `wake.go`: `wakeGOOS = runtime.GOOS`, `wakeSocketPath = codexwake.SocketPath`, `wakeFindCodex` (a `func(context.Context) (codexwake.Queuer, error)` whose default wraps `codexwake.FindCodex`; it is not `FindCodex` itself, which returns `*Codex`), `wakeTiming = codexwake.DefaultTiming`. Tests set short timing, point `wakeSocketPath` at a `fakedaemon`, set `wakeFindCodex` to return a recording `Queuer` double (as in Task 6) unless the test names `fakecodex`, in which case the default stays, connect with `mcp.NewClient(&mcp.Implementation{Name: "codex-mcp-client", Version: "0.177.3"}, nil)` over in-memory transports (as `TestRegisterRecordsClientInfoFromInitialize`, `server_test.go:1220`, does, but building the server with `newServer(ctx, b, cfg, log, mgr)` and a manager from `newWakeManager`, because `NewServer` passes a nil manager), register with `session_key` `00000000-0000-7000-8000-000000000001`, which the fake has loaded and idle, and set `StatusStaleMinutes` to 0 unless the test is about the nudge.
 
 | Test | Asserts |
 |---|---|

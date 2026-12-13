@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"net"
 	"net/http"
 	"os"
@@ -409,6 +410,29 @@ func TestClientIgnoresUnknownAndServerRequests(t *testing.T) {
 	}
 	for _, r := range d.Replies() {
 		t.Fatalf("client sent an unrequested frame: %s", r)
+	}
+}
+
+// The server-request warning goes to the injected logger (so to agentbus.log),
+// once per method, not to the global slog.
+func TestServerRequestWarningUsesInjectedLogger(t *testing.T) {
+	d := fakedaemon.Start(t)
+	d.AddThread(tid, "idle")
+	rec := &logRec{}
+	c, err := Dial(context.Background(), DialOptions{SocketPath: d.SocketPath(), Version: "t", ThreadID: tid, Log: slog.New(rec)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = c.Close() }()
+	d.Send(`{"id":98,"method":"item/commandExecution/requestApproval","params":{}}`)
+	d.Send(`{"id":99,"method":"item/commandExecution/requestApproval","params":{}}`)
+	for i := 0; i < 2; i++ { // barrier: the server frames were read before these replies
+		if _, err := c.ThreadStatus(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if n := rec.count(slog.LevelWarn, "ignoring it"); n != 1 {
+		t.Fatalf("warnings on the injected logger = %d, want 1", n)
 	}
 }
 

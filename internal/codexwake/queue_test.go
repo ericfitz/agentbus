@@ -56,7 +56,7 @@ var badThreadIDs = []string{
 }
 
 func TestValidThreadID(t *testing.T) {
-	for _, id := range []string{tid, "01a26b37-207a-77d2-b3c9-388a0ed1051e", "ffffffff-ffff-ffff-ffff-ffffffffffff"} {
+	for _, id := range []string{tid, "00000000-0000-7000-8000-0123456789ab", "ffffffff-ffff-ffff-ffff-ffffffffffff"} {
 		if !ValidThreadID(id) {
 			t.Errorf("ValidThreadID(%q) = false", id)
 		}

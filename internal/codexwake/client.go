@@ -32,8 +32,9 @@ var errClosed = errors.New("codex app-server connection closed")
 // DialOptions configures Dial.
 type DialOptions struct {
 	SocketPath string
-	Version    string // agentbus version, sent as clientInfo.version
-	ThreadID   string // the thread ThreadStatus reads and Changed watches
+	Version    string       // agentbus version, sent as clientInfo.version
+	ThreadID   string       // the thread ThreadStatus reads and Changed watches
+	Log        *slog.Logger // where the client's warnings go; nil discards them
 }
 
 // Client is a read-only connection to the Codex app-server daemon. It sends
@@ -60,6 +61,9 @@ type Client struct {
 // Dial connects to the control socket, then initializes. On error no
 // connection is left open.
 func Dial(ctx context.Context, o DialOptions) (*Client, error) {
+	if o.Log == nil {
+		o.Log = slog.New(slog.DiscardHandler)
+	}
 	hc := &http.Client{Transport: &http.Transport{
 		DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
 			var d net.Dialer
@@ -273,7 +277,7 @@ func (c *Client) dispatch(data []byte) {
 		c.warned[f.Method] = true
 		c.mu.Unlock()
 		if first {
-			slog.Warn("codex app-server sent a request; ignoring it", "method", f.Method)
+			c.o.Log.Warn("codex app-server sent a request; ignoring it", "method", f.Method)
 		}
 	case f.Method != "":
 		if f.Method != notifStatusChanged {

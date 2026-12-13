@@ -126,7 +126,7 @@ func (m *wakeManager) registered(name, parent, sessionKey, client string) {
 		ThreadID: sessionKey,
 		Find:     find,
 		Dial: func(ctx context.Context) (*codexwake.Client, error) {
-			return codexwake.Dial(ctx, codexwake.DialOptions{SocketPath: run.socket, Version: Version, ThreadID: sessionKey})
+			return codexwake.Dial(ctx, codexwake.DialOptions{SocketPath: run.socket, Version: Version, ThreadID: sessionKey, Log: m.log})
 		},
 		Wait: func(ctx context.Context) error {
 			msgs, err := m.b.Wait(ctx, name, nil, false, cli.WakeMatch(m.b, name), 0)

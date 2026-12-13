@@ -19,6 +19,9 @@ type HookInput struct {
 	StopHookActive     bool   `json:"stop_hook_active"`
 	StopHookActiveGrok bool   `json:"stopHookActive"`
 
+	// Prompt is the UserPromptSubmit prompt text (Claude Code and Codex).
+	Prompt string `json:"prompt"`
+
 	HookEventName      string   `json:"hookEventName"`
 	ConversationID     string   `json:"conversationId"`
 	RootConversationID string   `json:"rootConversationId"`

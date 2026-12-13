@@ -58,8 +58,12 @@ func Park(cfg config.Config, as, cwd string, out, warn io.Writer) error {
 // hook that has read its stdin: without -as it resolves the session by hi's
 // session key first (hookSessionIdentity). It prints nothing and reports
 // nothing: any failure (no bus, no identity, a name that cannot be parked)
-// leaves the prompt untouched. Unparking an unparked session is a no-op.
+// leaves the prompt untouched. A prompt that is the wake bridge's own text
+// (isWakePrompt) unparks nothing. Unparking an unparked session is a no-op.
 func UnparkHook(cfg config.Config, as string, hi HookInput, cwd string, warn io.Writer) {
+	if isWakePrompt(hi.Prompt) {
+		return // the Codex wake bridge's own turn: a park survives it (#77)
+	}
 	b, err := bus.Open(cfg, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	if err != nil {
 		return

@@ -59,33 +59,13 @@ func stopReason(b *bus.Bus, cfg config.Config, as string, withChannels bool) str
 		return "" // an upgrade drain: never nudge or loop (see DrainSilencesStop)
 	}
 	nudge := statusNudge(b, cfg, as, time.Now())
-	// A nanosecond timeout makes Wait check once and return.
-	// A parked session keeps only its direct messages (ADR 0025 decision 3).
-	msgs, err := b.Wait(context.Background(), as, nil, false, parkedMatch(b, as, nil), time.Nanosecond)
-	if err != nil || len(msgs) == 0 {
+	head := wakeHead(b, cfg, as, withChannels)
+	if head == "" {
 		// Not subscribed here (not an agentbus session), or nothing new: the
 		// nudge, when there is one, is the whole reason.
 		return nudge
 	}
-	seen := map[string]bool{}
-	var chans []string
-	for _, m := range msgs {
-		if !seen[m.Channel] {
-			seen[m.Channel] = true
-			chans = append(chans, m.Channel)
-		}
-	}
-	sort.Strings(chans)
-	n := fmt.Sprint(len(msgs))
-	if len(msgs) >= cfg.ReceiveMaxCount {
-		n += "+"
-	}
-	where := ""
-	if withChannels {
-		where = " on " + strings.Join(chans, ", ")
-	}
-	head := fmt.Sprintf("Agentbus: %s new message(s) for %s%s. Call receive "+
-		"(ack the previous batch) and handle what concerns you. ", n, as, where)
+	head += " "
 	// ADR 0025: one tail for every harness; Codex has no idle wake.
 	tail := fmt.Sprintf("Then, except on Codex, make sure a background `agentbus wait -as %s` is running "+
 		"(start one; it replaces any running wait) so the next message wakes you, and stop. If it exits 2, read stderr; do not loop.", as)
@@ -144,3 +124,68 @@ func nudgeLine(st *bus.AgentStatus, now time.Time, staleMin int) string {
 
 // nudgeTextRunes is the longest status text, in runes, the nudge quotes.
 const nudgeTextRunes = 80
+
+// wakeHead is the new-message sentence for as, or "" when no unreceived
+// message passes WakeMatch or the bus cannot say. It has no trailing space.
+func wakeHead(b *bus.Bus, cfg config.Config, as string, withChannels bool) string {
+	// A nanosecond timeout makes Wait check once and return.
+	// A parked session keeps only its direct messages (ADR 0025 decision 3).
+	msgs, err := b.Wait(context.Background(), as, nil, false, WakeMatch(b, as), time.Nanosecond)
+	if err != nil || len(msgs) == 0 {
+		return ""
+	}
+	seen := map[string]bool{}
+	var chans []string
+	for _, m := range msgs {
+		if !seen[m.Channel] {
+			seen[m.Channel] = true
+			chans = append(chans, m.Channel)
+		}
+	}
+	sort.Strings(chans)
+	n := fmt.Sprint(len(msgs))
+	if len(msgs) >= cfg.ReceiveMaxCount {
+		n += "+"
+	}
+	where := ""
+	if withChannels {
+		where = " on " + strings.Join(chans, ", ")
+	}
+	return fmt.Sprintf("Agentbus: %s new message(s) for %s%s. Call receive "+
+		"(ack the previous batch) and handle what concerns you.", n, as, where)
+}
+
+// WakeMatch is the wake predicate of `agentbus wait -as as` with no filter.
+func WakeMatch(b *bus.Bus, as string) func(bus.Message) bool { return parkedMatch(b, as, nil) }
+
+// wakeHeadEnd is the end of every wake head; UnparkHook recognizes it.
+const wakeHeadEnd = "Call receive (ack the previous batch) and handle what concerns you."
+
+// IdleWakePrompt is the text of the turn the Codex wake bridge queues for as,
+// or "" when it must not wake now: during an upgrade drain silence, with no
+// live session for as, on any error, and when no unreceived message passes
+// WakeMatch. A status nudge alone is never a prompt. It is the nudge (when
+// there is one), a space, and the head with channels; every result begins
+// with "Agentbus: ".
+func IdleWakePrompt(b *bus.Bus, cfg config.Config, as string) string {
+	if b.DrainSilencesStop(as) {
+		return ""
+	}
+	if live, err := b.SessionLive(as); err != nil || !live {
+		return ""
+	}
+	head := wakeHead(b, cfg, as, true)
+	if head == "" {
+		return ""
+	}
+	if nudge := statusNudge(b, cfg, as, time.Now()); nudge != "" {
+		return nudge + " " + head
+	}
+	return head
+}
+
+// isWakePrompt reports whether prompt is a turn the wake bridge queued.
+func isWakePrompt(prompt string) bool {
+	p := strings.TrimSpace(prompt)
+	return strings.HasPrefix(p, "Agentbus: ") && strings.HasSuffix(p, wakeHeadEnd)
+}

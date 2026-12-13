@@ -98,6 +98,13 @@ daemon's control socket to decide when.
    in a user-role turn with no human present, and enough long names push it
    past the 4096-byte limit, which would silently suppress the wake. The
    Stop hook's own reason keeps its channel list (hook role, unchanged).
+9. **Human decision (2026-12-13):** ship with headless-wake renewal
+   documented, and cap it in a follow-up (#84). The live check found that each
+   headless wake renews the daemon's 60 s unload window, so a quit thread
+   keeps taking wake turns while wakeable messages arrive less than a minute
+   apart; two agents answering each other can keep it running, because each
+   wake turn's receive clears the loop guard. A cap needs a signal the bridge
+   lacks today: whether a TUI client is attached.
 
 ## Approaches considered
 

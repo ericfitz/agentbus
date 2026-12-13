@@ -49,6 +49,7 @@ From the plan:
 
 - One daemon connection per Codex thread and one short-lived `codex` process per wake.
 - Nothing on Windows, without the daemon, with a `codex` that has no `queue`, or for a thread the daemon has unloaded.
+- Each headless wake renews the daemon's unload window (live check, 2026-12-13): after the TUI quits, a thread keeps taking wake turns while wakeable messages arrive less than a minute apart, and two agents answering each other can keep it running, since each wake turn's `receive` clears the loop guard. Human decision (2026-12-13): ship with this documented; a cap is #84.
 - A custom `CODEX_HOME` that the MCP server's environment does not carry leaves the bridge off. This is a documented limit, not a logged off reason.
 - The daemon socket fallback (`codex app-server daemon version`) runs at most once per process and a failure is kept: a later register with the same name and session key does not retry it. The default-location socket is checked again when a new bridge starts (another name or session key); a register with the same name and session key decides nothing again.
 - The wake appears in the transcript as a user message.

@@ -746,6 +746,13 @@ direct messages.
   loaded. The daemon unloaded an idle thread about 60 s after its last client
   left when this was recorded; the bridge never wakes an unloaded thread,
   although `--resume` could load it.
+- Each wake turn keeps the thread loaded for another minute or so. After you
+  quit Codex, the thread keeps taking wake turns for as long as messages that
+  wake it arrive less than a minute apart, for example two agents answering
+  each other. The loop guard does not stop this, because each wake turn's
+  `receive` clears it. Parking stops wakes for channel messages but not for
+  DMs; `codex_wake: false` stops all of them from the agent's next register.
+  A cap is tracked in issue #84.
 - If you start a turn in the same moment the bridge fires, the wake runs as one
   extra turn after yours.
 - A command that times out (60 s) is not retried, because Codex may have stored
@@ -934,14 +941,12 @@ the Codex app-server daemon, after installing the build and restarting Codex.
    Reopen with `codex resume`, then quit again, wait two minutes, and send a
    DM: nothing runs, and the agent gets the message when its next session
    starts.
-   Then check whether each headless wake renews the daemon's unload window:
-   quit the TUI, send a DM, and when that headless turn ends (watch the log
-   for `codex wake queued` and the turn finishing in `codex resume`) send a
-   second DM within about 60 seconds of it. Record whether the second DM
-   also starts a turn, the time between the first turn ending and the second
-   DM, and whether further DMs spaced the same way keep starting turns
-   (the answer decides whether two agents answering each other can keep a
-   quit thread running).
+   `codex resume` alone starts no bridge: give the agent a turn so it
+   registers before you quit. Then check that each headless wake renews the
+   unload window: quit, send a DM, and when that headless turn ends send a
+   second DM within about 40 seconds. It starts a turn too (observed
+   2026-12-13), and the bridge's `agentbus mcp` exits about 60 seconds after
+   the last turn ends.
 5. Set `codex_wake: false`, restart Codex, repeat step 1: no turn starts, and
    the log says `codex wake off` with `codex_wake is false`.
 

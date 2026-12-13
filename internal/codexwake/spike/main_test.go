@@ -100,6 +100,7 @@ func (s *stub) param(method string) json.RawMessage {
 }
 
 func (s *stub) handle(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("X-Leak", s.home+" "+s.userName+" "+testThreadID)
 	c, err := websocket.Accept(w, r, nil)
 	if err != nil {
 		return
@@ -145,8 +146,10 @@ func (s *stub) handle(w http.ResponseWriter, r *http.Request) {
 		case "thread/read":
 			result = map[string]any{"thread": map[string]any{
 				"id": testThreadID, "sessionId": testThreadID, "cwd": s.cwd,
-				"path":   s.home + "/.codex/sessions/rollout-" + testThreadID + ".jsonl",
-				"status": map[string]any{"type": status},
+				"path":              s.home + "/.codex/sessions/rollout-" + testThreadID + ".jsonl",
+				"status":            map[string]any{"type": status},
+				"note":              "SECRETMARK " + s.home + " " + s.userName + " " + testThreadID,
+				"k-" + testThreadID: 1,
 			}}
 		case "turn/start":
 			result = map[string]any{"turn": map[string]any{"id": "019a1b2c-3d4e-7f50-8a6b-bbbbbbbbbbbb"}}
@@ -186,7 +189,10 @@ func TestRefusesThreadOutsideCwd(t *testing.T) {
 	s := newStub(t, "/elsewhere")
 	o := testOpts(s, dir)
 	o.fire = true
-	_, err := runIt(t, o)
+	out, err := runIt(t, o)
+	if strings.Contains(out, "SECRETMARK") {
+		t.Fatalf("the foreign thread's reply was recorded:\n%s", out)
+	}
 	if err == nil || !strings.Contains(err.Error(), "/elsewhere") || !strings.Contains(err.Error(), dir) {
 		t.Fatalf("want error naming both paths, got %v", err)
 	}
@@ -309,6 +315,15 @@ func TestRecordsUnloadedThreadReadOnly(t *testing.T) {
 	if !strings.Contains(out, `"method":"thread/loaded/list"`) || !strings.Contains(out, `"cwd"`) {
 		t.Fatalf("list and thread/read reply not recorded:\n%s", out)
 	}
+	foundReply := false
+	for _, l := range strings.Split(out, "\n") {
+		if strings.Contains(l, `"dir":"recv"`) && strings.Contains(l, `"data":["00000000-0000-7000-8000-000000000002"]`) {
+			foundReply = true
+		}
+	}
+	if !foundReply {
+		t.Fatalf("thread/loaded/list reply (recv frame) not recorded:\n%s", out)
+	}
 	if n := s.count("turn/start"); n != 0 {
 		t.Fatalf("turn/start sent %d times", n)
 	}
@@ -353,7 +368,7 @@ func TestRecordsAndRedacts(t *testing.T) {
 		}
 	}
 	userAgent := "codex-test/1.0 (" + s.userName + " at " + s.home + ")"
-	for _, bad := range []string{s.home, s.userName, testThreadID, otherThread, userAgent} {
+	for _, bad := range []string{s.home, s.userName, testThreadID, otherThread, userAgent, "k-" + testThreadID} {
 		if strings.Contains(out, bad) {
 			t.Errorf("output contains %q", bad)
 		}
@@ -376,5 +391,60 @@ func TestParseSocketPath(t *testing.T) {
 	}
 	if _, err := parseSocketPath([]byte(`not json`)); err == nil {
 		t.Fatal("bad JSON must be an error")
+	}
+}
+
+func TestLeaksDetectsPrivateData(t *testing.T) {
+	if got := leaks([]byte(`{"a":"abc-secret-id"}`), []string{"nope", "secret-id"}); got != "secret-id" {
+		t.Fatalf("got %q", got)
+	}
+	if got := leaks([]byte(`{"a":"/home/user x"}`), []string{"/home/user", "user"}); got != "" {
+		t.Fatalf("placeholders must not count as leaks, got %q", got)
+	}
+}
+
+func TestParseArgsRejects(t *testing.T) {
+	base := []string{"-cwd", "/x", "-out", "/y"}
+	if _, _, err := parseArgs(base, &bytes.Buffer{}); err != nil {
+		t.Fatalf("valid args rejected: %v", err)
+	}
+	cases := map[string][]string{
+		"positional": append(slices.Clone(base), "extra"),
+		"zero":       append(slices.Clone(base), "-listen", "0s"),
+		"negative":   append(slices.Clone(base), "-listen", "-1s"),
+		"no out":     {"-cwd", "/x"},
+		"unknown":    append(slices.Clone(base), "-bogus"),
+	}
+	for name, args := range cases {
+		if _, _, err := parseArgs(args, &bytes.Buffer{}); err == nil {
+			t.Errorf("%s: want error", name)
+		}
+	}
+}
+
+func TestRecordToKeepsPreviousOnFailure(t *testing.T) {
+	dir := t.TempDir()
+	s := newStub(t, "/elsewhere")
+	o := testOpts(s, dir)
+	outFile := filepath.Join(dir, "rec.jsonl")
+	if err := os.WriteFile(outFile, []byte("previous\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := recordTo(context.Background(), o, outFile); err == nil {
+		t.Fatal("want error")
+	}
+	b, _ := os.ReadFile(outFile)
+	if string(b) != "previous\n" {
+		t.Fatalf("previous recording changed: %q", b)
+	}
+	if m, _ := filepath.Glob(filepath.Join(dir, ".spike-*")); len(m) != 0 {
+		t.Fatalf("temp file left behind: %v", m)
+	}
+	s2 := newStub(t, dir)
+	if err := recordTo(context.Background(), testOpts(s2, dir), outFile); err != nil {
+		t.Fatal(err)
+	}
+	if b, _ := os.ReadFile(outFile); !strings.Contains(string(b), `"dir":"http"`) {
+		t.Fatalf("new recording not in place: %q", b)
 	}
 }

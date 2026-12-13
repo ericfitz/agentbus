@@ -64,6 +64,23 @@ type session struct {
 	nextID  int
 	done    chan struct{}
 	readErr error
+
+	lastRead json.RawMessage // result of the latest thread/read
+}
+
+// scrubLastRead replaces the recorded frame that carries the latest
+// thread/read result with a placeholder, for a thread that is not ours.
+func (s *session) scrubLastRead() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if len(s.lastRead) == 0 {
+		return
+	}
+	for i := range s.records {
+		if s.records[i].dir == "recv" && bytes.Contains(s.records[i].raw, s.lastRead) {
+			s.records[i].raw = []byte(`{"omitted":"thread/read reply of a thread outside -cwd"}`)
+		}
+	}
 }
 
 func (s *session) rec(dir string, raw []byte) {
@@ -160,6 +177,7 @@ func (s *session) threadState(ctx context.Context, id string) (cwd, status strin
 	if err != nil {
 		return "", "", err
 	}
+	s.lastRead = res
 	var r struct {
 		Thread struct {
 			Cwd    string `json:"cwd"`
@@ -294,6 +312,7 @@ func run(ctx context.Context, o options, out io.Writer) (err error) {
 		return err
 	}
 	if !sameDir(cwd, o.cwd) {
+		s.scrubLastRead()
 		return fmt.Errorf("thread cwd %s is not the expected directory %s", cwd, o.cwd)
 	}
 	if o.fire && !isLoaded {
@@ -357,6 +376,9 @@ func newRedactor(target string) *redactor {
 		r.fakes[strings.ToLower(target)] = targetFakeID
 	}
 	var pairs []string
+	if target != "" {
+		pairs = append(pairs, target, targetFakeID)
+	}
 	if home, err := os.UserHomeDir(); err == nil && home != "" && home != "/" {
 		pairs = append(pairs, home, "/home/user")
 	}
@@ -388,14 +410,15 @@ func (r *redactor) str(v string) string {
 func (r *redactor) walk(v any) any {
 	switch x := v.(type) {
 	case map[string]any:
+		m := make(map[string]any, len(x))
 		for k, e := range x {
 			if k == "userAgent" {
-				x[k] = "redacted"
+				m[k] = "redacted"
 				continue
 			}
-			x[k] = r.walk(e)
+			m[r.str(k)] = r.walk(e)
 		}
-		return x
+		return m
 	case []any:
 		for i, e := range x {
 			x[i] = r.walk(e)
@@ -412,7 +435,8 @@ func writeRecords(out io.Writer, s *session, target string) error {
 	recs := append([]record(nil), s.records...)
 	s.mu.Unlock()
 	red := newRedactor(target)
-	enc := json.NewEncoder(out)
+	var buf bytes.Buffer
+	enc := json.NewEncoder(&buf)
 	enc.SetEscapeHTML(false)
 	for _, rc := range recs {
 		var frame any
@@ -430,7 +454,38 @@ func writeRecords(out io.Writer, s *session, target string) error {
 			return err
 		}
 	}
-	return nil
+	if needle := leaks(buf.Bytes(), sensitive(target)); needle != "" {
+		return errors.New("redaction left private data (the target thread id, home path or user name) in the output; nothing written")
+	}
+	_, err := out.Write(buf.Bytes())
+	return err
+}
+
+// sensitive lists strings that must not survive redaction.
+func sensitive(target string) []string {
+	var n []string
+	if target != "" {
+		n = append(n, target)
+	}
+	if home, err := os.UserHomeDir(); err == nil && home != "" && home != "/" {
+		n = append(n, home)
+	}
+	if u, err := user.Current(); err == nil && u.Username != "" {
+		n = append(n, u.Username)
+	}
+	return n
+}
+
+// leaks returns the first needle found in b. A needle contained in the
+// redaction placeholders themselves (a user named "user") cannot be checked.
+func leaks(b []byte, needles []string) string {
+	const placeholders = "/home/user redacted " + targetFakeID
+	for _, n := range needles {
+		if n != "" && !strings.Contains(placeholders, n) && bytes.Contains(b, []byte(n)) {
+			return n
+		}
+	}
+	return ""
 }
 
 func parseSocketPath(b []byte) (string, error) {
@@ -446,21 +501,43 @@ func parseSocketPath(b []byte) (string, error) {
 	return v.SocketPath, nil
 }
 
-func main() {
+const usage = "usage: spike -cwd DIR -out FILE [-thread ID] [-socket PATH] [-url URL] [-listen 45s] [-fire]"
+
+func parseArgs(args []string, errw io.Writer) (options, string, error) {
 	var o options
 	var outFile string
-	flag.StringVar(&o.cwd, "cwd", "", "directory of the thread to record (required)")
-	flag.StringVar(&o.thread, "thread", "", "thread id (default: the one thread found by cwd)")
-	flag.StringVar(&outFile, "out", "", "output JSONL file (required)")
-	flag.StringVar(&o.socket, "socket", "", "control socket path (default: from `codex app-server daemon version`)")
-	flag.StringVar(&o.url, "url", "ws://localhost/", "WebSocket URL")
-	flag.DurationVar(&o.listen, "listen", 45*time.Second, "how long to listen before firing")
-	flag.BoolVar(&o.fire, "fire", false, "start one turn with turn/start (only on an idle, loaded thread)")
-	flag.Parse()
-	o.pollEvery, o.idleFor, o.maxWait = time.Second, 10*time.Second, 120*time.Second
-	o.stderr = os.Stderr
+	fs := flag.NewFlagSet("spike", flag.ContinueOnError)
+	fs.SetOutput(errw)
+	fs.StringVar(&o.cwd, "cwd", "", "directory of the thread to record (required)")
+	fs.StringVar(&o.thread, "thread", "", "thread id (default: the one thread found by cwd)")
+	fs.StringVar(&outFile, "out", "", "output JSONL file (required)")
+	fs.StringVar(&o.socket, "socket", "", "control socket path (default: from `codex app-server daemon version`)")
+	fs.StringVar(&o.url, "url", "ws://localhost/", "WebSocket URL")
+	fs.DurationVar(&o.listen, "listen", 45*time.Second, "how long to listen before firing")
+	fs.BoolVar(&o.fire, "fire", false, "start one turn with turn/start (only on an idle, loaded thread)")
+	if err := fs.Parse(args); err != nil {
+		return o, "", err
+	}
+	if fs.NArg() > 0 {
+		return o, "", fmt.Errorf("unexpected arguments %q; %s", fs.Args(), usage)
+	}
 	if o.cwd == "" || outFile == "" {
-		fmt.Fprintln(os.Stderr, "usage: spike -cwd DIR -out FILE [-thread ID] [-socket PATH] [-url URL] [-listen 45s] [-fire]")
+		return o, "", errors.New(usage)
+	}
+	if o.listen <= 0 {
+		return o, "", fmt.Errorf("-listen must be positive, got %s", o.listen)
+	}
+	o.pollEvery, o.idleFor, o.maxWait = time.Second, 10*time.Second, 120*time.Second
+	o.stderr = errw
+	return o, outFile, nil
+}
+
+func main() {
+	o, outFile, err := parseArgs(os.Args[1:], os.Stderr)
+	if err != nil {
+		if !errors.Is(err, flag.ErrHelp) {
+			fmt.Fprintln(os.Stderr, "spike:", err)
+		}
 		os.Exit(2)
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Minute)
@@ -475,17 +552,34 @@ func main() {
 			os.Exit(1)
 		}
 	}
-	f, err := os.Create(outFile)
-	if err != nil {
+	if err := recordTo(ctx, o, outFile); err != nil {
 		fmt.Fprintln(os.Stderr, "spike:", err)
 		os.Exit(1)
 	}
+}
+
+// recordTo runs the recorder into a temporary file next to outFile and renames
+// it into place only on success, so a failed run never truncates a previous
+// recording.
+func recordTo(ctx context.Context, o options, outFile string) (err error) {
+	f, err := os.CreateTemp(filepath.Dir(outFile), ".spike-*.tmp")
+	if err != nil {
+		return err
+	}
+	defer func() {
+		if err != nil {
+			_ = os.Remove(f.Name())
+		}
+	}()
 	err = run(ctx, o, f)
 	if cerr := f.Close(); err == nil {
 		err = cerr
 	}
 	if err != nil {
-		fmt.Fprintln(os.Stderr, "spike:", err)
-		os.Exit(1)
+		return err
 	}
+	if err = os.Chmod(f.Name(), 0o644); err != nil {
+		return err
+	}
+	return os.Rename(f.Name(), outFile)
 }

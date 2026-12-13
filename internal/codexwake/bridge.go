@@ -1,0 +1,498 @@
+package codexwake
+
+import (
+	"context"
+	"errors"
+	"log/slog"
+	"slices"
+	"sync/atomic"
+	"time"
+)
+
+// Queuer runs one `codex queue` command. *Codex implements it.
+type Queuer interface {
+	Queue(ctx context.Context, threadID, text string) (Result, error)
+}
+
+// Timing holds the bridge's delays. Tests shorten them.
+type Timing struct {
+	Settle, Poll, WokenPoll, WokenGrace time.Duration
+	BackoffMin, BackoffMax              time.Duration // daemon connection
+	QueueBackoffMin, QueueBackoffMax    time.Duration // failed commands
+	MaxWakes                            int
+}
+
+// DefaultTiming returns the production delays.
+func DefaultTiming() Timing {
+	return Timing{
+		Settle:          2 * time.Second,
+		Poll:            5 * time.Second,
+		WokenPoll:       time.Second,
+		WokenGrace:      30 * time.Second,
+		BackoffMin:      time.Second,
+		BackoffMax:      time.Minute,
+		QueueBackoffMin: 5 * time.Second,
+		QueueBackoffMax: 10 * time.Minute,
+		MaxWakes:        3,
+	}
+}
+
+// Deps is everything the bridge needs from outside the package.
+type Deps struct {
+	As, ThreadID string
+	Find         func(ctx context.Context) (Queuer, error) // codex lookup and probe
+	Dial         func(ctx context.Context) (*Client, error)
+	Wait         func(ctx context.Context) error // nil: a message as would be woken for is unreceived; blocks until then
+	Prompt       func() string                   // the turn text now, or "" for "do not wake now"
+	Log          *slog.Logger
+	Timing       Timing
+}
+
+// Bridge wakes an idle Codex thread with `codex queue`. Create it with New
+// and run it once with Run. One goroutine does all the work, so two commands
+// never overlap.
+type Bridge struct {
+	d Deps
+	t Timing
+	l *slog.Logger
+
+	wakes atomic.Int64  // counted wakes since the last NoteReceive
+	recv  chan struct{} // NoteReceive signal, capacity 1
+
+	flags map[string]bool // log keys that are currently set; Run's goroutine only
+}
+
+// New returns a Bridge. A zero Timing means DefaultTiming.
+func New(d Deps) *Bridge {
+	t := d.Timing
+	if t == (Timing{}) {
+		t = DefaultTiming()
+	}
+	l := d.Log
+	if l == nil {
+		l = slog.New(slog.DiscardHandler)
+	}
+	return &Bridge{d: d, t: t, l: l, recv: make(chan struct{}, 1), flags: map[string]bool{}}
+}
+
+// NoteReceive records that the agent's receive succeeded: it clears the loop
+// guard. It is safe to call from any goroutine.
+func (b *Bridge) NoteReceive() {
+	b.wakes.Store(0)
+	select {
+	case b.recv <- struct{}{}:
+	default:
+	}
+}
+
+// Reasons Run returns when the bridge turns itself off.
+const (
+	offBadThread    = "session key is not a Codex thread id"
+	offNoCodex      = "codex not found"
+	offNoQueue      = "codex queue not supported"
+	offLookupFailed = "codex lookup failed"
+	offRejected     = "codex queue rejected the arguments"
+)
+
+// offError carries an off reason out of the state machine.
+type offError string
+
+func (e offError) Error() string { return string(e) }
+
+// errReconnect is returned by a wait when the daemon connection ended.
+var errReconnect = errors.New("codex app-server connection ended")
+
+// Run returns "" when ctx is done, or the reason the bridge turned itself
+// off. The connection is closed and no command is running when it returns.
+func (b *Bridge) Run(ctx context.Context) (off string) {
+	if !ValidThreadID(b.d.ThreadID) {
+		return offBadThread
+	}
+	q, err := b.d.Find(ctx)
+	if err != nil {
+		if ctx.Err() != nil {
+			return ""
+		}
+		switch {
+		case errors.Is(err, ErrCodexNotFound):
+			return offNoCodex
+		case errors.Is(err, ErrQueueUnsupported):
+			return offNoQueue
+		default:
+			b.l.Warn("codex lookup failed", "as", b.d.As, "err", err)
+			return offLookupFailed
+		}
+	}
+
+	backoff := b.t.BackoffMin
+	for {
+		if ctx.Err() != nil {
+			return ""
+		}
+		c, err := b.d.Dial(ctx)
+		if err != nil {
+			if ctx.Err() != nil {
+				return ""
+			}
+			b.clear("connected")
+			if b.set("unreachable") {
+				b.l.Info("codex app-server unreachable; retrying quietly", "as", b.d.As, "err", err)
+			}
+			if b.pause(ctx, nil, backoff, false) != nil {
+				return ""
+			}
+			backoff = next(backoff, b.t.BackoffMax)
+			continue
+		}
+		err = b.session(ctx, c, q, &backoff)
+		_ = c.Close()
+		if ctx.Err() != nil {
+			return ""
+		}
+		var oe offError
+		if errors.As(err, &oe) {
+			return string(oe)
+		}
+		b.clear("connected")
+		if b.set("lost") {
+			b.l.Info("codex app-server connection ended; reconnecting", "as", b.d.As, "err", err)
+		}
+		if b.pause(ctx, nil, backoff, false) != nil {
+			return ""
+		}
+		backoff = next(backoff, b.t.BackoffMax)
+	}
+}
+
+// session runs the state machine on one connection. It returns when the
+// connection ends (any error but offError), ctx is done, or the bridge turns
+// itself off (offError).
+func (b *Bridge) session(ctx context.Context, c *Client, q Queuer, backoff *time.Duration) error {
+	if err := b.ready(ctx, c); err != nil {
+		return err
+	}
+	*backoff = b.t.BackoffMin
+	b.clear("unreachable")
+	b.clear("lost")
+	if b.set("connected") {
+		b.l.Info("codex app-server connected", "as", b.d.As)
+	}
+	cmdBackoff := b.t.QueueBackoffMin
+	for {
+		// 2. Armed.
+		if err := b.armed(ctx, c); err != nil {
+			return err
+		}
+		// 3. Settle.
+		if err := b.pause(ctx, c, b.t.Settle, false); err != nil {
+			return err
+		}
+		// 4. Evaluate.
+		n, err := b.evaluate(ctx, c, q, &cmdBackoff)
+		if err != nil {
+			return err
+		}
+		switch n {
+		case nextWoken:
+			if err := b.woken(ctx, c); err != nil {
+				return err
+			}
+		case nextRecheck:
+			if err := b.ready(ctx, c); err != nil {
+				return err
+			}
+		}
+	}
+}
+
+// ready returns once the thread is in thread/loaded/list and thread/read
+// answers for it without an error and without notLoaded. Until then it
+// checks again at the doubling connection backoff, or on a status change.
+func (b *Bridge) ready(ctx context.Context, c *Client) error {
+	wait := b.t.BackoffMin
+	for {
+		ok, why, err := b.loaded(ctx, c)
+		if err != nil {
+			return err
+		}
+		if ok {
+			b.clear("notloaded")
+			return nil
+		}
+		if b.set("notloaded") {
+			b.l.Info("codex thread not loaded; not waking it", "as", b.d.As, "reason", why)
+		}
+		if err := b.pause(ctx, c, wait, true); err != nil {
+			return err
+		}
+		wait = next(wait, b.t.BackoffMax)
+	}
+}
+
+// loaded reports whether the thread may be woken. err is a connection error
+// (or ctx.Err); a daemon error answer is a "no" with a reason.
+func (b *Bridge) loaded(ctx context.Context, c *Client) (ok bool, why string, err error) {
+	ids, err := c.LoadedThreads(ctx)
+	if err != nil {
+		var re *RPCError
+		if errors.As(err, &re) {
+			return false, err.Error(), nil
+		}
+		return false, "", err
+	}
+	if !slices.Contains(ids, b.d.ThreadID) {
+		return false, "not in thread/loaded/list", nil
+	}
+	st, err := c.ThreadStatus(ctx)
+	if err != nil {
+		var re *RPCError
+		if errors.As(err, &re) {
+			return false, err.Error(), nil
+		}
+		return false, "", err
+	}
+	if st == StatusNotLoaded {
+		return false, "status notLoaded", nil
+	}
+	return true, "", nil
+}
+
+// armed blocks until Wait says a message is unreceived.
+func (b *Bridge) armed(ctx context.Context, c *Client) error {
+	for {
+		wctx, cancel := context.WithCancel(ctx)
+		stop := make(chan struct{})
+		go func() {
+			select {
+			case <-c.Done():
+				cancel()
+			case <-stop:
+			}
+		}()
+		err := b.d.Wait(wctx)
+		close(stop)
+		cancel()
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		select {
+		case <-c.Done():
+			return errReconnect
+		default:
+		}
+		if err == nil {
+			return nil
+		}
+		if err := b.pause(ctx, c, b.t.Poll, false); err != nil {
+			return err
+		}
+	}
+}
+
+type nextStep int
+
+const (
+	nextArm nextStep = iota
+	nextWoken
+	nextRecheck
+)
+
+// guardOK waits while the loop guard is tripped.
+func (b *Bridge) guardOK(ctx context.Context, c *Client) error {
+	for b.tripped() {
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-c.Done():
+			return errReconnect
+		case <-b.recv:
+		}
+	}
+	b.guardCleared()
+	return nil
+}
+
+// guardCleared logs once when a tripped guard has been cleared.
+func (b *Bridge) guardCleared() {
+	if b.flags["guard"] {
+		b.clear("guard")
+		b.l.Info("codex wake loop guard cleared", "as", b.d.As)
+	}
+}
+
+func (b *Bridge) tripped() bool { return b.wakes.Load() >= int64(b.t.MaxWakes) }
+
+// evaluate is step 4: decide whether to run the command now.
+func (b *Bridge) evaluate(ctx context.Context, c *Client, q Queuer, cmdBackoff *time.Duration) (nextStep, error) {
+	for {
+		if b.tripped() {
+			return nextArm, b.guardOK(ctx, c)
+		}
+		b.guardCleared()
+		text := b.d.Prompt()
+		if text == "" {
+			return nextArm, b.pause(ctx, c, b.t.Poll, false)
+		}
+		// The status read is the last step before the command.
+		st, err := c.ThreadStatus(ctx)
+		if err != nil {
+			var re *RPCError
+			if errors.As(err, &re) {
+				b.l.Debug("codex thread/read refused", "as", b.d.As, "err", err)
+				return nextRecheck, nil
+			}
+			return 0, err
+		}
+		switch st {
+		case StatusIdle:
+			b.clear("systemerror")
+			return b.fire(ctx, c, q, text, cmdBackoff)
+		case StatusNotLoaded:
+			return nextRecheck, nil
+		case StatusActive:
+			b.clear("systemerror")
+		case StatusSystemError:
+			if b.set("systemerror") {
+				b.l.Warn("codex thread is in systemError; not waking it", "as", b.d.As)
+			}
+		default:
+			if b.set("unknown:" + string(st)) {
+				b.l.Warn("codex thread has an unrecognized status; not waking it", "as", b.d.As, "status", string(st))
+			}
+		}
+		if err := b.pause(ctx, c, b.t.Poll, true); err != nil {
+			return 0, err
+		}
+	}
+}
+
+// fire runs the command and handles its result.
+func (b *Bridge) fire(ctx context.Context, c *Client, q Queuer, text string, cmdBackoff *time.Duration) (nextStep, error) {
+	res, err := q.Queue(ctx, b.d.ThreadID, text)
+	if ctx.Err() != nil {
+		return 0, ctx.Err()
+	}
+	if err != nil {
+		if b.set("refused") {
+			b.l.Warn("codex wake text refused; retrying with backoff", "as", b.d.As, "err", err)
+		}
+		return b.failed(ctx, c, cmdBackoff)
+	}
+	b.clear("refused")
+	switch res.Outcome {
+	case OutcomeQueued:
+		b.counted()
+		*cmdBackoff = b.t.QueueBackoffMin
+		if b.flags["queuefail"] {
+			b.clear("queuefail")
+			b.l.Info("codex queue recovered", "as", b.d.As)
+		}
+		b.l.Info("codex wake queued", "as", b.d.As, "exit", res.ExitCode,
+			"ms", res.Duration.Milliseconds(), "confirmed", res.Confirmed)
+		if !res.Confirmed && b.set("cause:unconfirmed") {
+			b.l.Warn("codex queue exited 0 without confirming the message", "as", b.d.As)
+		}
+		if res.Stderr != "" && b.set("cause:stderr") {
+			b.l.Warn("codex queue wrote to stderr", "as", b.d.As, "stderr", res.Stderr)
+		}
+		return nextWoken, nil
+	case OutcomeFailed:
+		if b.set("queuefail") {
+			b.l.Warn("codex queue failed; retrying with backoff", "as", b.d.As,
+				"exit", res.ExitCode, "stderr", res.Stderr)
+		}
+		return b.failed(ctx, c, cmdBackoff)
+	case OutcomeRejected:
+		b.l.Warn("codex queue rejected the arguments; turning the bridge off", "as", b.d.As,
+			"exit", res.ExitCode, "stderr", res.Stderr)
+		return 0, offError(offRejected)
+	default: // OutcomeUnknown and any value this code does not know
+		b.counted()
+		b.l.Warn("codex queue result unknown; the message may be stored, not retrying",
+			"as", b.d.As, "outcome", res.Outcome.String(), "exit", res.ExitCode, "stderr", res.Stderr)
+		return nextWoken, nil
+	}
+}
+
+func (b *Bridge) failed(ctx context.Context, c *Client, cmdBackoff *time.Duration) (nextStep, error) {
+	d := *cmdBackoff
+	*cmdBackoff = next(d, b.t.QueueBackoffMax)
+	return nextArm, b.pause(ctx, c, d, false)
+}
+
+// counted counts one wake and trips the loop guard at MaxWakes.
+func (b *Bridge) counted() {
+	if b.wakes.Add(1) >= int64(b.t.MaxWakes) && b.set("guard") {
+		b.l.Warn("codex wake loop guard tripped; waiting for the agent to receive",
+			"as", b.d.As, "wakes", b.t.MaxWakes)
+	}
+}
+
+// woken is step 5: the idle period is spent. Return once the turn has run
+// (active, then not active) or WokenGrace has passed without seeing it.
+func (b *Bridge) woken(ctx context.Context, c *Client) error {
+	deadline := time.Now().Add(b.t.WokenGrace)
+	sawActive := false
+	for {
+		st, err := c.ThreadStatus(ctx)
+		if err != nil {
+			var re *RPCError
+			if errors.As(err, &re) {
+				return nil // step 4 will refuse and re-check
+			}
+			return err
+		}
+		switch {
+		case st == StatusActive:
+			sawActive = true
+		case sawActive, !time.Now().Before(deadline):
+			return nil
+		}
+		if err := b.pause(ctx, c, b.t.WokenPoll, true); err != nil {
+			return err
+		}
+	}
+}
+
+// pause waits d, ending early on a status change if onChange. It returns
+// ctx.Err() when ctx is done and errReconnect when the connection ended. c
+// may be nil (no connection).
+func (b *Bridge) pause(ctx context.Context, c *Client, d time.Duration, onChange bool) error {
+	var done, changed <-chan struct{}
+	if c != nil {
+		done = c.Done()
+		if onChange {
+			changed = c.Changed()
+		}
+	}
+	t := time.NewTimer(d)
+	defer t.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-done:
+		return errReconnect
+	case <-t.C:
+		return nil
+	case <-changed:
+		return nil
+	}
+}
+
+func next(d, limit time.Duration) time.Duration {
+	if d *= 2; d > limit {
+		return limit
+	}
+	return d
+}
+
+// set marks a log key and reports whether it was newly set.
+func (b *Bridge) set(k string) bool {
+	if b.flags[k] {
+		return false
+	}
+	b.flags[k] = true
+	return true
+}
+
+func (b *Bridge) clear(k string) { delete(b.flags, k) }

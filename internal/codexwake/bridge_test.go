@@ -1,0 +1,754 @@
+package codexwake
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"slices"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"log/slog"
+
+	"github.com/ericfitz/agentbus/internal/codexwake/fakedaemon"
+)
+
+var testTiming = Timing{
+	Settle: 20 * time.Millisecond, Poll: 50 * time.Millisecond,
+	WokenPoll: 10 * time.Millisecond, WokenGrace: 150 * time.Millisecond,
+	BackoffMin: 10 * time.Millisecond, BackoffMax: 40 * time.Millisecond,
+	QueueBackoffMin: 30 * time.Millisecond, QueueBackoffMax: 120 * time.Millisecond,
+	MaxWakes: 3,
+}
+
+const never = 10 * 20 * time.Millisecond // 10 x Settle
+
+// logRec captures log records.
+type logRec struct {
+	mu   sync.Mutex
+	recs []rec
+}
+
+type rec struct {
+	level slog.Level
+	msg   string
+}
+
+func (l *logRec) Enabled(context.Context, slog.Level) bool { return true }
+func (l *logRec) Handle(_ context.Context, r slog.Record) error {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.recs = append(l.recs, rec{r.Level, r.Message})
+	return nil
+}
+func (l *logRec) WithAttrs([]slog.Attr) slog.Handler { return l }
+func (l *logRec) WithGroup(string) slog.Handler      { return l }
+
+// count returns the records at or above Info whose message contains sub, at
+// exactly level (use -100 for any).
+func (l *logRec) count(level slog.Level, sub string) int {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	n := 0
+	for _, r := range l.recs {
+		if strings.Contains(r.msg, sub) && (level == -100 || r.level == level) {
+			n++
+		}
+	}
+	return n
+}
+
+// qcall is one recorded Queue call.
+type qcall struct {
+	thread, text string
+	start, end   time.Time
+}
+
+// fakeQ is the Queuer double. It records calls and, for a queued or unknown
+// result, makes the fake daemon's thread active as a queued turn would.
+type fakeQ struct {
+	d        *fakedaemon.Daemon
+	leave    bool // leave the thread's status alone
+	fn       func(ctx context.Context, n int) (Result, error)
+	mu       sync.Mutex
+	calls    []qcall
+	inflight int
+	overlap  bool
+	// readsAtActive is the thread/read count right after the thread was made
+	// active by the last call.
+	readsAtActive atomic.Int64
+}
+
+func (q *fakeQ) Queue(ctx context.Context, threadID, text string) (Result, error) {
+	q.mu.Lock()
+	q.inflight++
+	if q.inflight > 1 {
+		q.overlap = true
+	}
+	n := len(q.calls)
+	q.calls = append(q.calls, qcall{thread: threadID, text: text, start: time.Now()})
+	q.mu.Unlock()
+
+	res, err := Result{Outcome: OutcomeQueued, Confirmed: true}, error(nil)
+	if q.fn != nil {
+		res, err = q.fn(ctx, n)
+	}
+	if err == nil && (res.Outcome == OutcomeQueued || res.Outcome == OutcomeUnknown) && !q.leave {
+		q.d.SetStatus(tid, "active")
+		q.readsAtActive.Store(int64(len(q.d.Requests("thread/read"))))
+	}
+
+	q.mu.Lock()
+	q.inflight--
+	q.calls[n].end = time.Now()
+	q.mu.Unlock()
+	return res, err
+}
+
+func (q *fakeQ) count() int {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	return len(q.calls)
+}
+
+func (q *fakeQ) snapshot() []qcall {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	return slices.Clone(q.calls)
+}
+
+// rig wires a bridge to the fake daemon and the doubles.
+type rig struct {
+	t        *testing.T
+	d        *fakedaemon.Daemon
+	q        *fakeQ
+	b        *Bridge
+	log      *logRec
+	pending  atomic.Int64
+	waitCall atomic.Int64
+	waitRet  chan struct{} // a token each time Wait returned nil
+	dials    atomic.Int64
+	finds    atomic.Int64
+	mu       sync.Mutex
+	clients  []*Client
+	cancel   context.CancelFunc
+	done     chan string
+	result   string
+	stopped  bool
+	exited   bool // Run's result has been read from done
+}
+
+type rigOpts struct {
+	status   string // initial status; "" means idle; "-" means no thread
+	threadID string
+	find     func(ctx context.Context) (Queuer, error)
+	timing   Timing
+}
+
+func newRig(t *testing.T, o rigOpts) *rig {
+	t.Helper()
+	d := fakedaemon.Start(t)
+	if o.status == "" {
+		o.status = "idle"
+	}
+	if o.status != "-" {
+		d.AddThread(tid, o.status)
+	}
+	if o.threadID == "" {
+		o.threadID = tid
+	}
+	if o.timing == (Timing{}) {
+		o.timing = testTiming
+	}
+	r := &rig{t: t, d: d, q: &fakeQ{d: d}, log: &logRec{}, waitRet: make(chan struct{}, 64), done: make(chan string, 1)}
+	find := o.find
+	if find == nil {
+		find = func(context.Context) (Queuer, error) { return r.q, nil }
+	}
+	r.b = New(Deps{
+		As: "tester", ThreadID: o.threadID,
+		Find: func(ctx context.Context) (Queuer, error) {
+			r.finds.Add(1)
+			return find(ctx)
+		},
+		Dial: func(ctx context.Context) (*Client, error) {
+			r.dials.Add(1)
+			c, err := Dial(ctx, DialOptions{SocketPath: d.SocketPath(), Version: "test", ThreadID: o.threadID})
+			if err == nil {
+				r.mu.Lock()
+				r.clients = append(r.clients, c)
+				r.mu.Unlock()
+			}
+			return c, err
+		},
+		Wait: func(ctx context.Context) error {
+			r.waitCall.Add(1)
+			tick := time.NewTicker(2 * time.Millisecond)
+			defer tick.Stop()
+			for {
+				if r.pending.Load() > 0 {
+					select {
+					case r.waitRet <- struct{}{}:
+					default:
+					}
+					return nil
+				}
+				select {
+				case <-ctx.Done():
+					return ctx.Err()
+				case <-tick.C:
+				}
+			}
+		},
+		Prompt: func() string {
+			if n := r.pending.Load(); n > 0 {
+				return fmt.Sprintf("Agentbus: wake %d", n)
+			}
+			return ""
+		},
+		Log:    slog.New(r.log),
+		Timing: o.timing,
+	})
+	t.Cleanup(func() { r.stop() })
+	return r
+}
+
+// start runs the bridge in the background.
+func (r *rig) start() {
+	ctx, cancel := context.WithCancel(context.Background())
+	r.cancel = cancel
+	go func() { r.done <- r.b.Run(ctx) }()
+}
+
+// stop cancels Run (if running), waits for it and checks the invariants
+// every test shares. It returns Run's result.
+func (r *rig) stop() string {
+	if r.stopped {
+		return r.result
+	}
+	r.stopped = true
+	if r.cancel != nil && !r.exited {
+		r.cancel()
+		select {
+		case r.result = <-r.done:
+		case <-time.After(2 * time.Second):
+			r.t.Error("Run did not return after cancel")
+		}
+	}
+	allowed := []string{"initialize", "initialized", "thread/loaded/list", "thread/read"}
+	for _, m := range r.d.Methods() {
+		if !slices.Contains(allowed, m) {
+			r.t.Errorf("bridge sent forbidden method %q", m)
+		}
+	}
+	if n := len(r.d.Replies()); n != 0 {
+		r.t.Errorf("bridge answered a server frame %d times", n)
+	}
+	r.q.mu.Lock()
+	overlap := r.q.overlap
+	r.q.mu.Unlock()
+	if overlap {
+		r.t.Error("two Queue calls overlapped")
+	}
+	return r.result
+}
+
+// waitResult waits for Run to return on its own and returns its value.
+func (r *rig) waitResult() string {
+	r.t.Helper()
+	select {
+	case s := <-r.done:
+		r.result, r.exited = s, true
+		r.cancel()
+		return s
+	case <-time.After(2 * time.Second):
+		r.t.Fatal("Run did not return")
+		return ""
+	}
+}
+
+func (r *rig) calls(n int) func() bool { return func() bool { return r.q.count() >= n } }
+
+func (r *rig) noMoreThan(t *testing.T, n int) {
+	t.Helper()
+	time.Sleep(never)
+	if got := r.q.count(); got > n {
+		t.Fatalf("Queue called %d times, want at most %d", got, n)
+	}
+}
+
+func (r *rig) closed(i int) bool {
+	r.mu.Lock()
+	c := r.clients[i]
+	r.mu.Unlock()
+	select {
+	case <-c.Done():
+		return true
+	default:
+		return false
+	}
+}
+
+func TestWakesOnceForIdleThread(t *testing.T) {
+	r := newRig(t, rigOpts{})
+	r.start()
+	r.pending.Store(1)
+	eventually(t, "a wake", r.calls(1))
+	c := r.q.snapshot()[0]
+	if c.text != "Agentbus: wake 1" || c.thread != tid {
+		t.Fatalf("call = %+v", c)
+	}
+	r.noMoreThan(t, 1)
+}
+
+func TestSecondWakeNeedsActiveThenIdle(t *testing.T) {
+	r := newRig(t, rigOpts{})
+	r.start()
+	r.pending.Store(1)
+	eventually(t, "first wake", r.calls(1))
+	r.noMoreThan(t, 1)
+	// The thread is active; wait for a read of it after that, then go idle.
+	eventually(t, "a read of the active thread", func() bool {
+		return int64(len(r.d.Requests("thread/read"))) > r.q.readsAtActive.Load()
+	})
+	r.d.SetStatus(tid, "idle")
+	eventually(t, "second wake", r.calls(2))
+}
+
+func TestBurstGivesOneTurn(t *testing.T) {
+	r := newRig(t, rigOpts{})
+	r.start()
+	r.pending.Store(1)
+	r.pending.Store(2)
+	r.pending.Store(3)
+	eventually(t, "a wake", r.calls(1))
+	r.noMoreThan(t, 1)
+	if c := r.q.snapshot()[0]; c.text != "Agentbus: wake 3" {
+		t.Fatalf("text = %q", c.text)
+	}
+}
+
+func TestNoFireWhileActiveThenFiresOnIdle(t *testing.T) {
+	r := newRig(t, rigOpts{status: "active"})
+	r.start()
+	r.pending.Store(1)
+	r.noMoreThan(t, 0)
+	r.d.SetStatus(tid, "idle")
+	eventually(t, "a wake", r.calls(1))
+}
+
+func TestNoFireWhenThreadTurnsActiveDuringSettle(t *testing.T) {
+	r := newRig(t, rigOpts{})
+	r.start()
+	r.pending.Store(1)
+	<-r.waitRet
+	r.d.SetStatus(tid, "active")
+	r.noMoreThan(t, 0)
+}
+
+func TestNoFireWhenPromptEmptyAfterSettle(t *testing.T) {
+	r := newRig(t, rigOpts{})
+	r.start()
+	r.pending.Store(1)
+	<-r.waitRet
+	r.pending.Store(0)
+	r.noMoreThan(t, 0)
+	r.pending.Store(1)
+	eventually(t, "a wake", r.calls(1))
+}
+
+func TestSystemErrorNeverWoken(t *testing.T) {
+	r := newRig(t, rigOpts{status: "systemError"})
+	r.start()
+	r.pending.Store(1)
+	r.noMoreThan(t, 0)
+	if n := r.log.count(-100, "systemError"); n != 1 {
+		t.Fatalf("systemError log records = %d, want 1", n)
+	}
+	r.d.SetStatus(tid, "idle")
+	eventually(t, "a wake", r.calls(1))
+}
+
+func TestUnknownStatusNeverWoken(t *testing.T) {
+	r := newRig(t, rigOpts{status: "weird"})
+	r.start()
+	r.pending.Store(1)
+	r.noMoreThan(t, 0)
+	if n := r.log.count(-100, "unrecognized status"); n != 1 {
+		t.Fatalf("unknown status log records = %d, want 1", n)
+	}
+}
+
+func TestNotLoadedNeverQueues(t *testing.T) {
+	r := newRig(t, rigOpts{})
+	r.start()
+	eventually(t, "armed", func() bool { return r.waitCall.Load() >= 1 })
+	r.d.RemoveThread(tid)
+	r.pending.Store(1)
+	r.noMoreThan(t, 0)
+	r.d.AddThread(tid, "idle")
+	eventually(t, "a wake", r.calls(1))
+}
+
+func TestThreadReadErrorNeverQueues(t *testing.T) {
+	r := newRig(t, rigOpts{})
+	r.d.FailRead(&fakedaemon.RPCError{Code: -32603, Message: "no rollout"})
+	r.start()
+	r.pending.Store(1)
+	r.noMoreThan(t, 0)
+	r.d.FailRead(nil)
+	eventually(t, "a wake", r.calls(1))
+}
+
+func TestThreadNotLoadedBacksOffAndRecovers(t *testing.T) {
+	r := newRig(t, rigOpts{status: "-"})
+	r.start()
+	r.pending.Store(1)
+	r.noMoreThan(t, 0)
+	if n := r.d.Connections(); n != 1 {
+		t.Fatalf("Connections = %d, want 1", n)
+	}
+	if n := r.log.count(-100, "not loaded"); n != 1 {
+		t.Fatalf("not-loaded log records = %d, want 1", n)
+	}
+	r.d.AddThread(tid, "idle")
+	eventually(t, "a wake", r.calls(1))
+}
+
+func TestPollOnlyMode(t *testing.T) {
+	r := newRig(t, rigOpts{status: "active"})
+	r.d.Notify(false)
+	r.start()
+	r.pending.Store(1)
+	eventually(t, "a poll", func() bool { return len(r.d.Requests("thread/read")) >= 3 })
+	r.d.SetStatus(tid, "idle")
+	eventually(t, "a wake", r.calls(1))
+}
+
+func TestWokenGraceRearms(t *testing.T) {
+	r := newRig(t, rigOpts{})
+	r.q.leave = true
+	r.start()
+	r.pending.Store(1)
+	eventually(t, "three wakes", r.calls(3))
+	cs := r.q.snapshot()
+	for i := 1; i < 3; i++ {
+		if gap := cs[i].start.Sub(cs[i-1].start); gap < testTiming.WokenGrace {
+			t.Fatalf("gap %d = %v, want at least %v", i, gap, testTiming.WokenGrace)
+		}
+	}
+	r.noMoreThan(t, 3)
+}
+
+func TestLoopGuardStopsAndResumes(t *testing.T) {
+	r := newRig(t, rigOpts{})
+	r.start()
+	r.pending.Store(1)
+	for i := 1; i <= 3; i++ {
+		eventually(t, fmt.Sprintf("wake %d", i), r.calls(i))
+		// Let the bridge see the turn as active before it ends.
+		eventually(t, "a read of the active thread", func() bool {
+			return int64(len(r.d.Requests("thread/read"))) > r.q.readsAtActive.Load()
+		})
+		r.d.SetStatus(tid, "idle")
+	}
+	r.noMoreThan(t, 3)
+	if n := r.log.count(slog.LevelWarn, "loop guard"); n != 1 {
+		t.Fatalf("guard warnings = %d, want 1", n)
+	}
+	r.b.NoteReceive()
+	eventually(t, "a fourth wake", r.calls(4))
+}
+
+func TestQueueFailedBacksOff(t *testing.T) {
+	r := newRig(t, rigOpts{})
+	r.q.fn = func(_ context.Context, n int) (Result, error) {
+		if n < 2 {
+			return Result{Outcome: OutcomeFailed, ExitCode: 1, Stderr: "boom"}, nil
+		}
+		return Result{Outcome: OutcomeQueued, Confirmed: true}, nil
+	}
+	r.start()
+	r.pending.Store(1)
+	eventually(t, "three calls", r.calls(3))
+	eventually(t, "the wake counted", func() bool { return r.b.wakes.Load() == 1 })
+	cs := r.q.snapshot()
+	if gap := cs[1].start.Sub(cs[0].end); gap < testTiming.QueueBackoffMin {
+		t.Fatalf("first retry after %v, want at least %v", gap, testTiming.QueueBackoffMin)
+	}
+	if gap := cs[2].start.Sub(cs[1].end); gap < 2*testTiming.QueueBackoffMin {
+		t.Fatalf("second retry after %v, want at least %v", gap, 2*testTiming.QueueBackoffMin)
+	}
+	if n := r.log.count(slog.LevelWarn, "queue failed"); n != 1 {
+		t.Fatalf("failure warnings = %d, want 1", n)
+	}
+	if n := r.log.count(slog.LevelInfo, "queue recovered"); n != 1 {
+		t.Fatalf("recovery lines = %d, want 1", n)
+	}
+}
+
+func TestQueueFailedForeverIsQuiet(t *testing.T) {
+	r := newRig(t, rigOpts{})
+	r.q.fn = func(context.Context, int) (Result, error) {
+		return Result{Outcome: OutcomeFailed, ExitCode: 1}, nil
+	}
+	r.start()
+	r.pending.Store(1)
+	time.Sleep(500 * time.Millisecond)
+	if n := r.q.count(); n < 2 || n > 6 {
+		t.Fatalf("Queue called %d times, want 2 to 6", n)
+	}
+	if n := r.log.count(slog.LevelWarn, ""); n != 1 {
+		t.Fatalf("warnings = %d, want 1", n)
+	}
+	if r.b.wakes.Load() != 0 {
+		t.Fatal("a failed command counted as a wake")
+	}
+}
+
+func TestQueueRejectedTurnsBridgeOff(t *testing.T) {
+	r := newRig(t, rigOpts{})
+	r.q.fn = func(context.Context, int) (Result, error) {
+		return Result{Outcome: OutcomeRejected, ExitCode: 2, Stderr: "usage"}, nil
+	}
+	r.start()
+	r.pending.Store(1)
+	if got := r.waitResult(); got != "codex queue rejected the arguments" {
+		t.Fatalf("Run = %q", got)
+	}
+	if n := r.q.count(); n != 1 {
+		t.Fatalf("calls = %d, want 1", n)
+	}
+	if !r.closed(0) {
+		t.Fatal("connection still open")
+	}
+}
+
+func TestQueueUnknownCountsAsWake(t *testing.T) {
+	r := newRig(t, rigOpts{})
+	r.q.leave = true
+	r.q.fn = func(context.Context, int) (Result, error) {
+		return Result{Outcome: OutcomeUnknown, ExitCode: -1}, nil
+	}
+	r.start()
+	r.pending.Store(1)
+	eventually(t, "three calls", r.calls(3))
+	cs := r.q.snapshot()
+	for i := 1; i < 3; i++ {
+		if gap := cs[i].start.Sub(cs[i-1].start); gap < testTiming.WokenGrace {
+			t.Fatalf("gap %d = %v, want at least %v", i, gap, testTiming.WokenGrace)
+		}
+	}
+	r.noMoreThan(t, 3)
+	if n := r.log.count(slog.LevelWarn, "loop guard"); n != 1 {
+		t.Fatalf("guard warnings = %d, want 1", n)
+	}
+}
+
+func TestUnrecognizedOutcomeCountsAsWake(t *testing.T) {
+	for _, o := range []Outcome{0, 99} {
+		t.Run(o.String(), func(t *testing.T) {
+			r := newRig(t, rigOpts{})
+			r.q.leave = true
+			r.q.fn = func(context.Context, int) (Result, error) { return Result{Outcome: o}, nil }
+			r.start()
+			r.pending.Store(1)
+			eventually(t, "a wake counted", func() bool { return r.b.wakes.Load() == 1 })
+			if n := r.q.count(); n != 1 {
+				t.Fatalf("calls = %d, want 1 (no retry inside the grace period)", n)
+			}
+			if n := r.log.count(slog.LevelWarn, "unknown"); n != 1 {
+				t.Fatalf("unknown warnings = %d, want 1", n)
+			}
+		})
+	}
+}
+
+func TestUnconfirmedQueueLogsWarning(t *testing.T) {
+	cases := map[string]Result{
+		"unconfirmed": {Outcome: OutcomeQueued, Confirmed: false},
+		"stderr":      {Outcome: OutcomeQueued, Confirmed: true, Stderr: "warning: x"},
+	}
+	for name, res := range cases {
+		t.Run(name, func(t *testing.T) {
+			r := newRig(t, rigOpts{})
+			r.q.fn = func(context.Context, int) (Result, error) { return res, nil }
+			r.start()
+			r.pending.Store(1)
+			eventually(t, "a wake counted", func() bool { return r.b.wakes.Load() == 1 })
+			if n := r.log.count(slog.LevelWarn, ""); n != 1 {
+				t.Fatalf("warnings = %d, want 1", n)
+			}
+		})
+	}
+}
+
+func TestRefusedTextNeverRuns(t *testing.T) {
+	r := newRig(t, rigOpts{})
+	r.q.fn = func(context.Context, int) (Result, error) { return Result{}, ErrInvalidText }
+	r.start()
+	r.pending.Store(1)
+	eventually(t, "two attempts", r.calls(2))
+	cs := r.q.snapshot()
+	if gap := cs[1].start.Sub(cs[0].end); gap < testTiming.QueueBackoffMin {
+		t.Fatalf("retry after %v, want at least %v", gap, testTiming.QueueBackoffMin)
+	}
+	if n := r.log.count(slog.LevelWarn, ""); n != 1 {
+		t.Fatalf("warnings = %d, want 1", n)
+	}
+	if r.b.wakes.Load() != 0 {
+		t.Fatal("a refused text counted as a wake")
+	}
+}
+
+func TestInvalidThreadIDTurnsBridgeOff(t *testing.T) {
+	for _, id := range []string{"my-thread", "--resume", "0000000A-0000-7000-8000-000000000001"} {
+		t.Run(id, func(t *testing.T) {
+			r := newRig(t, rigOpts{threadID: id})
+			r.start()
+			if got := r.waitResult(); got != "session key is not a Codex thread id" {
+				t.Fatalf("Run = %q", got)
+			}
+			if r.finds.Load() != 0 || r.d.Connections() != 0 || r.dials.Load() != 0 {
+				t.Fatalf("finds=%d dials=%d connections=%d, want none", r.finds.Load(), r.dials.Load(), r.d.Connections())
+			}
+		})
+	}
+}
+
+func TestFindFailureTurnsBridgeOff(t *testing.T) {
+	cases := []struct {
+		err  error
+		want string
+	}{
+		{ErrCodexNotFound, "codex not found"},
+		{fmt.Errorf("wrapped: %w", ErrQueueUnsupported), "codex queue not supported"},
+		{errors.New("probe exploded"), "codex lookup failed"},
+	}
+	for _, c := range cases {
+		t.Run(c.want, func(t *testing.T) {
+			r := newRig(t, rigOpts{find: func(context.Context) (Queuer, error) { return nil, c.err }})
+			r.start()
+			if got := r.waitResult(); got != c.want {
+				t.Fatalf("Run = %q, want %q", got, c.want)
+			}
+			if r.d.Connections() != 0 || r.dials.Load() != 0 {
+				t.Fatal("dialed after a failed lookup")
+			}
+		})
+	}
+}
+
+func TestReconnectAfterDrop(t *testing.T) {
+	r := newRig(t, rigOpts{})
+	r.start()
+	eventually(t, "armed", func() bool { return r.waitCall.Load() >= 1 })
+	r.d.DropConnections()
+	eventually(t, "a second connection", func() bool { return r.d.Connections() >= 2 })
+	eventually(t, "re-armed", func() bool { return r.waitCall.Load() >= 2 })
+	r.pending.Store(1)
+	eventually(t, "a wake", r.calls(1))
+}
+
+func TestDaemonDownBacksOffQuietly(t *testing.T) {
+	r := newRig(t, rigOpts{})
+	r.d.Stop()
+	r.start()
+	r.pending.Store(1)
+	time.Sleep(300 * time.Millisecond)
+	if n := r.dials.Load(); n > 12 || n < 2 {
+		t.Fatalf("dial attempts = %d, want 2 to 12", n)
+	}
+	if n := r.log.count(-100, "unreachable"); n != 1 {
+		t.Fatalf("unreachable records = %d, want 1", n)
+	}
+	r.d.Restart()
+	eventually(t, "a wake", r.calls(1))
+}
+
+func TestInitializeFailureBacksOffQuietly(t *testing.T) {
+	r := newRig(t, rigOpts{})
+	r.d.FailInitialize("unsupported")
+	r.start()
+	r.pending.Store(1)
+	time.Sleep(300 * time.Millisecond)
+	if n := r.dials.Load(); n > 12 || n < 2 {
+		t.Fatalf("dial attempts = %d, want 2 to 12", n)
+	}
+	if n := r.log.count(-100, "unreachable"); n != 1 {
+		t.Fatalf("unreachable records = %d, want 1", n)
+	}
+	r.d.FailInitialize("")
+	eventually(t, "a wake", r.calls(1))
+}
+
+func TestRunStopsOnCancel(t *testing.T) {
+	within := func(t *testing.T, r *rig) {
+		t.Helper()
+		r.cancel()
+		select {
+		case got := <-r.done:
+			r.result, r.exited = got, true
+			if got != "" {
+				t.Fatalf("Run = %q, want empty", got)
+			}
+		case <-time.After(time.Second):
+			t.Fatal("Run did not return within 1s")
+		}
+		r.mu.Lock()
+		n := len(r.clients)
+		r.mu.Unlock()
+		for i := range n {
+			if !r.closed(i) {
+				t.Fatalf("connection %d still open", i)
+			}
+		}
+	}
+	t.Run("armed", func(t *testing.T) {
+		r := newRig(t, rigOpts{})
+		r.start()
+		eventually(t, "armed", func() bool { return r.waitCall.Load() >= 1 })
+		within(t, r)
+	})
+	t.Run("settling", func(t *testing.T) {
+		r := newRig(t, rigOpts{timing: func() Timing { x := testTiming; x.Settle = time.Hour; return x }()})
+		r.start()
+		r.pending.Store(1)
+		<-r.waitRet
+		within(t, r)
+	})
+	t.Run("woken", func(t *testing.T) {
+		r := newRig(t, rigOpts{timing: func() Timing { x := testTiming; x.WokenGrace = time.Hour; return x }()})
+		r.q.leave = true
+		r.start()
+		r.pending.Store(1)
+		eventually(t, "a wake", r.calls(1))
+		within(t, r)
+	})
+	t.Run("disconnected", func(t *testing.T) {
+		r := newRig(t, rigOpts{timing: func() Timing { x := testTiming; x.BackoffMin, x.BackoffMax = time.Hour, time.Hour; return x }()})
+		r.d.Stop()
+		r.start()
+		eventually(t, "a dial", func() bool { return r.dials.Load() >= 1 })
+		within(t, r)
+	})
+	t.Run("inside Queue", func(t *testing.T) {
+		r := newRig(t, rigOpts{})
+		var sawCancel atomic.Bool
+		r.q.fn = func(ctx context.Context, _ int) (Result, error) {
+			<-ctx.Done()
+			sawCancel.Store(true)
+			return Result{Outcome: OutcomeUnknown, ExitCode: -1}, nil
+		}
+		r.start()
+		r.pending.Store(1)
+		eventually(t, "a call", r.calls(1))
+		within(t, r)
+		if !sawCancel.Load() {
+			t.Fatal("the blocked Queue call did not see its context cancelled")
+		}
+	})
+}

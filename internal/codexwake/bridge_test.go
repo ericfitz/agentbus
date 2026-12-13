@@ -346,12 +346,17 @@ func TestNoFireWhileActiveThenFiresOnIdle(t *testing.T) {
 
 func TestNoFireWhenThreadTurnsActiveDuringSettle(t *testing.T) {
 	slow := testTiming
-	slow.Settle = 200 * time.Millisecond // a wide window between the token and the read
+	slow.Settle = 100 * time.Millisecond // a wide window between the token and the read
 	r := newRig(t, rigOpts{timing: slow})
 	r.start()
+	eventually(t, "armed", func() bool { return r.waitCall.Load() >= 1 })
+	reads := len(r.d.Requests("thread/read"))
 	r.pending.Store(1)
 	<-r.waitRet
 	r.d.SetStatus(tid, "active")
+	// The evaluate read comes after Settle; wait for it, then give a wrong
+	// fire the full never window to show up.
+	eventually(t, "the post-settle status read", func() bool { return len(r.d.Requests("thread/read")) > reads })
 	r.noMoreThan(t, 0)
 }
 

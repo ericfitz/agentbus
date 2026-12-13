@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"net"
 	"net/http"
 	"os"
@@ -422,10 +423,12 @@ func TestParseArgsRejects(t *testing.T) {
 	}
 }
 
-func TestRecordToKeepsPreviousOnFailure(t *testing.T) {
+func TestRecordToFailureKeepsRedactedFrames(t *testing.T) {
 	dir := t.TempDir()
 	s := newStub(t, "/elsewhere")
 	o := testOpts(s, dir)
+	errBuf := &bytes.Buffer{}
+	o.stderr = errBuf
 	outFile := filepath.Join(dir, "rec.jsonl")
 	if err := os.WriteFile(outFile, []byte("previous\n"), 0o644); err != nil {
 		t.Fatal(err)
@@ -433,18 +436,45 @@ func TestRecordToKeepsPreviousOnFailure(t *testing.T) {
 	if err := recordTo(context.Background(), o, outFile); err == nil {
 		t.Fatal("want error")
 	}
-	b, _ := os.ReadFile(outFile)
-	if string(b) != "previous\n" {
+	if b, _ := os.ReadFile(outFile); string(b) != "previous\n" {
 		t.Fatalf("previous recording changed: %q", b)
+	}
+	b, err := os.ReadFile(outFile + ".failed")
+	if err != nil {
+		t.Fatalf("no .failed file: %v", err)
+	}
+	if !strings.Contains(string(b), "outside -cwd") || strings.Contains(string(b), "SECRETMARK") {
+		t.Fatalf("unexpected .failed content:\n%s", b)
+	}
+	if !strings.Contains(errBuf.String(), outFile+".failed") {
+		t.Fatalf("stderr does not name the kept file: %q", errBuf.String())
 	}
 	if m, _ := filepath.Glob(filepath.Join(dir, ".spike-*")); len(m) != 0 {
 		t.Fatalf("temp file left behind: %v", m)
 	}
+	// A later success replaces outFile.
 	s2 := newStub(t, dir)
 	if err := recordTo(context.Background(), testOpts(s2, dir), outFile); err != nil {
 		t.Fatal(err)
 	}
 	if b, _ := os.ReadFile(outFile); !strings.Contains(string(b), `"dir":"http"`) {
 		t.Fatalf("new recording not in place: %q", b)
+	}
+}
+
+func TestRecordToLeakLeavesNothing(t *testing.T) {
+	dir := t.TempDir()
+	s := newStub(t, "/elsewhere") // run fails on the cwd check as well
+	o := testOpts(s, dir)
+	old := leakCheck
+	leakCheck = func([]byte, []string) string { return "x" }
+	t.Cleanup(func() { leakCheck = old })
+	outFile := filepath.Join(dir, "rec.jsonl")
+	err := recordTo(context.Background(), o, outFile)
+	if !errors.Is(err, errLeak) {
+		t.Fatalf("want errLeak, got %v", err)
+	}
+	if m, _ := filepath.Glob(filepath.Join(dir, "*")); len(m) != 0 {
+		t.Fatalf("files left behind: %v", m)
 	}
 }

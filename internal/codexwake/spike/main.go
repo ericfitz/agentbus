@@ -237,8 +237,12 @@ func run(ctx context.Context, o options, out io.Writer) (err error) {
 	s := &session{start: time.Now(), pending: map[string]chan json.RawMessage{}, done: make(chan struct{})}
 	target := o.thread
 	defer func() {
-		if werr := writeRecords(out, s, target); err == nil {
-			err = werr
+		if werr := writeRecords(out, s, target); werr != nil {
+			if err == nil {
+				err = werr
+			} else if errors.Is(werr, errLeak) {
+				err = errors.Join(err, werr)
+			}
 		}
 	}()
 
@@ -454,12 +458,17 @@ func writeRecords(out io.Writer, s *session, target string) error {
 			return err
 		}
 	}
-	if needle := leaks(buf.Bytes(), sensitive(target)); needle != "" {
-		return errors.New("redaction left private data (the target thread id, home path or user name) in the output; nothing written")
+	if leakCheck(buf.Bytes(), sensitive(target)) != "" {
+		return errLeak
 	}
 	_, err := out.Write(buf.Bytes())
 	return err
 }
+
+// leakCheck is a variable so a test can force the failure path.
+var leakCheck = leaks
+
+var errLeak = errors.New("redaction left private data (the target thread id, home path or user name) in the output; nothing written")
 
 // sensitive lists strings that must not survive redaction.
 func sensitive(target string) []string {
@@ -558,28 +567,40 @@ func main() {
 	}
 }
 
-// recordTo runs the recorder into a temporary file next to outFile and renames
-// it into place only on success, so a failed run never truncates a previous
-// recording.
-func recordTo(ctx context.Context, o options, outFile string) (err error) {
+// recordTo runs the recorder into a temporary file next to outFile. On
+// success it renames the file to outFile. On failure it never touches outFile:
+// frames that passed the leak check are kept as outFile+".failed", and the
+// temporary file is removed when nothing was written or the leak check failed.
+func recordTo(ctx context.Context, o options, outFile string) error {
 	f, err := os.CreateTemp(filepath.Dir(outFile), ".spike-*.tmp")
 	if err != nil {
 		return err
 	}
-	defer func() {
-		if err != nil {
+	runErr := run(ctx, o, f)
+	var size int64
+	if st, serr := f.Stat(); serr == nil {
+		size = st.Size()
+	}
+	if cerr := f.Close(); runErr == nil {
+		runErr = cerr
+	}
+	if runErr == nil {
+		if err := os.Chmod(f.Name(), 0o644); err != nil {
 			_ = os.Remove(f.Name())
+			return err
 		}
-	}()
-	err = run(ctx, o, f)
-	if cerr := f.Close(); err == nil {
-		err = cerr
+		if err := os.Rename(f.Name(), outFile); err != nil {
+			_ = os.Remove(f.Name())
+			return err
+		}
+		return nil
 	}
-	if err != nil {
-		return err
+	failed := outFile + ".failed"
+	if errors.Is(runErr, errLeak) || size == 0 ||
+		os.Chmod(f.Name(), 0o644) != nil || os.Rename(f.Name(), failed) != nil {
+		_ = os.Remove(f.Name())
+		return runErr
 	}
-	if err = os.Chmod(f.Name(), 0o644); err != nil {
-		return err
-	}
-	return os.Rename(f.Name(), outFile)
+	_, _ = fmt.Fprintf(o.stderr, "frames of the failed run kept in %s\n", failed)
+	return runErr
 }

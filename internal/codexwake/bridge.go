@@ -282,6 +282,21 @@ func (b *Bridge) loaded(ctx context.Context, c *Client) (ok bool, why string, er
 	return true, "", nil
 }
 
+// listed reports whether the daemon lists the thread as loaded. err is a
+// connection error (or ctx.Err); a daemon error answer is "not listed".
+func (b *Bridge) listed(ctx context.Context, c *Client) (bool, error) {
+	ids, err := c.LoadedThreads(ctx)
+	if err != nil {
+		var re *RPCError
+		if errors.As(err, &re) {
+			b.l.Debug("codex thread/loaded/list refused", "as", b.d.As, "err", err)
+			return false, nil
+		}
+		return false, err
+	}
+	return slices.Contains(ids, b.d.ThreadID), nil
+}
+
 // armed blocks until Wait says a message is unreceived.
 func (b *Bridge) armed(ctx context.Context, c *Client) error {
 	for {
@@ -356,6 +371,7 @@ func (b *Bridge) tripped() bool { return b.wakes.Load() >= int64(b.t.MaxWakes) }
 
 // evaluate is step 4: decide whether to run the command now.
 func (b *Bridge) evaluate(ctx context.Context, c *Client, q Queuer) (nextStep, error) {
+	sawActive := false // the thread was active since this evaluation began
 	for {
 		if b.tripped() {
 			return nextArm, b.guardOK(ctx, c)
@@ -364,6 +380,14 @@ func (b *Bridge) evaluate(ctx context.Context, c *Client, q Queuer) (nextStep, e
 		text := b.d.Prompt()
 		if text == "" {
 			return nextArm, b.pause(ctx, c, b.t.Poll, false)
+		}
+		// Decision 7: only a thread the daemon lists as loaded.
+		listed, err := b.listed(ctx, c)
+		if err != nil {
+			return 0, err
+		}
+		if !listed {
+			return nextRecheck, nil
 		}
 		// The status read is the last step before the command.
 		st, err := c.ThreadStatus(ctx)
@@ -378,11 +402,22 @@ func (b *Bridge) evaluate(ctx context.Context, c *Client, q Queuer) (nextStep, e
 		switch st {
 		case StatusIdle:
 			b.clear("systemerror")
+			if sawActive {
+				// Finding 11: the daemon reports idle for a few ms between
+				// queued turns. After active, wait Settle and look again
+				// (prompt, list and status) before firing.
+				sawActive = false
+				if err := b.pause(ctx, c, b.t.Settle, false); err != nil {
+					return 0, err
+				}
+				continue
+			}
 			return b.fire(ctx, c, q, text)
 		case StatusNotLoaded:
 			return nextRecheck, nil
 		case StatusActive:
 			b.clear("systemerror")
+			sawActive = true
 		case StatusSystemError:
 			if b.set("systemerror") {
 				b.l.Warn("codex thread is in systemError; not waking it", "as", b.d.As)

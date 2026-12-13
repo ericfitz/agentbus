@@ -160,6 +160,21 @@ func (d *Daemon) RemoveThread(id string) {
 	d.status[id] = "notLoaded"
 }
 
+// Unlist removes a thread from thread/loaded/list but leaves its status as
+// it is, so thread/read still answers (a daemon that disagrees with itself).
+// AddThread lists it again.
+func (d *Daemon) Unlist(id string) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	for i, v := range d.order {
+		if v == id {
+			d.order = append(d.order[:i:i], d.order[i+1:]...)
+			break
+		}
+	}
+	d.loaded[id] = false
+}
+
 // SetStatus changes a thread's status and, unless Notify(false), sends
 // thread/status/changed to every initialized connection.
 func (d *Daemon) SetStatus(id, status string) {

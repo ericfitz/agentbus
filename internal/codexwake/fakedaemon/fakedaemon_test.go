@@ -315,6 +315,29 @@ func TestRemoveThreadReadsNotLoaded(t *testing.T) {
 	}
 }
 
+func TestUnlistKeepsStatusReadable(t *testing.T) {
+	d := Start(t)
+	const id = "00000000-0000-7000-8000-000000000001"
+	d.AddThread(id, "idle")
+	ws := dial(t, d)
+	handshake(t, ws)
+	d.Unlist(id)
+	list := call(t, ws, 2, "thread/loaded/list", `{}`)
+	if data := list["result"].(map[string]any)["data"].([]any); len(data) != 0 {
+		t.Errorf("loaded list = %v", data)
+	}
+	r := call(t, ws, 3, "thread/read", `{"threadId":"`+id+`"}`)
+	st := r["result"].(map[string]any)["thread"].(map[string]any)["status"].(map[string]any)
+	if st["type"] != "idle" {
+		t.Errorf("status = %v, want idle", st)
+	}
+	d.AddThread(id, "idle")
+	list = call(t, ws, 4, "thread/loaded/list", `{}`)
+	if data := list["result"].(map[string]any)["data"].([]any); len(data) != 1 {
+		t.Errorf("loaded list after AddThread = %v", data)
+	}
+}
+
 func TestUnknownThreadReadErrors(t *testing.T) {
 	d := Start(t)
 	ws := dial(t, d)

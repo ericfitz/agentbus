@@ -404,6 +404,43 @@ func TestNotLoadedNeverQueues(t *testing.T) {
 	eventually(t, "a wake", r.calls(1))
 }
 
+// Decision 7: a thread the daemon does not list as loaded is never woken,
+// even when thread/read still says idle.
+func TestUnlistedIdleThreadNeverQueues(t *testing.T) {
+	r := newRig(t, rigOpts{})
+	r.start()
+	eventually(t, "armed", func() bool { return r.waitCall.Load() >= 1 })
+	r.d.Unlist(tid)
+	r.pending.Store(1)
+	r.noMoreThan(t, 0)
+	if len(r.d.Requests("thread/read")) == 0 {
+		t.Fatal("setup: the thread was never read")
+	}
+	r.d.AddThread(tid, "idle")
+	eventually(t, "a wake", r.calls(1))
+}
+
+// Finding 11: the daemon reports idle for a few ms between queued turns. An
+// idle blip shorter than Settle, then active again, must not fire.
+func TestIdleBlipAfterActiveNeverFires(t *testing.T) {
+	slow := testTiming
+	slow.Settle = 200 * time.Millisecond
+	slow.Poll = 10 * time.Millisecond
+	r := newRig(t, rigOpts{status: "active", timing: slow})
+	r.d.Notify(false) // the bridge learns of changes only by polling
+	r.start()
+	r.pending.Store(1)
+	<-r.waitRet
+	time.Sleep(slow.Settle + 50*time.Millisecond) // evaluate is polling the active thread
+	r.d.SetStatus(tid, "idle")
+	time.Sleep(60 * time.Millisecond) // long enough to be polled, shorter than Settle
+	r.d.SetStatus(tid, "active")
+	r.noMoreThan(t, 0)
+	// A real idle that outlasts Settle still fires.
+	r.d.SetStatus(tid, "idle")
+	eventually(t, "a wake after a lasting idle", r.calls(1))
+}
+
 func TestThreadReadErrorNeverQueues(t *testing.T) {
 	r := newRig(t, rigOpts{})
 	r.d.FailRead(&fakedaemon.RPCError{Code: -32603, Message: "no rollout"})

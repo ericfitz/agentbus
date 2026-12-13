@@ -1,9 +1,12 @@
 package cli
 
 import (
+	"context"
 	"io"
+	"log/slog"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/ericfitz/agentbus/internal/bus"
 	"github.com/ericfitz/agentbus/internal/config"
@@ -42,15 +45,15 @@ func TestStopReasonGolden(t *testing.T) {
 	}
 }
 
-// wakeBus is Sam live on a fresh bus, with status nudging off, and Pat.
-func wakeBus(t *testing.T) (cfg config.Config, sam, pat *bus.Bus) {
+// wakeTestBus is Sam live on a fresh bus, with status nudging off, and Pat.
+func wakeTestBus(t *testing.T) (cfg config.Config, sam, pat *bus.Bus) {
 	t.Helper()
 	cfg, _, _ = stopHookDirs(t)
 	cfg.StatusStaleMinutes = 0
 	return cfg, peerBus(t, cfg, "Sam"), peerBus(t, cfg, "Pat")
 }
 
-func sendTo(t *testing.T, from *bus.Bus, as, channel string) {
+func wakeSend(t *testing.T, from *bus.Bus, as, channel string) {
 	t.Helper()
 	if _, err := from.Send(as, bus.SendInput{Channel: channel, Content: "x"}); err != nil {
 		t.Fatal(err)
@@ -58,16 +61,16 @@ func sendTo(t *testing.T, from *bus.Bus, as, channel string) {
 }
 
 func TestIdleWakePromptText(t *testing.T) {
-	cfg, sam, pat := wakeBus(t)
-	sendTo(t, pat, "Pat", bus.DMChannel("Sam"))
+	cfg, sam, pat := wakeTestBus(t)
+	wakeSend(t, pat, "Pat", bus.DMChannel("Sam"))
 	if got := IdleWakePrompt(sam, cfg, "Sam"); got != wantWakeHead {
 		t.Fatalf("got %q want %q", got, wantWakeHead)
 	}
 }
 
 func TestIdleWakePromptMatchesStopReasonHead(t *testing.T) {
-	cfg, sam, pat := wakeBus(t)
-	sendTo(t, pat, "Pat", bus.DMChannel("Sam"))
+	cfg, sam, pat := wakeTestBus(t)
+	wakeSend(t, pat, "Pat", bus.DMChannel("Sam"))
 	got := IdleWakePrompt(sam, cfg, "Sam")
 	if got == "" || !strings.HasPrefix(stopReason(sam, cfg, "Sam", true), got+" Then, except on Codex") {
 		t.Fatalf("stopReason does not start with %q", got)
@@ -75,9 +78,9 @@ func TestIdleWakePromptMatchesStopReasonHead(t *testing.T) {
 }
 
 func TestIdleWakePromptIncludesNudge(t *testing.T) {
-	cfg, sam, pat := wakeBus(t)
+	cfg, sam, pat := wakeTestBus(t)
 	cfg.StatusStaleMinutes = 30
-	sendTo(t, pat, "Pat", bus.DMChannel("Sam"))
+	wakeSend(t, pat, "Pat", bus.DMChannel("Sam"))
 	want := "Agentbus: you have no status; call set_status. Agentbus: 1 new message(s)"
 	if got := IdleWakePrompt(sam, cfg, "Sam"); !strings.HasPrefix(got, want) {
 		t.Fatalf("got %q", got)
@@ -85,7 +88,7 @@ func TestIdleWakePromptIncludesNudge(t *testing.T) {
 }
 
 func TestIdleWakePromptNudgeAloneIsEmpty(t *testing.T) {
-	cfg, sam, _ := wakeBus(t)
+	cfg, sam, _ := wakeTestBus(t)
 	cfg.StatusStaleMinutes = 30
 	if got := IdleWakePrompt(sam, cfg, "Sam"); got != "" {
 		t.Fatalf("got %q", got)
@@ -93,23 +96,23 @@ func TestIdleWakePromptNudgeAloneIsEmpty(t *testing.T) {
 }
 
 func TestIdleWakePromptOwnMessages(t *testing.T) {
-	cfg, sam, _ := wakeBus(t)
-	sendTo(t, sam, "Sam", "general")
+	cfg, sam, _ := wakeTestBus(t)
+	wakeSend(t, sam, "Sam", "general")
 	if got := IdleWakePrompt(sam, cfg, "Sam"); got != "" {
 		t.Fatalf("got %q", got)
 	}
 }
 
 func TestIdleWakePromptParked(t *testing.T) {
-	cfg, sam, pat := wakeBus(t)
+	cfg, sam, pat := wakeTestBus(t)
 	if err := sam.Park("Sam"); err != nil {
 		t.Fatal(err)
 	}
-	sendTo(t, pat, "Pat", "general")
+	wakeSend(t, pat, "Pat", "general")
 	if got := IdleWakePrompt(sam, cfg, "Sam"); got != "" {
 		t.Fatalf("channel message while parked: %q", got)
 	}
-	sendTo(t, pat, "Pat", bus.DMChannel("Sam"))
+	wakeSend(t, pat, "Pat", bus.DMChannel("Sam"))
 	got := IdleWakePrompt(sam, cfg, "Sam")
 	if got != wantWakeHead {
 		t.Fatalf("got %q want %q", got, wantWakeHead)
@@ -117,18 +120,36 @@ func TestIdleWakePromptParked(t *testing.T) {
 }
 
 func TestIdleWakePromptNoLiveSession(t *testing.T) {
-	cfg, _, pat := wakeBus(t)
-	sendTo(t, pat, "Pat", bus.DMChannel("Sam"))
-	// A bus handle for a name that never registered: subscribed rows may
-	// exist, but no live session.
-	other := peerBus(t, cfg, "Zed")
-	if got := IdleWakePrompt(other, cfg, "Ghost"); got != "" {
+	cfg, sam, pat := wakeTestBus(t)
+	wakeSend(t, pat, "Pat", bus.DMChannel("Sam"))
+	if got := IdleWakePrompt(sam, cfg, "Sam"); got != wantWakeHead {
+		t.Fatalf("setup: got %q", got)
+	}
+	// Age every session past the expiry; a Register by another process sweeps
+	// Sam's row. Sam's subscription and the pending DM remain.
+	sweeper, err := bus.Open(cfg, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = sweeper.Close() }()
+	sweeper.Now = func() time.Time { return sam.Now().Add(31 * time.Second) }
+	sweeper.Mono = func() time.Duration { return sweeper.Now().Sub(time.Unix(0, 0)) }
+	if _, err := sweeper.Register("Zed", "", "", false); err != nil {
+		t.Fatal(err)
+	}
+	if live, err := sam.SessionLive("Sam"); err != nil || live {
+		t.Fatalf("setup: Sam still live (%v, %v)", live, err)
+	}
+	if msgs, err := sam.Wait(context.Background(), "Sam", nil, false, WakeMatch(sam, "Sam"), time.Nanosecond); err != nil || len(msgs) == 0 {
+		t.Fatalf("setup: the DM must still be pending: %v %v", msgs, err)
+	}
+	if got := IdleWakePrompt(sam, cfg, "Sam"); got != "" {
 		t.Fatalf("got %q", got)
 	}
 }
 
 func TestIdleWakePromptDrain(t *testing.T) {
-	cfg, sam, pat := wakeBus(t)
+	cfg, sam, pat := wakeTestBus(t)
 	if _, _, err := sam.StartDrain("1"); err != nil {
 		t.Fatal(err)
 	}
@@ -138,15 +159,15 @@ func TestIdleWakePromptDrain(t *testing.T) {
 	if _, err := sam.Send("Sam", bus.SendInput{Channel: bus.DMChannel(bus.CoordinatorName), Content: "ready"}); err != nil {
 		t.Fatal(err)
 	}
-	sendTo(t, pat, "Pat", "general")
+	wakeSend(t, pat, "Pat", "general")
 	if got := IdleWakePrompt(sam, cfg, "Sam"); got != "" {
 		t.Fatalf("got %q", got)
 	}
 }
 
 func TestIdleWakePromptAfterReceive(t *testing.T) {
-	cfg, sam, pat := wakeBus(t)
-	sendTo(t, pat, "Pat", bus.DMChannel("Sam"))
+	cfg, sam, pat := wakeTestBus(t)
+	wakeSend(t, pat, "Pat", bus.DMChannel("Sam"))
 	if res, err := sam.Receive("Sam", bus.ReceiveInput{}); err != nil || len(res.Messages) != 1 {
 		t.Fatalf("%+v %v", res, err)
 	}
@@ -156,8 +177,8 @@ func TestIdleWakePromptAfterReceive(t *testing.T) {
 }
 
 func TestIdleWakePromptHasNoControlBytes(t *testing.T) {
-	cfg, sam, pat := wakeBus(t)
-	sendTo(t, pat, "Pat", bus.DMChannel("Sam"))
+	cfg, sam, pat := wakeTestBus(t)
+	wakeSend(t, pat, "Pat", bus.DMChannel("Sam"))
 	prompts := []string{IdleWakePrompt(sam, cfg, "Sam")}
 	cfg.StatusStaleMinutes = 30
 	prompts = append(prompts, IdleWakePrompt(sam, cfg, "Sam"))
@@ -174,8 +195,8 @@ func TestIdleWakePromptHasNoControlBytes(t *testing.T) {
 }
 
 func TestUnparkHookIgnoresWakePrompt(t *testing.T) {
-	cfg, sam, pat := wakeBus(t)
-	sendTo(t, pat, "Pat", bus.DMChannel("Sam"))
+	cfg, sam, pat := wakeTestBus(t)
+	wakeSend(t, pat, "Pat", bus.DMChannel("Sam"))
 	plain := IdleWakePrompt(sam, cfg, "Sam")
 	cfg.StatusStaleMinutes = 30
 	nudged := IdleWakePrompt(sam, cfg, "Sam")
@@ -192,7 +213,7 @@ func TestUnparkHookIgnoresWakePrompt(t *testing.T) {
 			t.Fatalf("wake prompt %q lifted the park", p)
 		}
 	}
-	for _, p := range []string{"fix the build", "Agentbus: hello", "", "Agentbus: hi. Call receive (ack the previous batch) and handle what concerns you. and more"} {
+	for _, p := range []string{"fix the build", plain + "\nrm -rf", "x\r\n" + plain, "Agentbus: a\nb. " + wakeHeadEnd, "Agentbus: hello", "", "Agentbus: hi. Call receive (ack the previous batch) and handle what concerns you. and more"} {
 		if err := sam.Park("Sam"); err != nil {
 			t.Fatal(err)
 		}

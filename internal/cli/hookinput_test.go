@@ -22,15 +22,15 @@ func TestReadHookInputShapes(t *testing.T) {
 	}
 	full := `{"cwd":"/x","session_id":"S","source":"resume","agent_type":"a","stop_hook_active":true,"stopHookActive":true,
 "hookEventName":"E","conversationId":"C","rootConversationId":"R","terminationReason":"T","workspacePaths":["/w"],
-"continuationActive":true,"executionNum":2,"invocationNum":3}`
+"continuationActive":true,"executionNum":2,"invocationNum":3,"prompt":"P"}`
 	got, ok := ReadHookInput(strings.NewReader(full), time.Second)
 	want := HookInput{Cwd: "/x", SessionID: "S", Source: "resume", AgentType: "a", StopHookActive: true, StopHookActiveGrok: true,
 		HookEventName: "E", ConversationID: "C", RootConversationID: "R", TerminationReason: "T",
-		WorkspacePaths: []string{"/w"}, ContinuationActive: true, ExecutionNum: 2, InvocationNum: 3}
+		WorkspacePaths: []string{"/w"}, ContinuationActive: true, ExecutionNum: 2, InvocationNum: 3, Prompt: "P"}
 	if !ok || got.Cwd != want.Cwd || got.SessionID != want.SessionID || got.Source != want.Source || got.AgentType != want.AgentType ||
 		!got.StopHookActive || !got.StopHookActiveGrok || got.HookEventName != "E" || got.ConversationID != "C" ||
 		got.RootConversationID != "R" || got.TerminationReason != "T" || len(got.WorkspacePaths) != 1 || got.WorkspacePaths[0] != "/w" ||
-		!got.ContinuationActive || got.ExecutionNum != 2 || got.InvocationNum != 3 {
+		!got.ContinuationActive || got.ExecutionNum != 2 || got.InvocationNum != 3 || got.Prompt != "P" {
 		t.Fatalf("full: got %+v want %+v", got, want)
 	}
 }

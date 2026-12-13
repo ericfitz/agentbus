@@ -184,8 +184,12 @@ func IdleWakePrompt(b *bus.Bus, cfg config.Config, as string) string {
 	return head
 }
 
-// isWakePrompt reports whether prompt is a turn the wake bridge queued.
+// isWakePrompt reports whether prompt is a turn the wake bridge queued: one
+// line, starting and ending as every wake text does.
 func isWakePrompt(prompt string) bool {
 	p := strings.TrimSpace(prompt)
+	if strings.ContainsAny(p, "\r\n") {
+		return false // a wake prompt is always one line
+	}
 	return strings.HasPrefix(p, "Agentbus: ") && strings.HasSuffix(p, wakeHeadEnd)
 }

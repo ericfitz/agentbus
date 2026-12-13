@@ -49,7 +49,7 @@ From the plan:
 - One daemon connection per Codex thread and one short-lived `codex` process per wake.
 - Nothing on Windows, without the daemon, with a `codex` that has no `queue`, or for a thread the daemon has unloaded.
 - A custom `CODEX_HOME` that the MCP server's environment does not carry leaves the bridge off. This is a documented limit, not a logged off reason.
-- The daemon socket fallback (`codex app-server daemon version`) runs at most once per process and a failure is kept: a later register with the same name and session key does not retry it. The default-location socket is checked again on each register.
+- The daemon socket fallback (`codex app-server daemon version`) runs at most once per process and a failure is kept: a later register with the same name and session key does not retry it. The default-location socket is checked again when a new bridge starts (another name or session key); a register with the same name and session key decides nothing again.
 - The wake appears in the transcript as a user message.
 - If a human prompt wins the race, the wake runs as one extra turn after theirs.
 - A message stored by a command that then failed or timed out may run later as a late wake turn.

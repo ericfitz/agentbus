@@ -692,7 +692,7 @@ runs a small bridge that starts a turn for the idle agent.
 **When it is active.** All of these must hold when the agent registers:
 
 - `codex_wake` is true (the default).
-- The OS is macOS or Linux.
+- The OS is anything but Windows (macOS and Linux are the tested ones).
 - The MCP client is Codex.
 - The identity is a top-level one (not a subagent) registered with a session
   key, and that key is a Codex thread id (a lower-case UUID).
@@ -726,9 +726,9 @@ Agentbus: 2 new message(s) for <name> on <channels>. Call receive (ack the previ
 ```
 
 When the agent's own status is missing or stale, a nudge about it comes
-first. The text never carries the subject, sender or content of a message. The agent calls `receive` and handles what
-concerns it. The turn does not lift a park: a parked agent is still woken only
-by direct messages.
+first. The text never carries the subject, sender or content of a message.
+The agent calls `receive` and handles what concerns it. The turn does not
+lift a park: a parked agent is still woken only by direct messages.
 
 **Off switch.** Set `codex_wake: false` (see [Configuration](#configuration-optional))
 and restart Codex. `agentbus park -as <name>` keeps the bridge but limits it to
@@ -753,10 +753,11 @@ direct messages.
   to 2 s for the command's output pipes.
 
 **Logs.** The MCP server logs to `agentbus.log` in the data directory. Lines
-whose message starts with `codex` are the bridge's: one per state change, never one per attempt (`codex wake queued`,
-`codex app-server unreachable; retrying quietly`, `codex wake loop guard
-tripped; waiting for the agent to receive`, and so on). When the bridge does
-not run, the message `codex wake off` carries a `reason`:
+whose message starts with `codex` are the bridge's: one per state change,
+never one per attempt (`codex wake queued`, `codex app-server unreachable;
+retrying quietly`, `codex wake loop guard tripped; waiting for the agent to
+receive`, and so on). When the bridge does not run, the message
+`codex wake off` carries a `reason`:
 
 | reason | meaning |
 |---|---|
@@ -914,10 +915,14 @@ the Codex app-server daemon, after installing the build and restarting Codex.
    command) and send a DM during it. The Stop hook delivers it at the end of
    the turn, and no extra turn follows.
 3. Run `agentbus park -as <name>`, then send a channel message (no turn) and a
-   DM (one turn). Afterwards the agent is still parked: a second channel
+   DM that needs no reply (one turn). Tell the agent beforehand to call only
+   `receive` in that turn, or check the log that it did: any other agentbus
+   tool call unparks. Afterwards the agent is still parked: a second channel
    message starts no turn.
-4. Quit the TUI and send a DM within 30 seconds: the turn runs with no TUI
-   open, and `codex resume` shows it. Quit again, wait two minutes, and send a
+4. Quit the TUI and send a DM within 30 seconds (a margin under the roughly
+   60 seconds after which the daemon unloaded an idle thread when this was
+   recorded): the turn runs with no TUI open, and `codex resume` shows it.
+   Reopen with `codex resume`, then quit again, wait two minutes, and send a
    DM: nothing runs, and the agent gets the message when its next session
    starts.
 5. Set `codex_wake: false`, restart Codex, repeat step 1: no turn starts, and

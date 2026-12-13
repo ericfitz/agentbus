@@ -523,6 +523,11 @@ reminds the session to update it; 0 turns the reminder off, including the
 upgrade` waits for agents to reply before it sends the restart message on its
 own. The deadline is stored when the drain starts; see [Upgrading](#upgrading).
 
+`codex_wake` (default true) lets agentbus start a turn in an idle Codex thread
+when a message arrives for its agent (see [Codex idle wake](#codex-idle-wake)).
+`false` turns that off for every `agentbus mcp` started afterwards; running
+ones keep their setting until restarted.
+
 `tui_rail_width` (default 0, range 0-1000) is the channel rail's width in
 columns. The TUI writes it when you press `<` or `>`, rewriting the config
 file with its keys sorted; 0 means a fifth of the screen. Each press steps

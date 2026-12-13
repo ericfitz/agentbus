@@ -175,7 +175,7 @@ func result(v any, err error) (*mcp.CallToolResult, any, error) {
 
 // NewServer registers every tool on a server without a transport.
 func NewServer(b *bus.Bus, cfg config.Config) *mcp.Server {
-	return newServer(context.Background(), b, cfg, nil)
+	return newServer(context.Background(), b, cfg, nil, nil)
 }
 
 // defaultContextFor computes register's default context from os.Getwd's
@@ -397,7 +397,7 @@ func unparkOnToolCall(b *bus.Bus, log *slog.Logger) mcp.Middleware {
 // newServer is NewServer plus an exit context (a canceled exit ends any
 // waiting receive) and an optional logger, used by Run so a Getwd
 // failure is recorded in the log instead of silently defaulting.
-func newServer(exit context.Context, b *bus.Bus, cfg config.Config, log *slog.Logger) *mcp.Server {
+func newServer(exit context.Context, b *bus.Bus, cfg config.Config, log *slog.Logger, wake *wakeManager) *mcp.Server {
 	s := mcp.NewServer(&mcp.Implementation{Name: "agentbus", Version: Version}, nil)
 	// Claude Code lists MCP prompts as slash commands (/agentbus:config), so
 	// this is the in-harness bootstrap with no files written; Codex does not
@@ -538,6 +538,11 @@ func newServer(exit context.Context, b *bus.Bus, cfg config.Config, log *slog.Lo
 				dirs.setKey(in.SessionKey, dir)
 			}
 			applyPersistent(b, dir, &reg)
+			if ci := req.ClientInfo(); ci != nil {
+				wake.registered(reg.Sender, in.Parent, in.SessionKey, ci.Name)
+			} else {
+				wake.registered(reg.Sender, in.Parent, in.SessionKey, "")
+			}
 			return result(reg, nil)
 		})
 	mcp.AddTool(s, &mcp.Tool{Name: "create_channel", Description: "Agentbus: create a named channel of kind ordinary or memory. Idempotent when the kind matches. A name prefixed general/, memory/, or tasks/ implies its kind; a task list is tasks/<effort>, created by whoever starts the effort. A project's chat and memory channels are general/<repo> and memory/<repo>. Maintenance deletes a non-default channel that holds no messages and has no live subscriber, and send does not recreate it, so create a channel right before its first send."},
@@ -643,7 +648,11 @@ func newServer(exit context.Context, b *bus.Bus, cfg config.Config, log *slog.Lo
 				case <-wctx.Done():
 				}
 			}()
-			return result(b.ReceiveContext(wctx, in.As, in.ReceiveInput))
+			res, err := b.ReceiveContext(wctx, in.As, in.ReceiveInput)
+			if err == nil {
+				wake.received(in.As) // only a successful receive clears the wake loop guard
+			}
+			return result(res, err)
 		})
 	mcp.AddTool(s, &mcp.Tool{Name: "history", Description: "Agentbus: read a channel's retained messages by sequence range without touching your cursor. tags filters to messages carrying all of the given tags; a tag ending in * matches every tag with that prefix (env:*)."},
 		func(ctx context.Context, req *mcp.CallToolRequest, in historyIn) (*mcp.CallToolResult, any, error) {
@@ -786,8 +795,12 @@ func Run(ctx context.Context, cfg config.Config) error {
 		})
 	}()
 	defer cancel()
+	// The wake bridge and any `codex queue` child must be gone before the bus
+	// closes: this defer runs before the b.Close defer above.
+	wake := newWakeManager(ctx, b, cfg, log)
+	defer wake.stop()
 	log.Info("agentbus mcp started", "version", Version, "config", cfg.Path, "data", cfg.DataDirectory)
-	err = newServer(ctx, b, cfg, log).Run(ctx, &mcp.StdioTransport{})
+	err = newServer(ctx, b, cfg, log, wake).Run(ctx, &mcp.StdioTransport{})
 	if eerr := b.EndSessions(); eerr != nil {
 		log.Warn("end sessions failed", "err", eerr)
 	}

@@ -512,3 +512,26 @@ func TestStatusNeverPrecedesInitializeResponse(t *testing.T) {
 		_ = ws.CloseNow()
 	}
 }
+
+func TestOpenCountsLiveConnections(t *testing.T) {
+	d := Start(t)
+	if n := d.Open(); n != 0 {
+		t.Fatalf("Open() = %d before any connection", n)
+	}
+	ws := dial(t, d)
+	handshake(t, ws)
+	if n := d.Open(); n != 1 {
+		t.Fatalf("Open() = %d, want 1", n)
+	}
+	_ = ws.CloseNow()
+	deadline := time.Now().Add(testTimeout)
+	for d.Open() != 0 {
+		if time.Now().After(deadline) {
+			t.Fatalf("Open() = %d after the client closed", d.Open())
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	if n := d.Connections(); n != 1 {
+		t.Fatalf("Connections() = %d, want 1 (cumulative)", n)
+	}
+}

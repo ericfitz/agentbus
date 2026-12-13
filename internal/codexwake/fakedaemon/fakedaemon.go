@@ -230,6 +230,14 @@ func (d *Daemon) Connections() int {
 	return d.nconn
 }
 
+// Open is the number of connections open now (Connections counts every one
+// accepted so far).
+func (d *Daemon) Open() int {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return len(d.conns)
+}
+
 // DropConnections closes every connection; the listener stays up.
 func (d *Daemon) DropConnections() {
 	d.mu.Lock()

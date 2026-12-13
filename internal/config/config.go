@@ -74,6 +74,9 @@ type Config struct {
 	// to finish before it forces the restart.
 	UpgradeDrainMinutes int `json:"upgrade_drain_minutes"`
 	TUIRailWidth        int `json:"tui_rail_width"` // channel rail columns the TUI saves on < and >; 0 means the default
+	// CodexWake lets `agentbus mcp` start a turn in an idle Codex thread when
+	// a message arrives for its agent. A process reads it once, at register.
+	CodexWake bool `json:"codex_wake"`
 
 	// Path is the config file that was loaded (or would have been). Not a setting.
 	Path string `json:"-"`
@@ -99,6 +102,7 @@ func Default() Config {
 		StatusOfflineHours:           24,
 		StatusStaleMinutes:           30,
 		UpgradeDrainMinutes:          30,
+		CodexWake:                    true,
 		ReceiptRetentionMinutes:      60,
 		MaxMessageKiB:                64,
 		SendMessagesPerSecond:        100,

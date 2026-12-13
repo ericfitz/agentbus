@@ -1,0 +1,710 @@
+package mcpserver
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"log/slog"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/modelcontextprotocol/go-sdk/mcp"
+
+	"github.com/ericfitz/agentbus/internal/bus"
+	"github.com/ericfitz/agentbus/internal/codexwake"
+	"github.com/ericfitz/agentbus/internal/codexwake/fakecodex"
+	"github.com/ericfitz/agentbus/internal/codexwake/fakedaemon"
+	"github.com/ericfitz/agentbus/internal/config"
+)
+
+const (
+	wakeKey1 = "00000000-0000-7000-8000-000000000001"
+	wakeKey2 = "00000000-0000-7000-8000-000000000002"
+	// never is how long a test watches for a wake that must not happen.
+	wakeNever = 400 * time.Millisecond
+)
+
+func shortWakeTiming() codexwake.Timing {
+	return codexwake.Timing{
+		Settle: 20 * time.Millisecond, Poll: 50 * time.Millisecond,
+		WokenPoll: 10 * time.Millisecond, WokenGrace: 150 * time.Millisecond,
+		BackoffMin: 10 * time.Millisecond, BackoffMax: 40 * time.Millisecond,
+		QueueBackoffMin: 30 * time.Millisecond, QueueBackoffMax: 120 * time.Millisecond,
+		MaxWakes: 3,
+	}
+}
+
+// wakeLog records log lines as `msg key="value" ...`.
+type wakeLog struct {
+	mu    sync.Mutex
+	lines []string
+}
+
+func (l *wakeLog) Enabled(context.Context, slog.Level) bool { return true }
+func (l *wakeLog) Handle(_ context.Context, r slog.Record) error {
+	var sb strings.Builder
+	sb.WriteString(r.Message)
+	r.Attrs(func(a slog.Attr) bool {
+		fmt.Fprintf(&sb, " %s=%q", a.Key, a.Value.String())
+		return true
+	})
+	l.mu.Lock()
+	l.lines = append(l.lines, sb.String())
+	l.mu.Unlock()
+	return nil
+}
+func (l *wakeLog) WithAttrs([]slog.Attr) slog.Handler { return l }
+func (l *wakeLog) WithGroup(string) slog.Handler      { return l }
+
+func (l *wakeLog) count(sub string) int {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	n := 0
+	for _, s := range l.lines {
+		if strings.Contains(s, sub) {
+			n++
+		}
+	}
+	return n
+}
+
+func (l *wakeLog) all() string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return strings.Join(l.lines, "\n")
+}
+
+type wakeCall struct{ thread, text string }
+
+// wakeQ is the Queuer double. By default a call makes the thread active, as
+// a queued turn would.
+type wakeQ struct {
+	d *fakedaemon.Daemon
+
+	leave   bool                          // leave the thread idle
+	block   bool                          // block until ctx is done
+	outcome func(n int) codexwake.Outcome // nil means queued
+	entered chan struct{}                 // closed on the first call
+	once    sync.Once
+	mu      sync.Mutex
+	calls   []wakeCall
+	ctxDone atomic.Bool // a blocked call saw its context end
+}
+
+func (q *wakeQ) Queue(ctx context.Context, thread, text string) (codexwake.Result, error) {
+	q.mu.Lock()
+	n := len(q.calls)
+	q.calls = append(q.calls, wakeCall{thread, text})
+	q.mu.Unlock()
+	q.once.Do(func() {
+		if q.entered != nil {
+			close(q.entered)
+		}
+	})
+	if q.block {
+		<-ctx.Done()
+		q.ctxDone.Store(true)
+		return codexwake.Result{Outcome: codexwake.OutcomeUnknown}, nil
+	}
+	out := codexwake.OutcomeQueued
+	if q.outcome != nil {
+		out = q.outcome(n)
+	}
+	if out == codexwake.OutcomeQueued && !q.leave {
+		q.d.SetStatus(thread, "active")
+	}
+	return codexwake.Result{Outcome: out, Confirmed: out == codexwake.OutcomeQueued}, nil
+}
+
+func (q *wakeQ) snapshot() []wakeCall {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	return append([]wakeCall(nil), q.calls...)
+}
+
+func (q *wakeQ) count() int { return len(q.snapshot()) }
+
+type wakeEnv struct {
+	t       *testing.T
+	cfg     config.Config
+	b       *bus.Bus // the server's bus
+	peer    *bus.Bus // a second process: sends messages, administers
+	d       *fakedaemon.Daemon
+	q       *wakeQ
+	logs    *wakeLog
+	mgr     *wakeManager
+	lookups atomic.Int64 // wakeSocketPath calls
+	finds   atomic.Int64 // wakeFindCodex calls
+}
+
+type wakeOpts struct {
+	cfg      func(*config.Config)
+	realFind bool // keep the default wakeFindCodex (the test installs fakecodex)
+	timing   func(*codexwake.Timing)
+}
+
+func openWakeBus(t *testing.T, cfg config.Config) *bus.Bus {
+	t.Helper()
+	b, err := bus.Open(cfg, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = b.Close() })
+	return b
+}
+
+func newWakeEnv(t *testing.T, o wakeOpts) *wakeEnv {
+	t.Helper()
+	cfg := config.Default()
+	cfg.DataDirectory = t.TempDir()
+	cfg.StatusStaleMinutes = 0
+	if o.cfg != nil {
+		o.cfg(&cfg)
+	}
+	d := fakedaemon.Start(t)
+	d.AddThread(wakeKey1, "idle")
+	e := &wakeEnv{t: t, cfg: cfg, d: d, logs: &wakeLog{}, q: &wakeQ{d: d, entered: make(chan struct{})}}
+	e.b = openWakeBus(t, cfg)
+	e.peer = openWakeBus(t, cfg)
+	if _, err := e.peer.Register("Kim", "", "", false); err != nil {
+		t.Fatal(err)
+	}
+
+	oldGOOS, oldSock, oldFind, oldTiming := wakeGOOS, wakeSocketPath, wakeFindCodex, wakeTiming
+	t.Cleanup(func() { wakeGOOS, wakeSocketPath, wakeFindCodex, wakeTiming = oldGOOS, oldSock, oldFind, oldTiming })
+	wakeGOOS = "linux"
+	wakeSocketPath = func(context.Context) (string, error) { e.lookups.Add(1); return d.SocketPath(), nil }
+	if !o.realFind {
+		wakeFindCodex = func(context.Context) (codexwake.Queuer, error) { e.finds.Add(1); return e.q, nil }
+	}
+	tm := shortWakeTiming()
+	if o.timing != nil {
+		o.timing(&tm)
+	}
+	wakeTiming = func() codexwake.Timing { return tm }
+
+	ctx, cancel := context.WithCancel(context.Background())
+	e.mgr = newWakeManager(ctx, e.b, cfg, slog.New(e.logs))
+	t.Cleanup(func() { e.mgr.stop(); cancel() }) // runs before the seams and buses are restored or closed
+	return e
+}
+
+// connect returns a client session on a new server that shares e's manager.
+func (e *wakeEnv) connect(client string) *mcp.ClientSession {
+	e.t.Helper()
+	return connectWake(e.t, e.b, e.cfg, e.mgr, slog.New(e.logs), client)
+}
+
+func connectWake(t *testing.T, b *bus.Bus, cfg config.Config, mgr *wakeManager, log *slog.Logger, client string) *mcp.ClientSession {
+	t.Helper()
+	srv := newServer(context.Background(), b, cfg, log, mgr)
+	st, ct := mcp.NewInMemoryTransports()
+	ctx := context.Background()
+	if _, err := srv.Connect(ctx, st, nil); err != nil {
+		t.Fatal(err)
+	}
+	cs, err := mcp.NewClient(&mcp.Implementation{Name: client, Version: "0.177.3"}, nil).Connect(ctx, ct, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = cs.Close() })
+	return cs
+}
+
+func (e *wakeEnv) register(cs *mcp.ClientSession, name, key string) map[string]any {
+	e.t.Helper()
+	args := map[string]any{"name": name}
+	if key != "" {
+		args["session_key"] = key
+	}
+	out, res := call(e.t, cs, "register", args)
+	if res.IsError {
+		e.t.Fatalf("register %s: %v", name, out)
+	}
+	return out
+}
+
+func (e *wakeEnv) dm(to, content string) {
+	e.t.Helper()
+	if _, err := e.peer.Send("Kim", bus.SendInput{Channel: bus.DMChannel(to), Content: content}); err != nil {
+		e.t.Fatalf("dm to %s: %v", to, err)
+	}
+}
+
+func wakeText(as string) string {
+	return "Agentbus: 1 new message(s) for " + as + " on dm/" + as + ". Call receive (ack the previous batch) and handle what concerns you."
+}
+
+func eventually(t *testing.T, what string, cond func() bool) {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for !cond() {
+		if time.Now().After(deadline) {
+			t.Fatalf("timed out waiting for %s", what)
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+}
+
+// steady fails if cond ever turns false during wakeNever.
+func steady(t *testing.T, what string, cond func() bool) {
+	t.Helper()
+	deadline := time.Now().Add(wakeNever)
+	for time.Now().Before(deadline) {
+		if !cond() {
+			t.Fatalf("%s did not hold", what)
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+}
+
+func TestWakeOffReasons(t *testing.T) {
+	good := config.Default()
+	off := good
+	off.CodexWake = false
+	const c = "codex-mcp-client"
+	for _, tc := range []struct {
+		name                       string
+		cfg                        config.Config
+		goos, client, as, par, key string
+		want                       string
+	}{
+		{"all good", good, "linux", c, "Sam", "", wakeKey1, ""},
+		{"all good darwin", good, "darwin", c, "Sam", "", wakeKey1, ""},
+		{"config off", off, "linux", c, "Sam", "", wakeKey1, "codex_wake is false"},
+		{"windows", good, "windows", c, "Sam", "", wakeKey1, "not supported on windows"},
+		{"claude", good, "linux", "claude-code", "Sam", "", wakeKey1, "client is not Codex"},
+		{"no client name", good, "linux", "", "Sam", "", wakeKey1, "client is not Codex"},
+		{"codex lookalike", good, "linux", "codex-mcp-client2", "Sam", "", wakeKey1, "client is not Codex"},
+		{"parent", good, "linux", c, "Sam/x", "Sam", wakeKey1, "subagent identity"},
+		{"slash in name", good, "linux", c, "Sam/x", "", wakeKey1, "subagent identity"},
+		{"no key", good, "linux", c, "Sam", "", "", "no session key"},
+		{"short key", good, "linux", c, "Sam", "", "abc", "session key is not a Codex thread id"},
+		{"dash key", good, "linux", c, "Sam", "", "-x", "session key is not a Codex thread id"},
+		{"upper-case uuid", good, "linux", c, "Sam", "", "0000000A-0000-7000-8000-00000000000A", "session key is not a Codex thread id"},
+		// The order of the reasons: config first, then OS, client, subagent, key.
+		{"config before os", off, "windows", "claude-code", "Sam", "", "", "codex_wake is false"},
+		{"os before client", good, "windows", "claude-code", "Sam", "", "", "not supported on windows"},
+		{"client before subagent", good, "linux", "claude-code", "Sam/x", "Sam", "", "client is not Codex"},
+		{"subagent before key", good, "linux", c, "Sam/x", "Sam", "", "subagent identity"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := wakeOff(tc.cfg, tc.goos, tc.client, tc.as, tc.par, tc.key); got != tc.want {
+				t.Fatalf("wakeOff = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestWakeOffMakesNoConnectionAndNoCommand(t *testing.T) {
+	const codex = "codex-mcp-client"
+	for _, tc := range []struct {
+		name   string
+		client string
+		key    string
+		cfg    func(*config.Config)
+		setup  func(e *wakeEnv)
+		direct bool // call registered directly with a subagent identity
+		reason string
+		async  bool // the reason is decided in the bridge goroutine
+	}{
+		{name: "config off", client: codex, key: wakeKey1, cfg: func(c *config.Config) { c.CodexWake = false }, reason: "codex_wake is false"},
+		{name: "not codex", client: "claude-code", key: wakeKey1, reason: "client is not Codex"},
+		{name: "subagent", client: codex, key: wakeKey1, direct: true, reason: "subagent identity"},
+		{name: "keyless", client: codex, key: "", reason: "no session key"},
+		{name: "bad key", client: codex, key: "-x", reason: "session key is not a Codex thread id"},
+		{name: "windows", client: codex, key: wakeKey1, setup: func(*wakeEnv) { wakeGOOS = "windows" }, reason: "not supported on windows"},
+		{name: "no socket", client: codex, key: wakeKey1, async: true, reason: "no daemon socket",
+			setup: func(*wakeEnv) {
+				wakeSocketPath = func(context.Context) (string, error) { return "", codexwake.ErrNoSocket }
+			}},
+		{name: "codex not found", client: codex, key: wakeKey1, async: true, reason: "codex not found",
+			setup: func(*wakeEnv) {
+				wakeFindCodex = func(context.Context) (codexwake.Queuer, error) { return nil, codexwake.ErrCodexNotFound }
+			}},
+		{name: "queue unsupported", client: codex, key: wakeKey1, async: true, reason: "codex queue not supported",
+			setup: func(*wakeEnv) {
+				wakeFindCodex = func(context.Context) (codexwake.Queuer, error) { return nil, codexwake.ErrQueueUnsupported }
+			}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newWakeEnv(t, wakeOpts{cfg: tc.cfg})
+			if tc.setup != nil {
+				tc.setup(e)
+			}
+			if tc.direct {
+				if _, err := e.b.Register("Sam", "", "", false); err != nil {
+					t.Fatal(err)
+				}
+				e.mgr.registered("Sam/x", "Sam", tc.key, tc.client)
+			} else {
+				cs := e.connect(tc.client)
+				e.register(cs, "Sam", tc.key)
+			}
+			eventually(t, "the off record", func() bool { return e.logs.count("codex wake off") >= 1 })
+			e.dm("Sam", "hello")
+			steady(t, "no command, no connection and one off record", func() bool {
+				return e.q.count() == 0 && e.d.Connections() == 0 && e.logs.count("codex wake off") == 1
+			})
+			if got := e.logs.count(`reason="` + tc.reason + `"`); got != 1 {
+				t.Fatalf("want one off record with reason %q, log:\n%s", tc.reason, e.logs.all())
+			}
+		})
+	}
+}
+
+func TestWakeFiresForDM(t *testing.T) {
+	e := newWakeEnv(t, wakeOpts{})
+	cs := e.connect("codex-mcp-client")
+	e.register(cs, "Sam", wakeKey1)
+	e.dm("Sam", "hello")
+	eventually(t, "a wake", func() bool { return e.q.count() >= 1 })
+	steady(t, "exactly one wake", func() bool { return e.q.count() == 1 })
+	if c := e.q.snapshot()[0]; c.thread != wakeKey1 || c.text != wakeText("Sam") {
+		t.Fatalf("call = %+v", c)
+	}
+	// The bridge neither received nor acked: the DM is still there.
+	out, _ := call(t, cs, "receive", map[string]any{"as": "Sam"})
+	msgs, _ := out["messages"].([]any)
+	if len(msgs) != 1 {
+		t.Fatalf("receive after a wake: %v", out)
+	}
+}
+
+func TestWakeRunsCodexQueue(t *testing.T) {
+	fk := fakecodex.Install(t)
+	t.Setenv("PATH", fk.Dir())
+	t.Setenv("CODEX_HOME", t.TempDir())
+	e := newWakeEnv(t, wakeOpts{realFind: true, timing: func(tm *codexwake.Timing) { tm.WokenGrace = 3 * time.Second }})
+	cs := e.connect("codex-mcp-client")
+	e.register(cs, "Sam", wakeKey1)
+	e.dm("Sam", "hello")
+	eventually(t, "a queue call", func() bool { return len(fk.QueueCalls()) >= 1 })
+	e.d.SetStatus(wakeKey1, "active") // the turn the queued message starts
+	steady(t, "exactly one queue call", func() bool { return len(fk.QueueCalls()) == 1 })
+	var queued [][]string
+	for _, c := range fk.Calls() {
+		if len(c) > 0 && c[0] == "queue" && len(c) > 1 && c[1] != "--help" {
+			queued = append(queued, c)
+		}
+	}
+	if len(queued) != 1 {
+		t.Fatalf("calls = %q", fk.Calls())
+	}
+	want := []string{"queue", "--thread=" + wakeKey1, "--message=" + wakeText("Sam"), "--resume"}
+	if strings.Join(queued[0], "\x00") != strings.Join(want, "\x00") {
+		t.Fatalf("arguments = %q, want %q", queued[0], want)
+	}
+}
+
+func TestWakeOwnMessagesNeverFire(t *testing.T) {
+	e := newWakeEnv(t, wakeOpts{})
+	cs := e.connect("codex-mcp-client")
+	e.register(cs, "Sam", wakeKey1)
+	call(t, cs, "create_channel", map[string]any{"as": "Sam", "name": "dev", "kind": "ordinary"})
+	call(t, cs, "subscribe", map[string]any{"as": "Sam", "channel": "dev"})
+	if _, res := call(t, cs, "send", map[string]any{"as": "Sam", "channel": "dev", "content": "to myself"}); res.IsError {
+		t.Fatal("send failed")
+	}
+	steady(t, "no wake for an own message", func() bool { return e.q.count() == 0 })
+	// Control: the same setup does wake for a peer's DM.
+	e.dm("Sam", "hello")
+	eventually(t, "a wake for the DM", func() bool { return e.q.count() == 1 })
+}
+
+func TestWakeParkedOnlyDMs(t *testing.T) {
+	e := newWakeEnv(t, wakeOpts{})
+	cs := e.connect("codex-mcp-client")
+	e.register(cs, "Sam", wakeKey1)
+	call(t, cs, "create_channel", map[string]any{"as": "Sam", "name": "dev", "kind": "ordinary"})
+	call(t, cs, "subscribe", map[string]any{"as": "Sam", "channel": "dev"})
+	if err := e.peer.Park("Sam"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.peer.Send("Kim", bus.SendInput{Channel: "dev", Content: "channel news"}); err != nil {
+		t.Fatal(err)
+	}
+	steady(t, "no wake for a channel message while parked", func() bool { return e.q.count() == 0 })
+	e.dm("Sam", "just for you")
+	eventually(t, "a wake for the DM", func() bool { return e.q.count() == 1 })
+	steady(t, "one wake", func() bool { return e.q.count() == 1 })
+	if !e.peer.Parked("Sam") {
+		t.Fatal("a wake must leave the park in place")
+	}
+}
+
+func TestWakeDrainSilences(t *testing.T) {
+	e := newWakeEnv(t, wakeOpts{})
+	cs := e.connect("codex-mcp-client")
+	e.register(cs, "Sam", wakeKey1)
+	// Control: before the drain a DM wakes.
+	e.dm("Sam", "hello")
+	eventually(t, "the control wake", func() bool { return e.q.count() == 1 })
+	out, _ := call(t, cs, "receive", map[string]any{"as": "Sam"})
+	call(t, cs, "receive", map[string]any{"as": "Sam", "ack": out["batch"]})
+	// The drain starts; Sam reads the drain message and replies ready.
+	if _, _, err := e.peer.StartDrain("1"); err != nil {
+		t.Fatal(err)
+	}
+	out, _ = call(t, cs, "receive", map[string]any{"as": "Sam", "ack": out["batch"]})
+	if msgs, _ := out["messages"].([]any); len(msgs) == 0 {
+		t.Fatalf("no drain message: %v", out)
+	}
+	if _, res := call(t, cs, "send", map[string]any{"as": "Sam", "channel": string(bus.DMChannel(bus.CoordinatorName)), "content": "ready"}); res.IsError {
+		t.Fatal("ready reply failed")
+	}
+	if !e.b.DrainSilencesStop("Sam") {
+		t.Fatal("setup: the drain must silence Sam now")
+	}
+	before := e.q.count()
+	e.d.SetStatus(wakeKey1, "idle")
+	e.dm("Sam", "after the drain started")
+	steady(t, "no wake while the drain silences Sam", func() bool { return e.q.count() == before })
+}
+
+func TestWakeReceiveClearsLoopGuard(t *testing.T) {
+	e := newWakeEnv(t, wakeOpts{})
+	e.q.leave = true // the thread stays idle, so the bridge keeps waking
+	cs := e.connect("codex-mcp-client")
+	e.register(cs, "Sam", wakeKey1)
+	e.dm("Sam", "hello")
+	eventually(t, "three wakes", func() bool { return e.q.count() >= 3 })
+	steady(t, "the loop guard stops at three", func() bool { return e.q.count() == 3 })
+
+	// A failed receive (a wait longer than the limit) does not clear the guard.
+	if _, res := call(t, cs, "receive", map[string]any{"as": "Sam", "wait_seconds": 100000}); !res.IsError {
+		t.Fatal("setup: an over-long wait must fail")
+	}
+	e.dm("Sam", "two")
+	steady(t, "no wake after a failed receive", func() bool { return e.q.count() == 3 })
+
+	// A successful receive as a subagent of the process does not either.
+	if out, res := call(t, cs, "register", map[string]any{"name": "sub", "parent": "Sam"}); res.IsError || out["as"] != "Sam/sub" {
+		t.Fatalf("subagent register: %v", out)
+	}
+	if _, res := call(t, cs, "receive", map[string]any{"as": "Sam/sub"}); res.IsError {
+		t.Fatal("subagent receive failed")
+	}
+	steady(t, "no wake after a subagent's receive", func() bool { return e.q.count() == 3 })
+	if n := e.d.Connections(); n != 1 {
+		t.Fatalf("the subagent register changed the bridge: %d connections", n)
+	}
+
+	// A successful receive as the bridge's identity does.
+	out, res := call(t, cs, "receive", map[string]any{"as": "Sam"})
+	if res.IsError {
+		t.Fatalf("receive: %v", out)
+	}
+	e.dm("Sam", "three")
+	eventually(t, "wakes resume after Sam's receive", func() bool { return e.q.count() > 3 })
+}
+
+func TestWakeReregisterKeepsOneBridge(t *testing.T) {
+	e := newWakeEnv(t, wakeOpts{})
+	cs := e.connect("codex-mcp-client")
+	e.register(cs, "Sam", wakeKey1)
+	eventually(t, "the connection", func() bool { return e.d.Connections() == 1 })
+	e.register(cs, "Sam", wakeKey1)
+	steady(t, "one bridge", func() bool { return e.d.Connections() == 1 && e.lookups.Load() == 1 })
+}
+
+func TestWakeRejectedStaysOffOnReregister(t *testing.T) {
+	e := newWakeEnv(t, wakeOpts{})
+	e.q.outcome = func(n int) codexwake.Outcome {
+		if n == 0 {
+			return codexwake.OutcomeRejected
+		}
+		return codexwake.OutcomeQueued
+	}
+	e.d.AddThread(wakeKey2, "idle")
+	cs := e.connect("codex-mcp-client")
+	e.register(cs, "Sam", wakeKey1)
+	e.dm("Sam", "hello")
+	eventually(t, "the off record", func() bool { return e.logs.count(`reason="codex queue rejected the arguments"`) == 1 })
+	eventually(t, "the connection closed", func() bool { return e.d.Open() == 0 })
+	finds := e.finds.Load()
+	e.register(cs, "Sam", wakeKey1)
+	steady(t, "a repeat register starts nothing", func() bool {
+		return e.d.Open() == 0 && e.finds.Load() == finds && e.logs.count("codex wake off") == 1
+	})
+	// A new session key starts a new bridge, which wakes thread key2.
+	as, _ := e.register(cs, "Sam", wakeKey2)["as"].(string) // a new key is a new conversation: the bus names it Sam2
+	if as == "" {
+		t.Fatal("no identity")
+	}
+	e.dm(as, "hello again")
+	eventually(t, "a wake on the new thread", func() bool {
+		cs := e.q.snapshot()
+		if len(cs) >= 2 && cs[len(cs)-1].thread == wakeKey2 {
+			return true
+		}
+		return false
+	})
+	if e.logs.count("codex wake off") != 1 {
+		t.Fatalf("log:\n%s", e.logs.all())
+	}
+}
+
+func TestWakeRenameRestartsBridge(t *testing.T) {
+	e := newWakeEnv(t, wakeOpts{})
+	cs := e.connect("codex-mcp-client")
+	e.register(cs, "Sam", wakeKey1)
+	eventually(t, "the first connection", func() bool { return e.d.Open() == 1 })
+	out, res := call(t, cs, "register", map[string]any{"name": "Pat", "rename": true, "session_key": wakeKey1})
+	if res.IsError {
+		t.Fatalf("rename: %v", out)
+	}
+	eventually(t, "a second connection", func() bool { return e.d.Connections() == 2 })
+	eventually(t, "the first connection closed", func() bool { return e.d.Open() == 1 })
+	// A DM to the old name never fires (it may not even be deliverable).
+	_, _ = e.peer.Send("Kim", bus.SendInput{Channel: bus.DMChannel("Sam"), Content: "old"})
+	steady(t, "no wake for the old name", func() bool { return e.q.count() == 0 })
+	e.dm("Pat", "new")
+	eventually(t, "a wake for the new name", func() bool { return e.q.count() == 1 })
+	if c := e.q.snapshot()[0]; c.text != wakeText("Pat") {
+		t.Fatalf("text = %q", c.text)
+	}
+}
+
+func TestWakeNewSessionKeyRebinds(t *testing.T) {
+	e := newWakeEnv(t, wakeOpts{})
+	e.d.AddThread(wakeKey2, "idle")
+	cs := e.connect("codex-mcp-client")
+	e.register(cs, "Sam", wakeKey1)
+	eventually(t, "the first connection", func() bool { return e.d.Open() == 1 })
+	e.mgr.registered("Sam", "", wakeKey2, "codex-mcp-client")
+	eventually(t, "the new connection", func() bool { return e.d.Connections() == 2 && e.d.Open() == 1 })
+	e.dm("Sam", "hello")
+	eventually(t, "a wake", func() bool { return e.q.count() >= 1 })
+	for _, c := range e.q.snapshot() {
+		if c.thread != wakeKey2 {
+			t.Fatalf("woke %s, want only %s", c.thread, wakeKey2)
+		}
+	}
+}
+
+func TestWakeKeylessReregisterStops(t *testing.T) {
+	e := newWakeEnv(t, wakeOpts{})
+	cs := e.connect("codex-mcp-client")
+	e.register(cs, "Sam", wakeKey1)
+	eventually(t, "the connection", func() bool { return e.d.Open() == 1 })
+	e.mgr.registered("Sam", "", "", "codex-mcp-client")
+	eventually(t, "the connection closed", func() bool { return e.d.Open() == 0 })
+	e.dm("Sam", "hello")
+	steady(t, "no wake", func() bool { return e.q.count() == 0 })
+	if n := e.logs.count(`reason="no session key"`); n != 1 {
+		t.Fatalf("want one no-session-key record, log:\n%s", e.logs.all())
+	}
+	e.mgr.registered("Sam", "", "", "codex-mcp-client") // a repeat logs nothing more
+	if n := e.logs.count(`reason="no session key"`); n != 1 {
+		t.Fatalf("repeat logged again:\n%s", e.logs.all())
+	}
+}
+
+func TestWakeSecondProcessDoesNotFire(t *testing.T) {
+	e := newWakeEnv(t, wakeOpts{})
+	cs := e.connect("codex-mcp-client")
+	e.register(cs, "Sam", wakeKey1)
+	eventually(t, "the first bridge", func() bool { return e.d.Open() == 1 })
+
+	b2 := openWakeBus(t, e.cfg)
+	ctx, cancel := context.WithCancel(context.Background())
+	mgr2 := newWakeManager(ctx, b2, e.cfg, slog.New(e.logs))
+	t.Cleanup(func() { mgr2.stop(); cancel() })
+	cs2 := connectWake(t, b2, e.cfg, mgr2, slog.New(e.logs), "codex-mcp-client")
+	e.register(cs2, "Sam", wakeKey1)
+	if e.b.Owns("Sam") || !b2.Owns("Sam") {
+		t.Fatal("setup: the second process must own Sam now")
+	}
+	eventually(t, "both bridges connected", func() bool { return e.d.Open() == 2 })
+	e.dm("Sam", "hello")
+	eventually(t, "a wake", func() bool { return e.q.count() >= 1 })
+	steady(t, "one wake in total", func() bool { return e.q.count() == 1 })
+}
+
+func TestWakeRegisterDoesNotBlock(t *testing.T) {
+	e := newWakeEnv(t, wakeOpts{})
+	slow := func(ctx context.Context) {
+		select {
+		case <-ctx.Done():
+		case <-time.After(time.Second):
+		}
+	}
+	wakeSocketPath = func(ctx context.Context) (string, error) { slow(ctx); return "", codexwake.ErrNoSocket }
+	wakeFindCodex = func(ctx context.Context) (codexwake.Queuer, error) { slow(ctx); return nil, codexwake.ErrCodexNotFound }
+	cs := e.connect("codex-mcp-client")
+	start := time.Now()
+	e.register(cs, "Sam", wakeKey1)
+	if d := time.Since(start); d > 300*time.Millisecond {
+		t.Fatalf("register took %v", d)
+	}
+}
+
+func TestWakeToolCallsDoNotWaitOnCommand(t *testing.T) {
+	e := newWakeEnv(t, wakeOpts{})
+	e.q.block = true
+	cs := e.connect("codex-mcp-client")
+	e.register(cs, "Sam", wakeKey1)
+	e.dm("Sam", "hello")
+	select {
+	case <-e.q.entered:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the command never started")
+	}
+	start := time.Now()
+	if _, res := call(t, cs, "send", map[string]any{"as": "Sam", "channel": string(bus.DMChannel("Kim")), "content": "x"}); res.IsError {
+		t.Fatal("send failed")
+	}
+	call(t, cs, "receive", map[string]any{"as": "Sam"})
+	if d := time.Since(start); d > 300*time.Millisecond {
+		t.Fatalf("tool calls took %v with a command running", d)
+	}
+}
+
+func TestWakeStopWaits(t *testing.T) {
+	e := newWakeEnv(t, wakeOpts{})
+	e.q.block = true
+	cs := e.connect("codex-mcp-client")
+	e.register(cs, "Sam", wakeKey1)
+	e.dm("Sam", "hello")
+	select {
+	case <-e.q.entered:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the command never started")
+	}
+	e.mgr.mu.Lock()
+	run := e.mgr.cur
+	e.mgr.mu.Unlock()
+	e.mgr.stop()
+	if !e.q.ctxDone.Load() {
+		t.Fatal("the command's context was not canceled")
+	}
+	select {
+	case <-run.done:
+	default:
+		t.Fatal("stop returned before the bridge goroutine ended")
+	}
+	eventually(t, "the connection closed", func() bool { return e.d.Open() == 0 })
+	e.mgr.registered("Sam", "", wakeKey1, "codex-mcp-client") // after stop, nothing starts
+	steady(t, "no bridge after stop", func() bool { return e.d.Open() == 0 })
+}
+
+func TestWakeNilManagerIsInert(t *testing.T) {
+	var m *wakeManager
+	m.registered("Sam", "", wakeKey1, "codex-mcp-client")
+	m.received("Sam")
+	m.stop()
+}
+
+func TestWakeLookupFailureNotCodexSentinelMessages(t *testing.T) {
+	// An unrecognized lookup error is reported as "codex lookup failed".
+	e := newWakeEnv(t, wakeOpts{})
+	wakeFindCodex = func(context.Context) (codexwake.Queuer, error) { return nil, errors.New("boom") }
+	cs := e.connect("codex-mcp-client")
+	e.register(cs, "Sam", wakeKey1)
+	eventually(t, "the off record", func() bool { return e.logs.count(`reason="codex lookup failed"`) == 1 })
+}

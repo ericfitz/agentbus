@@ -1882,7 +1882,7 @@ func TestHarnessMismatchLoggedOncePerKey(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = hb.Close() })
 	b.SetHarness(testHarness)
-	srv := newServer(context.Background(), b, cfg, log)
+	srv := newServer(context.Background(), b, cfg, log, nil)
 	st, ct := mcp.NewInMemoryTransports()
 	if _, err := srv.Connect(context.Background(), st, nil); err != nil {
 		t.Fatal(err)

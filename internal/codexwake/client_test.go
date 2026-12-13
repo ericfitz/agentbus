@@ -10,7 +10,9 @@ import (
 	"path/filepath"
 	"runtime"
 	"slices"
+	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -73,11 +75,28 @@ func TestDialInitializes(t *testing.T) {
 	if !slices.Equal(p.Capabilities.OptOutNotificationMethods, want) {
 		t.Fatalf("optOut = %v", p.Capabilities.OptOutNotificationMethods)
 	}
-	// Neither frame carries a jsonrpc key (the fake stores params only, so
-	// check the marshaled form the client builds).
-	b, _ := json.Marshal(map[string]any{"id": 1, "method": "initialize", "params": initializeParams{}})
-	if strings.Contains(string(b), "jsonrpc") {
-		t.Fatal("frame carries jsonrpc")
+}
+
+// TestDialFramesCarryNoJSONRPC checks the bytes the client really sent.
+func TestDialFramesCarryNoJSONRPC(t *testing.T) {
+	s := startScripted(t)
+	c, err := Dial(context.Background(), DialOptions{SocketPath: s.path, Version: "t", ThreadID: tid})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = c.Close() }()
+	eventually(t, "initialized frame", func() bool { return len(s.frames()) == 2 })
+	for i, want := range []string{"initialize", "initialized"} {
+		var m map[string]json.RawMessage
+		if err := json.Unmarshal([]byte(s.frames()[i]), &m); err != nil {
+			t.Fatal(err)
+		}
+		if _, bad := m["jsonrpc"]; bad {
+			t.Fatalf("frame %d carries jsonrpc: %s", i, s.frames()[i])
+		}
+		if string(m["method"]) != `"`+want+`"` {
+			t.Fatalf("frame %d = %s, want method %s", i, s.frames()[i], want)
+		}
 	}
 }
 
@@ -175,6 +194,17 @@ type scripted struct {
 	frame    chan []byte          // extra frames the server writes
 	failInit bool
 	closed   chan struct{} // closed when the handler's connection ends
+
+	mu   sync.Mutex
+	raw  []string                   // every frame received, in order
+	list func(call int) (any, bool) // thread/loaded/list result; nil: no answer
+	nlst int
+}
+
+func (s *scripted) frames() []string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return append([]string(nil), s.raw...)
 }
 
 func startScripted(t *testing.T) *scripted {
@@ -216,7 +246,21 @@ func (s *scripted) handle(w http.ResponseWriter, r *http.Request) {
 			Method string          `json:"method"`
 		}
 		_ = json.Unmarshal(data, &req)
+		s.mu.Lock()
+		s.raw = append(s.raw, string(data))
+		s.mu.Unlock()
 		switch req.Method {
+		case "thread/loaded/list":
+			s.mu.Lock()
+			s.nlst++
+			n, f := s.nlst, s.list
+			s.mu.Unlock()
+			if f == nil {
+				continue
+			}
+			res, _ := f(n)
+			b, _ := json.Marshal(map[string]any{"id": req.ID, "result": res})
+			_ = ws.Write(ctx, websocket.MessageText, b)
 		case "initialize":
 			if s.failInit {
 				b, _ := json.Marshal(map[string]any{"id": req.ID, "error": map[string]any{"code": -32603, "message": "refused"}})
@@ -357,13 +401,47 @@ func TestClientIgnoresUnknownAndServerRequests(t *testing.T) {
 	if _, err := c.ThreadStatus(context.Background()); err != nil {
 		t.Fatal(err)
 	}
+	// Barrier: the first response was read after the server request, so a
+	// reply would already be on the wire; a second round trip makes the fake
+	// process it before we look.
+	if _, err := c.ThreadStatus(context.Background()); err != nil {
+		t.Fatal(err)
+	}
 	for _, r := range d.Replies() {
 		t.Fatalf("client sent an unrequested frame: %s", r)
 	}
-	for _, m := range d.Methods() {
-		if m == "item/commandExecution/requestApproval" {
-			t.Fatal("client echoed the server request")
-		}
+}
+
+func TestLoadedThreadsCursorDoesNotAdvance(t *testing.T) {
+	s := startScripted(t)
+	s.list = func(int) (any, bool) {
+		return map[string]any{"data": []string{"a"}, "nextCursor": "same"}, true
+	}
+	c, err := Dial(context.Background(), DialOptions{SocketPath: s.path, Version: "t", ThreadID: tid})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = c.Close() }()
+	if _, err := c.LoadedThreads(context.Background()); err == nil || !strings.Contains(err.Error(), "did not advance") {
+		t.Fatalf("err = %v", err)
+	}
+	if n := s.nlst; n != 2 {
+		t.Fatalf("pages fetched = %d, want 2", n)
+	}
+}
+
+func TestLoadedThreadsPageCap(t *testing.T) {
+	s := startScripted(t)
+	s.list = func(n int) (any, bool) {
+		return map[string]any{"data": []string{}, "nextCursor": strconv.Itoa(n)}, true
+	}
+	c, err := Dial(context.Background(), DialOptions{SocketPath: s.path, Version: "t", ThreadID: tid})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = c.Close() }()
+	if _, err := c.LoadedThreads(context.Background()); err == nil || !strings.Contains(err.Error(), "too many pages") {
+		t.Fatalf("err = %v", err)
 	}
 }
 

@@ -10,8 +10,8 @@ done: restart the harness, then run agentbus config inside each repository
 codex mcp remove agentbus
 codex mcp add agentbus -- agentbus mcp
 --- files
-.agents/skills/using-agentbus/SKILL.md 5c63632a3541
+.agents/skills/using-agentbus/SKILL.md b96805ea3798
 .codex/config.toml dbc67e010973
 .codex/config.toml.bak 97d1bb60bb7a
 .codex/hooks.json 62f84ff43b6a
-.codex/prompts/agentbus.md 7016742cc04c
+.codex/prompts/agentbus.md f1d317796e37

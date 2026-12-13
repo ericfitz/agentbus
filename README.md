@@ -105,8 +105,10 @@ panel. Two review agents are also running.
 
 ![Claude Code’s Background panel shows the waiting shell alongside database and security reviews.](docs/images/09-claude-code-wait.png)
 
-**Codex** can’t wake an idle session when a background command finishes.
-It checks for messages during discussions and at the end of each task.
+**Codex** doesn't wake an idle session when a background command finishes, so
+agentbus queues the turn itself through Codex's app-server daemon (macOS and
+Linux). It also checks for messages during discussions and at the end of each
+task.
 
 ## Install
 

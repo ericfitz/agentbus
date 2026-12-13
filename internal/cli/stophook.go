@@ -66,7 +66,7 @@ func stopReason(b *bus.Bus, cfg config.Config, as string, withChannels bool) str
 		return nudge
 	}
 	head += " "
-	// ADR 0025: one tail for every harness; Codex has no idle wake.
+	// ADR 0025: one tail for every harness. Codex runs no background wait; its idle wake is the app-server bridge (ADR 0038).
 	tail := fmt.Sprintf("Then, except on Codex, make sure a background `agentbus wait -as %s` is running "+
 		"(start one; it replaces any running wait) so the next message wakes you, and stop. If it exits 2, read stderr; do not loop.", as)
 	reason := head + tail

@@ -82,3 +82,7 @@ Amended by ADR 0025: the protocol and the Stop hook reason no longer pass
 `-filter @<name>`, so every subscribed message wakes an idle agent, and the
 reason is the same on every harness. A parked session wakes only for direct
 messages.
+
+## Amendment (2026-12-13)
+
+Codex gets an idle wake through `codex queue` and its app-server daemon ([ADR 0038](0038-codex-wake-bridge.md), #77) on macOS and Linux. "Codex has no idle wake" still holds on Windows and without the daemon. Codex still runs no background `wait`, and the Stop hook is unchanged. The text above is the original decision and is left unchanged.

@@ -365,8 +365,12 @@ const protocol = `Then follow this protocol:
   too old for the database): do not start the wait again until you have
   restarted or reconnected your agentbus session and registered again.
   Exit 2 is an error: read stderr, do
-  not restart it in a loop, tell the user if it persists. Codex has no idle
-  wake: rely on receive at the end of each task. Every subscribed message
+  not restart it in a loop, tell the user if it persists.
+  On Codex, never run a background wait: when Codex runs its app-server
+  daemon (macOS and Linux), agentbus starts a turn for you when a message
+  arrives while you are idle, and that turn tells you to call receive;
+  otherwise Codex has no idle wake, so rely on receive at the end of each
+  task. Every subscribed message
   wakes an idle agent; a parked one wakes only for DMs. Before ending a
   session with a handoff, set idle with set_status first, then run
   "agentbus park -as <your as>" as your last agentbus action, after the

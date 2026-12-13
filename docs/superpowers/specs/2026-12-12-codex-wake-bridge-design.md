@@ -1,9 +1,9 @@
 # Codex wake bridge: design
 
-Issue: #77. Status: approved by Eric 2026-12-12 (commit bed8a7e); amended
-2026-12-13 after the spike, which chose `codex queue` as the wake mechanism
-(findings: `2026-12-12-codex-wake-spike-findings.md`). Eric answered the
-amendment's open questions on 2026-12-13 (decisions 5 to 7).
+Issue: #77. Status: approved by Eric 2026-12-12, amended 2026-12-13 (ADR 0038).
+The 2026-12-13 amendment followed the spike, which chose `codex queue` as the
+wake mechanism (findings: `2026-12-12-codex-wake-spike-findings.md`). Eric
+answered the amendment's open questions on 2026-12-13 (decisions 5 to 7).
 
 ## Intent
 

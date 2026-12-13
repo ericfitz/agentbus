@@ -128,6 +128,7 @@ func TestIdentityLineIsPrescriptive(t *testing.T) {
 		"Then follow this protocol:",
 		"- Call receive right after registering",
 		"- Except on Codex, keep a background \"agentbus wait -as <your as>\" running",
+		"On Codex, never run a background wait: when Codex runs its app-server",
 		"receive (ack the previous batch), handle what concerns you, and start it",
 		"or 4 (harness gone): do nothing. Exit 5 (agentbus is upgrading, or this build is too old for the database): do not start the wait again until you have restarted or reconnected your agentbus session and registered again. Exit 2 is an error: read stderr, do not restart it in a loop, tell the user if it persists.",
 		"Exit 3 (replaced",

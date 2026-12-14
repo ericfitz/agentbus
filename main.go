@@ -32,10 +32,19 @@ func splitTags(v string) []string {
 	return parts
 }
 
+// wantFormats names the -format values cmd accepts, for the unknown-format
+// line: stop-hook also takes claude.
+func wantFormats(cmd string) string {
+	if cmd == "stop-hook" {
+		return "antigravity, claude"
+	}
+	return "antigravity"
+}
+
 // unknownFormat is the stderr line of a hook command given a -format it does
 // not know; the command then does nothing and exits 0.
 func unknownFormat(cmd, format string) {
-	fmt.Fprintf(os.Stderr, "agentbus %s: unknown -format %q (want antigravity); doing nothing\n", cmd, format)
+	fmt.Fprintf(os.Stderr, "agentbus %s: unknown -format %q (want %s); doing nothing\n", cmd, format, wantFormats(cmd))
 }
 
 // waitMismatchLine is what a wait or watch prints on stderr before exiting 3

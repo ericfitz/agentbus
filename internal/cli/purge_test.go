@@ -60,7 +60,7 @@ func (e *purgeEnv) writeFile(t *testing.T, p, body string) {
 }
 
 // seed creates a real database (with one live session when live) and the
-// log, park and wait files.
+// log, park, wait and humanturn files.
 func (e *purgeEnv) seed(t *testing.T, live bool) {
 	t.Helper()
 	cfg, _, err := config.Load(e.cfgPath)
@@ -79,7 +79,7 @@ func (e *purgeEnv) seed(t *testing.T, live bool) {
 	if err := b.Close(); err != nil {
 		t.Fatal(err)
 	}
-	for _, n := range []string{"agentbus.log", "agentbus.log.1", "agentbus.log.lock", "park/a.json", "wait/b.pid"} {
+	for _, n := range []string{"agentbus.log", "agentbus.log.1", "agentbus.log.lock", "park/a.json", "wait/b.pid", "humanturn/c"} {
 		e.writeFile(t, filepath.Join(e.data, filepath.FromSlash(n)), "x")
 	}
 }
@@ -204,7 +204,7 @@ func TestPurgeKeepsForeignFiles(t *testing.T) {
 	if !exists(notes) || !strings.Contains(out, "notes.txt") || !strings.Contains(out, "did not write") {
 		t.Errorf("out=%q", out)
 	}
-	for _, n := range []string{"agentbus.db", "agentbus.log", "park", "wait"} {
+	for _, n := range []string{"agentbus.db", "agentbus.log", "park", "wait", "humanturn"} {
 		if exists(filepath.Join(e.data, n)) {
 			t.Errorf("%s survived", n)
 		}

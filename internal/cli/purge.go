@@ -27,7 +27,7 @@ var ErrPurgeCanceled = errors.New("purge canceled")
 // (agentbus.log.<digits>) are matched by isLogRotation.
 var (
 	dataFiles = []string{"agentbus.db", "agentbus.db-wal", "agentbus.db-shm", "agentbus.db-journal", "agentbus.log", "agentbus.log.lock"}
-	dataDirs  = []string{"park", "wait"}
+	dataDirs  = []string{"park", "wait", "humanturn"}
 )
 
 // isLogRotation reports whether name is agentbus.log.<digits>, the only

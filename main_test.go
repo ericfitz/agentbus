@@ -463,9 +463,34 @@ func TestHookFormatFlag(t *testing.T) {
 	for _, cmd := range []string{"stop-hook", "unpark"} {
 		r := execBinData(t, dataDir, agyStopInput, 30*time.Second, cmd, "-format", "bogus")
 		want := "agentbus " + cmd + ": unknown -format \"bogus\" (want antigravity); doing nothing\n"
+		if cmd == "stop-hook" {
+			want = "agentbus stop-hook: unknown -format \"bogus\" (want antigravity, claude); doing nothing\n"
+		}
 		if r.code != 0 || r.stdout != "" || r.stderr != want {
 			t.Errorf("%s -format bogus: %+v, want exit 0, empty stdout, stderr %q", cmd, r, want)
 		}
+	}
+}
+
+// stop-hook -format claude prints Claude Code's hookSpecificOutput envelope
+// (additionalContext, no decision) when a message is waiting. The session is
+// found by the cwd name, repo-a, as Claude Code's hook input carries no
+// conversation id.
+func TestStopHookFormatClaude(t *testing.T) {
+	dataDir := agyDataDir(t)
+	in := `{"hook_event_name":"Stop","cwd":"/x/repo-a"}`
+	r := execBinData(t, dataDir, in, 30*time.Second, "stop-hook", "-format", "claude")
+	var got map[string]any
+	if err := json.Unmarshal([]byte(r.stdout), &got); err != nil || r.code != 0 {
+		t.Fatalf("stop-hook -format claude: %+v (%v), want exit 0 and JSON on stdout", r, err)
+	}
+	if _, has := got["decision"]; has {
+		t.Errorf("stdout %q has a decision key; Claude Code reports that as a problem", r.stdout)
+	}
+	hso, _ := got["hookSpecificOutput"].(map[string]any)
+	ctx, _ := hso["additionalContext"].(string)
+	if hso["hookEventName"] != "Stop" || ctx == "" {
+		t.Errorf("hookSpecificOutput = %v, want hookEventName Stop and a non-empty additionalContext", hso)
 	}
 }
 

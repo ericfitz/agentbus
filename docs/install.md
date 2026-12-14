@@ -1025,6 +1025,9 @@ the Codex app-server daemon, after installing the build and restarting Codex.
   (the Antigravity hooks above use it). On any other `-format` value,
   `identity` prints one line to stderr and exits 2; `stop-hook` and `unpark`
   print one line to stderr, do nothing and exit 0, so a hook never blocks.
+  `identity` reads its stdin for the hook's JSON, never from a terminal: a
+  caller that leaves a pipe open and never closes it makes the command wait
+  500 ms.
 - Every hook (`identity`, `stop-hook`, `unpark` and `subagent-hook`, with
   their `-format antigravity` adapters) gives up on a busy database after 3
   seconds, not the roughly 15 the database's own retries take, and fails
@@ -1032,9 +1035,6 @@ the Codex app-server daemon, after installing the build and restarting Codex.
   {"code":"internal","message":"gave up waiting ..."}`), `unpark` prints
   nothing, and `identity` falls back to the name derived from the working
   directory.
-  `identity` reads its stdin for the hook's JSON, never from a terminal: a
-  caller that leaves a pipe open and never closes it makes the command wait
-  500 ms.
 - `agentbus park` / `agentbus unpark` (ADR 0025): `park` puts a session in a
   state where only its direct messages wake it (`wait`, `watch`, the Stop
   hook); `unpark` ends it and is the UserPromptSubmit hook `agentbus install`

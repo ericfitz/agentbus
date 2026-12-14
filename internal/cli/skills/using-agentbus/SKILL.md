@@ -374,7 +374,8 @@ returns a `polling` error after three consecutive empty waits.
 
 A tool error `internal` with a message starting "gave up waiting for the agentbus database"
 and `retryable` true means another process held the database lock; call the tool
-again once. It is not a validation failure and nothing was changed by the call.
+again once. It is not a validation failure; the call stopped between whole steps,
+so retrying is safe.
 
 `agentbus watch` is deprecated but still available; do not use it.
 

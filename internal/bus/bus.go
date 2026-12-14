@@ -359,6 +359,10 @@ func openBus(ctx context.Context, cfg config.Config, log *slog.Logger) (*Bus, er
 			return nil, err
 		}
 	case uv < schemaVersion:
+		if cerr := ctx.Err(); cerr != nil {
+			_ = db.Close()
+			return nil, waitErr(cerr) // do not start a migration past the deadline
+		}
 		if err := migrate(db); err != nil {
 			_ = db.Close()
 			return nil, err
@@ -416,6 +420,9 @@ func openBus(ctx context.Context, cfg config.Config, log *slog.Logger) (*Bus, er
 	}
 	if err := b.ensureDefaults(); err != nil {
 		_ = db.Close()
+		if cerr := ctx.Err(); cerr != nil {
+			return nil, waitErr(cerr) // ruling 6: a ctx that ended here maps like any other give-up
+		}
 		return nil, err
 	}
 	// A process that opens once final_at is set opened after the flip, even
@@ -423,8 +430,15 @@ func openBus(ctx context.Context, cfg config.Config, log *slog.Logger) (*Bus, er
 	// leaves openedAt as it is. The residual: a process that opened before the
 	// flip, with the clock then stepped back below its openedAt, is not
 	// drained; TestOpenedBeforeFlipWithClockBackIsNotDrained pins it.
-	if r, err := scanDrainRow(cdb); err == nil && r.finalAt > 0 {
+	r, derr := scanDrainRow(cdb)
+	if derr == nil && r.finalAt > 0 {
 		b.openedAt = max(b.openedAt, r.finalAt+1)
+	}
+	if cerr := ctx.Err(); cerr != nil && derr != nil {
+		// The read that sets openedAt was cut short: do not hand back a bus
+		// that skipped the bump.
+		_ = db.Close()
+		return nil, waitErr(cerr)
 	}
 	b.db = ctxDB{db: db, ctx: context.Background()}
 	return b, nil

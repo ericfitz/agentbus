@@ -656,6 +656,11 @@ func newServer(exit context.Context, b *bus.Bus, cfg config.Config, log *slog.Lo
 				}
 			}()
 			res, err := b.ReceiveContext(wctx, in.As, in.ReceiveInput)
+			if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+				// A bare ctx error would surface as a validation error
+				// (wrapSchemaErrorsInEnvelope); report it like every other give-up.
+				err = bus.GaveUpWaiting(err)
+			}
 			if err == nil {
 				wake.received(in.As) // only a successful receive clears the wake loop guard
 			}
@@ -841,7 +846,9 @@ func Run(ctx context.Context, cfg config.Config) error {
 // competes for the maintenance lease) and only the heartbeat runs. Both loops
 // exit promptly when ctx is canceled; the caller must wg.Wait() after
 // canceling ctx and before closing b, or an in-flight Heartbeat/Tick call
-// can run against a closed bus.
+// can run against a closed bus. b must be the base bus (from bus.Open), never
+// a view from WithContext: the loops outlive any one call and would stop
+// waiting for the write lock whenever a request's ctx ended.
 func StartBackgroundLoops(ctx context.Context, b *bus.Bus, cfg config.Config, log *slog.Logger, heartbeatEvery time.Duration, tick bool) *sync.WaitGroup {
 	var wg sync.WaitGroup
 	wg.Add(1)

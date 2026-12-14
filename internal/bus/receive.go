@@ -230,7 +230,23 @@ func (b *Bus) Receive(as string, in ReceiveInput) (ReceiveResult, error) {
 
 // ReceiveContext is Receive whose wait_seconds wait ends early, with ctx.Err(),
 // when ctx is canceled (a drained MCP server must not stay up inside a wait).
+//
+// A cancelable ctx also binds the call's own waits (the auth read and each
+// poll's write lock), so a held lock does not keep a canceled receive inside
+// SQLite's busy handler. An error that arrives once ctx is done is ctx.Err(),
+// bare, whatever mapped error the interrupted statement produced.
 func (b *Bus) ReceiveContext(ctx context.Context, as string, in ReceiveInput) (ReceiveResult, error) {
+	if ctx.Done() != nil {
+		b = b.WithContext(ctx)
+	}
+	res, err := b.receiveLoop(ctx, as, in)
+	if err != nil && ctx.Err() != nil {
+		return ReceiveResult{}, ctx.Err()
+	}
+	return res, err
+}
+
+func (b *Bus) receiveLoop(ctx context.Context, as string, in ReceiveInput) (ReceiveResult, error) {
 	if err := b.auth(b.db, as); err != nil {
 		return ReceiveResult{}, err
 	}

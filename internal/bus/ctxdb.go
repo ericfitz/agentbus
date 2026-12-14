@@ -33,6 +33,11 @@ func waitErr(err error) error {
 	return &Error{Code: "internal", Message: fmt.Sprintf("gave up waiting for the agentbus database: %v; try again", err), Retryable: true}
 }
 
+// GaveUpWaiting is waitErr for callers outside the package that receive a bare
+// ctx error from a bus call (ReceiveContext): the same retryable internal
+// "gave up waiting" error, so a canceled call reports like every other.
+func GaveUpWaiting(err error) error { return waitErr(err) }
+
 // Begin starts a write transaction. d.ctx ends the wait for the lock only:
 // database/sql would bind a BeginTx ctx to the whole transaction (Tx.awaitDone
 // rolls back when it ends, and Commit returns its error), so BeginTx gets a

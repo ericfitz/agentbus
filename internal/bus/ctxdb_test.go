@@ -261,3 +261,50 @@ func TestViewHandleKeepsWakeAndSeams(t *testing.T) {
 		t.Fatalf("fixUpBegin saw ctx %v, want the view's", got)
 	}
 }
+
+// A ctx already done before a public method starts is mapped like a wait that
+// ended mid-call (ruling 6): auth's first statement is a QueryRow.
+func TestViewPreCanceledPublicMethodsMapped(t *testing.T) {
+	b := newTestBus(t)
+	sam := reg(t, b, "Sam")
+	if _, err := b.CreateChannel(sam, "dev", "ordinary"); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	v := b.WithContext(ctx)
+	_, err := v.Send(sam, SendInput{Channel: "dev", Content: "hi"})
+	wantGaveUp(t, err)
+	_, err = v.TaskGet(sam, 1)
+	wantGaveUp(t, err)
+	_, err = v.ListChannels(sam)
+	wantGaveUp(t, err)
+}
+
+func TestOpenContextDoneCtxOnExistingDBMapped(t *testing.T) {
+	b := newTestBus(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	b2, err := OpenContext(ctx, b.cfg, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	if b2 != nil {
+		_ = b2.Close()
+	}
+	wantGaveUp(t, err)
+}
+
+// ReceiveContext binds its ctx (Design 6): a held write lock plus a cancel
+// ends the call promptly with the bare ctx error.
+func TestReceiveContextHeldLockCancels(t *testing.T) {
+	b := newTestBus(t)
+	sam := reg(t, b, "Sam")
+	holdWriteLock(t, b)
+	start := time.Now()
+	ctx := cancelAfter(t, 50*time.Millisecond)
+	_, err := b.ReceiveContext(ctx, sam, ReceiveInput{WaitSeconds: 5})
+	if d := time.Since(start); d > 500*time.Millisecond {
+		t.Fatalf("ReceiveContext took %v, want under 500ms", d)
+	}
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("err = %v, want context.Canceled", err)
+	}
+}

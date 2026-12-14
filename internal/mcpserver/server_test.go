@@ -1967,3 +1967,57 @@ func TestToolCallStopsWaitingWhenCanceled(t *testing.T) {
 		t.Fatalf("uncanceled send left %d messages; want 1", n)
 	}
 }
+
+// A receive whose server exit context ends (a drain) while a write lock is
+// held stops waiting and reports the retryable internal give-up envelope,
+// never validation (#79). The client waits on Background so the handler's
+// result is observable.
+func TestReceiveStopsWaitingWhenExitCanceledUnderHeldLock(t *testing.T) {
+	cfg := config.Default()
+	cfg.DataDirectory = t.TempDir()
+	b, err := bus.Open(cfg, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = b.Close() })
+	exit, cancelExit := context.WithCancel(context.Background())
+	t.Cleanup(cancelExit)
+	srv := newServer(exit, b, cfg, nil, nil)
+	st, ct := mcp.NewInMemoryTransports()
+	if _, err := srv.Connect(context.Background(), st, nil); err != nil {
+		t.Fatal(err)
+	}
+	cs, err := mcp.NewClient(&mcp.Implementation{Name: "test", Version: "0"}, nil).Connect(context.Background(), ct, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = cs.Close() })
+	call(t, cs, "register", map[string]any{"name": "Sam"})
+	call(t, cs, "create_channel", map[string]any{"as": "Sam", "name": "dev", "kind": "ordinary"})
+	call(t, cs, "subscribe", map[string]any{"as": "Sam", "channel": "dev"})
+	db := openDirectDB(t, cfg.DataDirectory)
+	tx, err := db.Begin() // _txlock=immediate takes the write lock now
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = tx.Rollback() })
+
+	time.AfterFunc(50*time.Millisecond, cancelExit)
+	start := time.Now()
+	res, err := cs.CallTool(context.Background(), &mcp.CallToolParams{Name: "receive", Arguments: map[string]any{"as": "Sam", "wait_seconds": 5}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if d := time.Since(start); d > 750*time.Millisecond {
+		t.Fatalf("receive took %v after exit was canceled; it must stop waiting for the lock", d)
+	}
+	text := res.Content[0].(*mcp.TextContent).Text
+	var env struct {
+		Code      string `json:"code"`
+		Message   string `json:"message"`
+		Retryable bool   `json:"retryable"`
+	}
+	if !res.IsError || json.Unmarshal([]byte(text), &env) != nil || env.Code != "internal" || !env.Retryable || !strings.HasPrefix(env.Message, "gave up waiting") {
+		t.Fatalf("receive result = %s (IsError %v), want a retryable internal give-up envelope", text, res.IsError)
+	}
+}

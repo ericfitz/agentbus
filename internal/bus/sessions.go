@@ -766,7 +766,8 @@ func (b *Bus) auth(q execQuerier, as string) error {
 	}
 	var n int
 	if err := q.QueryRow("SELECT count(*) FROM sessions WHERE sender=? AND owner=?", as, b.owner).Scan(&n); err != nil {
-		return internal(err)
+		// A ctx already done maps like a wait that ended mid-call (ruling 6).
+		return internal(waitErr(err))
 	}
 	if n == 0 && b.restoreOne(q, as) {
 		// The row was swept while this process was alive (ADR 0022) and is back.

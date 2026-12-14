@@ -72,6 +72,7 @@ type qcall struct {
 // fakeQ is the Queuer double. It records calls and, for a queued or unknown
 // result, makes the fake daemon's thread active as a queued turn would.
 type fakeQ struct {
+	t        testing.TB
 	d        *fakedaemon.Daemon
 	leave    bool // leave the thread's status alone
 	fn       func(ctx context.Context, n int) (Result, error)
@@ -82,6 +83,15 @@ type fakeQ struct {
 	// readsAtActive is the thread/read count right after the thread was made
 	// active by the last call.
 	readsAtActive atomic.Int64
+}
+
+// setStatus fails the test if the fake daemon refuses the change (an unknown
+// thread). It is safe to call from any goroutine.
+func setStatus(t testing.TB, d *fakedaemon.Daemon, id, status string) {
+	t.Helper()
+	if err := d.SetStatus(id, status); err != nil {
+		t.Errorf("SetStatus(%q, %q): %v", id, status, err)
+	}
 }
 
 func (q *fakeQ) Queue(ctx context.Context, threadID, text string) (Result, error) {
@@ -99,7 +109,7 @@ func (q *fakeQ) Queue(ctx context.Context, threadID, text string) (Result, error
 		res, err = q.fn(ctx, n)
 	}
 	if err == nil && (res.Outcome == OutcomeQueued || res.Outcome == OutcomeUnknown) && !q.leave {
-		q.d.SetStatus(tid, "active")
+		setStatus(q.t, q.d, tid, "active")
 		q.readsAtActive.Store(int64(len(q.d.Requests("thread/read"))))
 	}
 
@@ -168,7 +178,7 @@ func newRig(t *testing.T, o rigOpts) *rig {
 	if o.timing == (Timing{}) {
 		o.timing = testTiming
 	}
-	r := &rig{t: t, d: d, q: &fakeQ{d: d}, log: &logRec{}, waitRet: make(chan struct{}, 64), done: make(chan string, 1)}
+	r := &rig{t: t, d: d, q: &fakeQ{t: t, d: d}, log: &logRec{}, waitRet: make(chan struct{}, 64), done: make(chan string, 1)}
 	find := o.find
 	if find == nil {
 		find = func(context.Context) (Queuer, error) { return r.q, nil }
@@ -323,7 +333,7 @@ func TestSecondWakeNeedsActiveThenIdle(t *testing.T) {
 	eventually(t, "a read of the active thread", func() bool {
 		return int64(len(r.d.Requests("thread/read"))) > r.q.readsAtActive.Load()
 	})
-	r.d.SetStatus(tid, "idle")
+	setStatus(r.t, r.d, tid, "idle")
 	eventually(t, "second wake", r.calls(2))
 }
 
@@ -345,7 +355,7 @@ func TestNoFireWhileActiveThenFiresOnIdle(t *testing.T) {
 	r.start()
 	r.pending.Store(1)
 	r.noMoreThan(t, 0)
-	r.d.SetStatus(tid, "idle")
+	setStatus(r.t, r.d, tid, "idle")
 	eventually(t, "a wake", r.calls(1))
 }
 
@@ -358,7 +368,7 @@ func TestNoFireWhenThreadTurnsActiveDuringSettle(t *testing.T) {
 	reads := len(r.d.Requests("thread/read"))
 	r.pending.Store(1)
 	<-r.waitRet
-	r.d.SetStatus(tid, "active")
+	setStatus(r.t, r.d, tid, "active")
 	// The evaluate read comes after Settle; wait for it, then give a wrong
 	// fire the full never window to show up.
 	eventually(t, "the post-settle status read", func() bool { return len(r.d.Requests("thread/read")) > reads })
@@ -384,7 +394,7 @@ func TestSystemErrorNeverWoken(t *testing.T) {
 	if n := r.log.count(-100, "systemError"); n != 1 {
 		t.Fatalf("systemError log records = %d, want 1", n)
 	}
-	r.d.SetStatus(tid, "idle")
+	setStatus(r.t, r.d, tid, "idle")
 	eventually(t, "a wake", r.calls(1))
 }
 
@@ -403,12 +413,12 @@ func TestUnknownStatusLogsAgainAfterKnown(t *testing.T) {
 	r.start()
 	r.pending.Store(1)
 	eventually(t, "the first log", func() bool { return r.log.count(-100, "unrecognized status") == 1 })
-	r.d.SetStatus(tid, "active") // a known status clears the flag
-	time.Sleep(never)            // several polls read the known status
+	setStatus(r.t, r.d, tid, "active") // a known status clears the flag
+	time.Sleep(never)                  // several polls read the known status
 	if n := r.log.count(-100, "unrecognized status"); n != 1 {
 		t.Fatalf("logs while known = %d, want 1", n)
 	}
-	r.d.SetStatus(tid, "weird")
+	setStatus(r.t, r.d, tid, "weird")
 	eventually(t, "the second log", func() bool { return r.log.count(-100, "unrecognized status") == 2 })
 	r.noMoreThan(t, 0)
 }
@@ -417,7 +427,9 @@ func TestNotLoadedNeverQueues(t *testing.T) {
 	r := newRig(t, rigOpts{})
 	r.start()
 	eventually(t, "armed", func() bool { return r.waitCall.Load() >= 1 })
-	r.d.RemoveThread(tid)
+	if err := r.d.RemoveThread(tid); err != nil {
+		t.Fatal(err)
+	}
 	r.pending.Store(1)
 	r.noMoreThan(t, 0)
 	r.d.AddThread(tid, "idle")
@@ -452,12 +464,12 @@ func TestIdleBlipAfterActiveNeverFires(t *testing.T) {
 	r.pending.Store(1)
 	<-r.waitRet
 	time.Sleep(slow.Settle + 50*time.Millisecond) // evaluate is polling the active thread
-	r.d.SetStatus(tid, "idle")
+	setStatus(r.t, r.d, tid, "idle")
 	time.Sleep(60 * time.Millisecond) // long enough to be polled, shorter than Settle
-	r.d.SetStatus(tid, "active")
+	setStatus(r.t, r.d, tid, "active")
 	r.noMoreThan(t, 0)
 	// A real idle that outlasts Settle still fires.
-	r.d.SetStatus(tid, "idle")
+	setStatus(r.t, r.d, tid, "idle")
 	eventually(t, "a wake after a lasting idle", r.calls(1))
 }
 
@@ -492,7 +504,7 @@ func TestPollOnlyMode(t *testing.T) {
 	r.start()
 	r.pending.Store(1)
 	eventually(t, "a poll", func() bool { return len(r.d.Requests("thread/read")) >= 3 })
-	r.d.SetStatus(tid, "idle")
+	setStatus(r.t, r.d, tid, "idle")
 	eventually(t, "a wake", r.calls(1))
 }
 
@@ -525,7 +537,7 @@ func TestWokenGraceEndsEarlyOnActiveThenIdle(t *testing.T) {
 	eventually(t, "two reads of the active thread", func() bool {
 		return int64(len(r.d.Requests("thread/read"))) >= r.q.readsAtActive.Load()+2
 	})
-	r.d.SetStatus(tid, "idle")
+	setStatus(r.t, r.d, tid, "idle")
 	eventually(t, "second wake", r.calls(2))
 	cs := r.q.snapshot()
 	if gap := cs[1].start.Sub(cs[0].start); gap >= tm.WokenGrace/2 {
@@ -543,7 +555,7 @@ func TestLoopGuardStopsAndResumes(t *testing.T) {
 		eventually(t, "a read of the active thread", func() bool {
 			return int64(len(r.d.Requests("thread/read"))) > r.q.readsAtActive.Load()
 		})
-		r.d.SetStatus(tid, "idle")
+		setStatus(r.t, r.d, tid, "idle")
 	}
 	r.noMoreThan(t, 3)
 	if n := r.log.count(slog.LevelWarn, "loop guard"); n != 1 {
@@ -755,7 +767,9 @@ func TestDaemonDownBacksOffQuietly(t *testing.T) {
 	if n := r.log.count(-100, "unreachable"); n != 1 {
 		t.Fatalf("unreachable records = %d, want 1", n)
 	}
-	r.d.Restart()
+	if err := r.d.Restart(); err != nil {
+		t.Fatal(err)
+	}
 	eventually(t, "a wake", r.calls(1))
 }
 

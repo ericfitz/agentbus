@@ -11,6 +11,8 @@ import (
 	"reflect"
 	"slices"
 	"sort"
+	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -82,6 +84,14 @@ func call(t *testing.T, ws *websocket.Conn, id int, method, params string) map[s
 		if v, ok := m["id"]; ok && int(v.(float64)) == id {
 			return m
 		}
+	}
+}
+
+// setStatus fails the test if SetStatus errs.
+func setStatus(t testing.TB, d *Daemon, id, status string) {
+	t.Helper()
+	if err := d.SetStatus(id, status); err != nil {
+		t.Errorf("SetStatus(%q, %q): %v", id, status, err)
 	}
 }
 
@@ -219,13 +229,15 @@ func TestNotificationBeforeInitialized(t *testing.T) {
 func TestRequestBeforeInitializeRefused(t *testing.T) {
 	d := Start(t)
 	ws := dial(t, d)
-	m := call(t, ws, 1, "thread/read", `{"threadId":"x"}`)
-	if m["error"] == nil {
-		t.Fatalf("want an error, got %v", m)
-	}
-	m = call(t, ws, 2, "thread/loaded/list", `{}`)
-	if m["error"] == nil {
-		t.Fatalf("want an error, got %v", m)
+	for i, req := range []struct{ method, params string }{
+		{"thread/read", `{"threadId":"x"}`},
+		{"thread/loaded/list", `{}`},
+	} {
+		m := call(t, ws, 1+i, req.method, req.params)
+		e, _ := m["error"].(map[string]any)
+		if e == nil || e["code"] != float64(codeNotInitialized) || e["message"] != "Not initialized" {
+			t.Fatalf("%s before initialize: reply %v, want code -32002", req.method, m)
+		}
 	}
 }
 
@@ -260,7 +272,7 @@ func TestSetStatusNotifies(t *testing.T) {
 		t.Fatalf("got %v", m)
 	}
 
-	d.SetStatus(id, "active")
+	setStatus(t, d, id, "active")
 	m := recv(t, ws)
 	if m["method"] != "thread/status/changed" {
 		t.Fatalf("got %v", m)
@@ -277,14 +289,14 @@ func TestSetStatusNotifies(t *testing.T) {
 		t.Errorf("status = %v", p["status"])
 	}
 
-	d.SetStatus(id, "idle")
+	setStatus(t, d, id, "idle")
 	m = recv(t, ws)
 	if want := map[string]any{"type": "idle"}; !reflect.DeepEqual(m["params"].(map[string]any)["status"], want) {
 		t.Errorf("idle notification = %v", m)
 	}
 
 	d.Notify(false)
-	d.SetStatus(id, "systemError")
+	setStatus(t, d, id, "systemError")
 	// The first frame must be the read response, not a notification.
 	send(t, ws, `{"id":5,"method":"thread/read","params":{"threadId":"`+id+`"}}`)
 	r := recv(t, ws)
@@ -303,7 +315,9 @@ func TestRemoveThreadReadsNotLoaded(t *testing.T) {
 	d.AddThread(id, "idle")
 	ws := dial(t, d)
 	handshake(t, ws)
-	d.RemoveThread(id)
+	if err := d.RemoveThread(id); err != nil {
+		t.Fatal(err)
+	}
 	list := call(t, ws, 2, "thread/loaded/list", `{}`)
 	if data := list["result"].(map[string]any)["data"].([]any); len(data) != 0 {
 		t.Errorf("loaded list = %v", data)
@@ -446,7 +460,9 @@ func TestDropStopRestart(t *testing.T) {
 	}
 	d.Stop() // idempotent
 
-	d.Restart()
+	if err := d.Restart(); err != nil {
+		t.Fatal(err)
+	}
 	ws4 := dial(t, d)
 	handshake(t, ws4)
 }
@@ -507,32 +523,48 @@ func TestInitializedBeforeInitializeRefused(t *testing.T) {
 	ws := dial(t, d)
 	send(t, ws, `{"method":"initialized"}`)
 	m := recv(t, ws)
-	if m["error"] == nil || m["id"] != nil {
-		t.Fatalf("reply = %v", m)
+	e, _ := m["error"].(map[string]any)
+	if e == nil || e["code"] != float64(codeNotInitialized) || m["id"] != nil {
+		t.Fatalf("reply = %v, want code -32002 and a null id", m)
 	}
 }
 
+// TestStatusNeverPrecedesInitializeResponse changes a status at the one
+// moment that could let a notification overtake the initialize response: just
+// before the response is written. The hook makes that moment certain.
 func TestStatusNeverPrecedesInitializeResponse(t *testing.T) {
 	d := Start(t)
 	d.AddThread("t", "idle")
-	for i := 0; i < 20; i++ {
-		ws, _, err := tryDial(d)
-		if err != nil {
-			t.Fatal(err)
-		}
-		done := make(chan struct{})
-		go func() {
-			defer close(done)
-			for j := 0; j < 20; j++ {
-				d.SetStatus("t", "active")
-			}
-		}()
-		send(t, ws, `{"id":1,"method":"initialize","params":{}}`)
-		if m := recv(t, ws); m["id"] != float64(1) {
-			t.Fatalf("first frame = %v, want the initialize response", m)
-		}
-		<-done
-		_ = ws.CloseNow()
+	d.hookBeforeInitReply = func() { setStatus(t, d, "t", "active") }
+	ws := dial(t, d)
+	send(t, ws, `{"id":1,"method":"initialize","params":{}}`)
+	if m := recv(t, ws); m["id"] != float64(1) {
+		t.Fatalf("first frame = %v, want the initialize response", m)
+	}
+}
+
+// TestStatusNeverPrecedesRemoteControl changes a status after the initialize
+// response and before remoteControl/status/changed is written: the daemon
+// sends remoteControl first, and no thread/status/changed may come before it.
+func TestStatusNeverPrecedesRemoteControl(t *testing.T) {
+	d := Start(t)
+	d.AddThread("t", "idle")
+	d.hookAfterInitReply = func() { setStatus(t, d, "t", "active") }
+	ws := dial(t, d)
+	send(t, ws, `{"id":1,"method":"initialize","params":{}}`)
+	if m := recv(t, ws); m["id"] != float64(1) {
+		t.Fatalf("first frame = %v, want the initialize response", m)
+	}
+	if m := recv(t, ws); m["method"] != "remoteControl/status/changed" {
+		t.Fatalf("second frame = %v, want remoteControl/status/changed", m)
+	}
+	send(t, ws, `{"method":"initialized"}`)
+	// The read answers with the status the hook set; a notification would
+	// come first if one had been queued behind remoteControl.
+	r := call(t, ws, 2, "thread/read", `{"threadId":"t"}`)
+	st := r["result"].(map[string]any)["thread"].(map[string]any)["status"].(map[string]any)
+	if st["type"] != "active" {
+		t.Errorf("status = %v, want active", st)
 	}
 }
 
@@ -556,5 +588,156 @@ func TestOpenCountsLiveConnections(t *testing.T) {
 	}
 	if n := d.Connections(); n != 1 {
 		t.Fatalf("Connections() = %d, want 1 (cumulative)", n)
+	}
+}
+
+func TestRemoveThreadUnknownErrors(t *testing.T) {
+	d := Start(t)
+	if err := d.RemoveThread("nope"); err == nil || !strings.Contains(err.Error(), `"nope"`) {
+		t.Fatalf("RemoveThread(unknown) = %v, want an error naming the id", err)
+	}
+	d.AddThread("a", "idle")
+	if err := d.RemoveThread("a"); err != nil {
+		t.Fatalf("RemoveThread(known) = %v", err)
+	}
+	if err := d.RemoveThread("a"); err != nil {
+		t.Fatalf("RemoveThread(removed, still known) = %v", err)
+	}
+}
+
+func TestSetStatusUnknownErrors(t *testing.T) {
+	d := Start(t)
+	ws := dial(t, d)
+	handshake(t, ws)
+	if err := d.SetStatus("nope", "active"); err == nil || !strings.Contains(err.Error(), `"nope"`) {
+		t.Fatalf("SetStatus(unknown) = %v, want an error naming the id", err)
+	}
+	// The failed call must not have added the thread or sent a notification.
+	list := call(t, ws, 2, "thread/loaded/list", `{}`)
+	if data := list["result"].(map[string]any)["data"].([]any); len(data) != 0 {
+		t.Errorf("loaded list = %v, want empty", data)
+	}
+	r := call(t, ws, 3, "thread/read", `{"threadId":"nope"}`)
+	if r["error"] == nil {
+		t.Errorf("thread/read of a thread SetStatus refused = %v", r)
+	}
+}
+
+func TestRestartReturnsListenError(t *testing.T) {
+	d := Start(t)
+	if err := d.Restart(); err != nil {
+		t.Fatalf("Restart of a running daemon = %v", err)
+	}
+	d.Stop()
+	if err := os.RemoveAll(filepath.Dir(d.SocketPath())); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.Restart(); err == nil || !strings.Contains(err.Error(), "restart") {
+		t.Fatalf("Restart into a missing directory = %v, want an error", err)
+	}
+}
+
+// TestTwoClientsAtOnce uses two connections together: each gets its own
+// handshake, both see a status change, and one dropping leaves the other.
+func TestTwoClientsAtOnce(t *testing.T) {
+	d := Start(t)
+	d.AddThread("t", "idle")
+	a, b := dial(t, d), dial(t, d)
+	handshake(t, a)
+	handshake(t, b)
+	if n := d.Open(); n != 2 {
+		t.Fatalf("Open() = %d, want 2", n)
+	}
+	for _, ws := range []*websocket.Conn{a, b} {
+		if m := recv(t, ws); m["method"] != "remoteControl/status/changed" {
+			t.Fatalf("got %v", m)
+		}
+	}
+	setStatus(t, d, "t", "active")
+	for name, ws := range map[string]*websocket.Conn{"a": a, "b": b} {
+		if m := recv(t, ws); m["method"] != "thread/status/changed" {
+			t.Fatalf("client %s got %v", name, m)
+		}
+	}
+	// Each connection answers its own ids.
+	ra := call(t, a, 7, "thread/loaded/list", `{}`)
+	rb := call(t, b, 7, "thread/read", `{"threadId":"t"}`)
+	if ra["result"].(map[string]any)["data"] == nil || rb["result"].(map[string]any)["thread"] == nil {
+		t.Fatalf("replies crossed: %v %v", ra, rb)
+	}
+	_ = a.CloseNow()
+	deadline := time.Now().Add(testTimeout)
+	for d.Open() != 1 {
+		if time.Now().After(deadline) {
+			t.Fatalf("Open() = %d after one client closed, want 1", d.Open())
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	setStatus(t, d, "t", "idle")
+	if m := recv(t, b); m["method"] != "thread/status/changed" {
+		t.Fatalf("surviving client got %v", m)
+	}
+}
+
+// TestStopWhileClientsDial stops the daemon while goroutines dial it. Stop
+// must return (no WaitGroup misuse, no deadlock) and, under -race, report no
+// race between a handshake finishing and Stop waiting.
+func TestStopWhileClientsDial(t *testing.T) {
+	for range 20 {
+		d := Start(t)
+		var wg sync.WaitGroup
+		stopDialing := make(chan struct{})
+		for range 4 {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				for {
+					select {
+					case <-stopDialing:
+						return
+					default:
+					}
+					if ws, _, err := tryDial(d); err == nil {
+						_ = ws.CloseNow()
+					}
+				}
+			}()
+		}
+		time.Sleep(5 * time.Millisecond)
+		stopped := make(chan struct{})
+		go func() { d.Stop(); close(stopped) }()
+		select {
+		case <-stopped:
+		case <-time.After(testTimeout):
+			t.Fatal("Stop did not return while clients dialed")
+		}
+		close(stopDialing)
+		wg.Wait()
+		if n := d.Open(); n != 0 {
+			t.Fatalf("Open() = %d after Stop", n)
+		}
+	}
+}
+
+// TestHandshakeFinishingAfterStopIsClosed holds a connection between its
+// handshake and its registration, stops the daemon, and then lets it go.
+// Stop has already returned; the late connection must be closed, not served
+// (and not Added to the WaitGroup Stop waited on).
+func TestHandshakeFinishingAfterStopIsClosed(t *testing.T) {
+	d := Start(t)
+	reached, release := make(chan struct{}), make(chan struct{})
+	d.hookBeforeRegister = func() { close(reached); <-release }
+	ws := dial(t, d)
+	<-reached
+	d.Stop()
+	close(release)
+	ctx, cancel := context.WithTimeout(context.Background(), testTimeout)
+	defer cancel()
+	_, _, err := ws.Read(ctx)
+	if err == nil || ctx.Err() != nil {
+		t.Fatalf("a connection that finished its handshake after Stop stayed open (read err %v)", err)
+	}
+	if n := d.Open(); n != 0 {
+		t.Fatalf("Open() = %d after Stop", n)
 	}
 }

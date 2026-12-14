@@ -7,9 +7,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
-	"os"
 	"path/filepath"
-	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -105,7 +103,13 @@ func TestDialToleratesEarlyNotification(t *testing.T) {
 	d := fakedaemon.Start(t)
 	// The fake sends remoteControl/status/changed right after the initialize
 	// response, before the client's initialized.
+	d.AddThread(tid, "idle")
 	c := dial(t, d)
+	// Frames are read in order, so once this answers the early notification
+	// has been dispatched; the connection must still be usable.
+	if got, err := c.ThreadStatus(context.Background()); err != nil || got != "idle" {
+		t.Fatalf("ThreadStatus after the early notification = %q, %v", got, err)
+	}
 	select {
 	case <-c.Done():
 		t.Fatal("connection ended")
@@ -113,17 +117,65 @@ func TestDialToleratesEarlyNotification(t *testing.T) {
 	}
 }
 
+// TestDialCtxCancelDuringDial pins the Dial doc comment: cancelling ctx while
+// Dial waits aborts it and leaves no connection open.
+func TestDialCtxCancelDuringDial(t *testing.T) {
+	sc := startScripted(t)
+	sc.silentInit = true
+	ctx, cancel := context.WithCancel(context.Background())
+	errc := make(chan error, 1)
+	go func() {
+		_, err := Dial(ctx, DialOptions{SocketPath: sc.path, Version: "t", ThreadID: tid})
+		errc <- err
+	}()
+	eventually(t, "initialize to arrive", func() bool { return len(sc.frames()) == 1 })
+	cancel()
+	select {
+	case err := <-errc:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("Dial err = %v, want context.Canceled", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("Dial ignored its cancelled ctx")
+	}
+	select {
+	case <-sc.closed:
+	case <-time.After(2 * time.Second):
+		t.Fatal("connection left open after a cancelled Dial")
+	}
+}
+
+// TestDialCtxCancelAfterDialLeavesConnection pins the other half of the doc
+// comment: once Dial has returned, its ctx no longer governs the connection.
+func TestDialCtxCancelAfterDialLeavesConnection(t *testing.T) {
+	d := fakedaemon.Start(t)
+	d.AddThread(tid, "idle")
+	ctx, cancel := context.WithCancel(context.Background())
+	c, err := Dial(ctx, DialOptions{SocketPath: d.SocketPath(), Version: "t", ThreadID: tid})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = c.Close() }()
+	cancel()
+	if got, err := c.ThreadStatus(context.Background()); err != nil || got != "idle" {
+		t.Fatalf("ThreadStatus after the Dial ctx was cancelled = %q, %v", got, err)
+	}
+}
+
 func TestDialFailsWhenInitializeRefused(t *testing.T) {
 	d := fakedaemon.Start(t)
 	d.FailInitialize("nope")
+	before := d.Connections()
 	_, err := Dial(context.Background(), DialOptions{SocketPath: d.SocketPath(), Version: "t", ThreadID: tid})
 	var re *RPCError
 	if !errors.As(err, &re) || !strings.Contains(re.Message, "nope") {
 		t.Fatalf("err = %v", err)
 	}
-	if n := d.Connections(); n != 1 {
-		t.Fatalf("connections = %d, want 1", n)
+	// The change across the failed Dial: one connection, no retry.
+	if n := d.Connections() - before; n != 1 {
+		t.Fatalf("the failed Dial made %d connections, want 1", n)
 	}
+	eventually(t, "the failed Dial's connection to close", func() bool { return d.Open() == 0 })
 
 	// The server side sees the client hang up.
 	sc := startScripted(t)
@@ -194,7 +246,11 @@ type scripted struct {
 	read     chan json.RawMessage // result for thread/read; nil entry = no answer
 	frame    chan []byte          // extra frames the server writes
 	failInit bool
-	closed   chan struct{} // closed when the handler's connection ends
+	// silentInit makes the handler read initialize and never answer it.
+	silentInit bool
+	stopped    chan struct{} // closed by stop; ends a handler waiting on read
+	stopOnce   sync.Once
+	closed     chan struct{} // closed when the handler's connection ends
 
 	mu   sync.Mutex
 	raw  []string                   // every frame received, in order
@@ -208,17 +264,21 @@ func (s *scripted) frames() []string {
 	return append([]string(nil), s.raw...)
 }
 
+// listCalls is the number of thread/loaded/list requests received so far.
+func (s *scripted) listCalls() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.nlst
+}
+
+// stop releases a handler waiting for a thread/read result. Cleanup calls it.
+func (s *scripted) stop() { s.stopOnce.Do(func() { close(s.stopped) }) }
+
 func startScripted(t *testing.T) *scripted {
 	t.Helper()
-	if runtime.GOOS == "windows" {
-		t.Skip("needs a Unix socket")
-	}
-	dir, err := os.MkdirTemp("/tmp", "abs")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = os.RemoveAll(dir) })
-	s := &scripted{path: filepath.Join(dir, "s"), read: make(chan json.RawMessage, 8), frame: make(chan []byte, 8), closed: make(chan struct{})}
+	dir := fakedaemon.TempDir(t)
+	s := &scripted{path: filepath.Join(dir, "s"), read: make(chan json.RawMessage, 8), frame: make(chan []byte, 8), closed: make(chan struct{}), stopped: make(chan struct{})}
+	t.Cleanup(s.stop)
 	ln, err := net.Listen("unix", s.path)
 	if err != nil {
 		t.Fatal(err)
@@ -263,6 +323,9 @@ func (s *scripted) handle(w http.ResponseWriter, r *http.Request) {
 			b, _ := json.Marshal(map[string]any{"id": req.ID, "result": res})
 			_ = ws.Write(ctx, websocket.MessageText, b)
 		case "initialize":
+			if s.silentInit {
+				continue
+			}
 			if s.failInit {
 				b, _ := json.Marshal(map[string]any{"id": req.ID, "error": map[string]any{"code": -32603, "message": "refused"}})
 				_ = ws.Write(ctx, websocket.MessageText, b)
@@ -271,7 +334,14 @@ func (s *scripted) handle(w http.ResponseWriter, r *http.Request) {
 			b, _ := json.Marshal(map[string]any{"id": req.ID, "result": map[string]any{}})
 			_ = ws.Write(ctx, websocket.MessageText, b)
 		case "thread/read":
-			res := <-s.read
+			var res json.RawMessage
+			select {
+			case res = <-s.read:
+			case <-ctx.Done():
+				return
+			case <-s.stopped:
+				return
+			}
 			if res == nil {
 				continue
 			}
@@ -323,11 +393,11 @@ func TestChangedCoalesces(t *testing.T) {
 	d.AddThread("other", "idle")
 	c := dial(t, d)
 	for _, s := range []string{"active", "idle", "active", "idle", "active"} {
-		d.SetStatus(tid, s)
+		setStatus(t, d, tid, s)
 	}
 	eventually(t, "a token", func() bool { return len(c.Changed()) == 1 })
 	// A later barrier proves the earlier frames were all processed.
-	d.SetStatus("other", "active")
+	setStatus(t, d, "other", "active")
 	d.Send(`{"method":"turn/started","params":{"threadId":"` + tid + `"}}`)
 	if _, err := c.ThreadStatus(context.Background()); err != nil {
 		t.Fatal(err)
@@ -338,7 +408,7 @@ func TestChangedCoalesces(t *testing.T) {
 		t.Fatal("second token, or a token for another thread or method")
 	default:
 	}
-	d.SetStatus("other", "idle")
+	setStatus(t, d, "other", "idle")
 	d.Send(`{"method":"turn/started","params":{"threadId":"` + tid + `"}}`)
 	if _, err := c.ThreadStatus(context.Background()); err != nil {
 		t.Fatal(err)
@@ -449,7 +519,7 @@ func TestLoadedThreadsCursorDoesNotAdvance(t *testing.T) {
 	if _, err := c.LoadedThreads(context.Background()); err == nil || !strings.Contains(err.Error(), "did not advance") {
 		t.Fatalf("err = %v", err)
 	}
-	if n := s.nlst; n != 2 {
+	if n := s.listCalls(); n != 2 {
 		t.Fatalf("pages fetched = %d, want 2", n)
 	}
 }
@@ -459,6 +529,9 @@ func TestLoadedThreadsPageCap(t *testing.T) {
 	s.list = func(n int) (any, bool) {
 		return map[string]any{"data": []string{}, "nextCursor": strconv.Itoa(n)}, true
 	}
+	old := maxLoadedPages
+	maxLoadedPages = 5
+	t.Cleanup(func() { maxLoadedPages = old })
 	c, err := Dial(context.Background(), DialOptions{SocketPath: s.path, Version: "t", ThreadID: tid})
 	if err != nil {
 		t.Fatal(err)
@@ -466,6 +539,73 @@ func TestLoadedThreadsPageCap(t *testing.T) {
 	defer func() { _ = c.Close() }()
 	if _, err := c.LoadedThreads(context.Background()); err == nil || !strings.Contains(err.Error(), "too many pages") {
 		t.Fatalf("err = %v", err)
+	}
+	if n := s.listCalls(); n != 5 {
+		t.Fatalf("pages fetched = %d, want the cap, 5", n)
+	}
+}
+
+func TestDefaultPageCap(t *testing.T) {
+	if maxLoadedPages != 1000 {
+		t.Fatalf("maxLoadedPages = %d, want the production value 1000", maxLoadedPages)
+	}
+}
+
+// TestScriptedThreadReadUnblocksOnStop: a thread/read the test never feeds
+// must not pin the scripted handler forever; stop (and test cleanup) ends it.
+func TestScriptedThreadReadUnblocksOnStop(t *testing.T) {
+	s := startScripted(t)
+	c, err := Dial(context.Background(), DialOptions{SocketPath: s.path, Version: "t", ThreadID: tid})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = c.Close() }()
+	go func() { _, _ = c.ThreadStatus(context.Background()) }()
+	eventually(t, "the thread/read to arrive", func() bool { return len(s.frames()) >= 3 })
+	select {
+	case <-s.closed:
+		t.Fatal("the handler ended before stop")
+	case <-time.After(50 * time.Millisecond):
+	}
+	s.stop()
+	select {
+	case <-s.closed:
+	case <-time.After(2 * time.Second):
+		t.Fatal("the scripted handler is still blocked on thread/read")
+	}
+}
+
+// TestScriptedListCallsReadableWhileServing reads the call count while the
+// handler is counting; under -race an unlocked read is reported.
+func TestScriptedListCallsReadableWhileServing(t *testing.T) {
+	s := startScripted(t)
+	s.list = func(n int) (any, bool) {
+		next := any(strconv.Itoa(n))
+		if n >= 50 {
+			next = nil
+		}
+		return map[string]any{"data": []string{}, "nextCursor": next}, true
+	}
+	c, err := Dial(context.Background(), DialOptions{SocketPath: s.path, Version: "t", ThreadID: tid})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = c.Close() }()
+	done := make(chan error, 1)
+	go func() { _, err := c.LoadedThreads(context.Background()); done <- err }()
+	for polling := true; polling; {
+		_ = s.listCalls()
+		select {
+		case err := <-done:
+			if err != nil {
+				t.Fatal(err)
+			}
+			polling = false
+		default:
+		}
+	}
+	if n := s.listCalls(); n != 50 {
+		t.Fatalf("calls = %d, want 50", n)
 	}
 }
 

@@ -71,20 +71,35 @@ type Daemon struct {
 	replies     []json.RawMessage // frames without a method
 	nconn       int
 	lastRequest *http.Request // the most recent handshake request
+
+	// Test hooks of this package's own tests; nil in use. They run in the
+	// initialize handler, just before and just after its response is written.
+	hookBeforeInitReply func()
+	hookAfterInitReply  func()
+	hookBeforeRegister  func() // in handle: handshake done, connection not yet registered
 }
 
-// Start launches a daemon on a fresh socket under /tmp. The path is short
-// because t.TempDir paths exceed the 104-byte socket limit on macOS.
-// Cleanup stops it and removes the directory.
-func Start(t testing.TB) *Daemon {
+// TempDir makes a short temporary directory under /tmp, removed at cleanup.
+// The path is short because t.TempDir paths exceed the 104-byte socket limit
+// on macOS. It skips the test on Windows, which has no Unix sockets here.
+func TempDir(t testing.TB) string {
 	t.Helper()
 	if runtime.GOOS == "windows" {
-		t.Skip("fake daemon needs a Unix socket")
+		t.Skip("needs a Unix socket")
 	}
 	dir, err := os.MkdirTemp("/tmp", "abw")
 	if err != nil {
 		t.Fatalf("fakedaemon: temp dir: %v", err)
 	}
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	return dir
+}
+
+// Start launches a daemon on a fresh socket under /tmp (see TempDir).
+// Cleanup stops it and removes the directory.
+func Start(t testing.TB) *Daemon {
+	t.Helper()
+	dir := TempDir(t)
 	ctx, cancel := context.WithCancel(context.Background())
 	d := &Daemon{
 		dir:      dir,
@@ -100,7 +115,6 @@ func Start(t testing.TB) *Daemon {
 	t.Cleanup(func() {
 		d.Stop()
 		d.cancel()
-		_ = os.RemoveAll(d.dir)
 	})
 	if err := d.listen(); err != nil {
 		t.Fatalf("fakedaemon: listen: %v", err)
@@ -146,10 +160,13 @@ func (d *Daemon) AddThread(id, status string) {
 }
 
 // RemoveThread unloads a thread: it leaves thread/loaded/list and reads
-// notLoaded.
-func (d *Daemon) RemoveThread(id string) {
+// notLoaded. It is an error to name a thread that was never added.
+func (d *Daemon) RemoveThread(id string) error {
 	d.mu.Lock()
 	defer d.mu.Unlock()
+	if _, ok := d.status[id]; !ok {
+		return fmt.Errorf("fakedaemon: RemoveThread: unknown thread %q", id)
+	}
 	for i, v := range d.order {
 		if v == id {
 			d.order = append(d.order[:i:i], d.order[i+1:]...)
@@ -158,6 +175,7 @@ func (d *Daemon) RemoveThread(id string) {
 	}
 	d.loaded[id] = false
 	d.status[id] = "notLoaded"
+	return nil
 }
 
 // Unlist removes a thread from thread/loaded/list but leaves its status as
@@ -176,12 +194,13 @@ func (d *Daemon) Unlist(id string) {
 }
 
 // SetStatus changes a thread's status and, unless Notify(false), sends
-// thread/status/changed to every initialized connection.
-func (d *Daemon) SetStatus(id, status string) {
+// thread/status/changed to every initialized connection. It is an error to
+// name a thread that was never added (AddThread makes one).
+func (d *Daemon) SetStatus(id, status string) error {
 	d.mu.Lock()
 	if _, ok := d.status[id]; !ok {
-		d.order = append(d.order, id)
-		d.loaded[id] = true
+		d.mu.Unlock()
+		return fmt.Errorf("fakedaemon: SetStatus: unknown thread %q", id)
 	}
 	d.status[id] = status
 	notify := d.notify
@@ -192,6 +211,7 @@ func (d *Daemon) SetStatus(id, status string) {
 			"threadId": id,
 		}))
 	}
+	return nil
 }
 
 // Notify turns thread/status/changed notifications on or off (default on).
@@ -271,7 +291,7 @@ func (d *Daemon) DropConnections() {
 func (d *Daemon) Stop() {
 	d.mu.Lock()
 	srv := d.srv
-	d.srv, d.ln = nil, nil
+	d.srv, d.ln = nil, nil // from here handle admits no new connection
 	d.mu.Unlock()
 	if srv == nil {
 		return
@@ -282,17 +302,18 @@ func (d *Daemon) Stop() {
 }
 
 // Restart listens again on the same path. It does nothing if the daemon is
-// running.
-func (d *Daemon) Restart() {
+// running. A listen error is returned.
+func (d *Daemon) Restart() error {
 	d.mu.Lock()
 	running := d.srv != nil
 	d.mu.Unlock()
 	if running {
-		return
+		return nil
 	}
 	if err := d.listen(); err != nil {
-		panic(fmt.Sprintf("fakedaemon: restart: %v", err))
+		return fmt.Errorf("fakedaemon: restart: %w", err)
 	}
+	return nil
 }
 
 // Send writes a raw frame to every connection.
@@ -330,6 +351,19 @@ func (d *Daemon) handle(w http.ResponseWriter, r *http.Request) {
 	ws.SetReadLimit(readLimit)
 	c := &conn{ws: ws}
 	d.mu.Lock()
+	hook := d.hookBeforeRegister
+	d.mu.Unlock()
+	if hook != nil {
+		hook()
+	}
+	d.mu.Lock()
+	if d.srv == nil {
+		// Stop has begun: a handshake that finished after it must not Add
+		// to the WaitGroup while Stop waits on it.
+		d.mu.Unlock()
+		_ = ws.CloseNow()
+		return
+	}
 	d.nconn++
 	d.lastRequest = r
 	d.conns[c] = struct{}{}
@@ -400,17 +434,24 @@ func (d *Daemon) serve(c *conn, data []byte) {
 			fail(codeInternal, failMsg)
 			return
 		}
+		d.mu.Lock()
+		hook := d.hookBeforeInitReply
+		d.mu.Unlock()
+		if hook != nil {
+			hook()
+		}
 		reply(map[string]any{
 			"codexHome":      "/home/user/.codex",
 			"platformFamily": "unix",
 			"platformOs":     "macos",
 			"userAgent":      "fakedaemon",
 		})
-		// Only after the response is written may a status notification
-		// reach this connection, so none can overtake the response.
 		d.mu.Lock()
-		c.initialized = true
+		hook = d.hookAfterInitReply
 		d.mu.Unlock()
+		if hook != nil {
+			hook()
+		}
 		// The daemon sends this before it sees the client's initialized.
 		c.write(d.ctx, notification("remoteControl/status/changed", map[string]any{
 			"environmentId":  nil,
@@ -418,6 +459,12 @@ func (d *Daemon) serve(c *conn, data []byte) {
 			"serverName":     "host.local",
 			"status":         "disabled",
 		}))
+		// Only after the response and this notification are written may a
+		// status notification reach the connection, so none can overtake
+		// either of them.
+		d.mu.Lock()
+		c.initialized = true
+		d.mu.Unlock()
 	case "initialized":
 		// A notification: no reply, unless it comes before initialize.
 		if !initialized {

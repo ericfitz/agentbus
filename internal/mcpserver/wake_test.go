@@ -86,6 +86,7 @@ type wakeCall struct{ thread, text string }
 // wakeQ is the Queuer double. By default a call makes the thread active, as
 // a queued turn would.
 type wakeQ struct {
+	t testing.TB
 	d *fakedaemon.Daemon
 
 	leave   bool                          // leave the thread idle
@@ -96,6 +97,15 @@ type wakeQ struct {
 	mu      sync.Mutex
 	calls   []wakeCall
 	ctxDone atomic.Bool // a blocked call saw its context end
+}
+
+// setStatus fails the test if the fake daemon refuses the change (an unknown
+// thread). It is safe to call from any goroutine.
+func setStatus(t testing.TB, d *fakedaemon.Daemon, id, status string) {
+	t.Helper()
+	if err := d.SetStatus(id, status); err != nil {
+		t.Errorf("SetStatus(%q, %q): %v", id, status, err)
+	}
 }
 
 func (q *wakeQ) Queue(ctx context.Context, thread, text string) (codexwake.Result, error) {
@@ -118,7 +128,7 @@ func (q *wakeQ) Queue(ctx context.Context, thread, text string) (codexwake.Resul
 		out = q.outcome(n)
 	}
 	if out == codexwake.OutcomeQueued && !q.leave {
-		q.d.SetStatus(thread, "active")
+		setStatus(q.t, q.d, thread, "active")
 	}
 	return codexwake.Result{Outcome: out, Confirmed: out == codexwake.OutcomeQueued}, nil
 }
@@ -170,7 +180,7 @@ func newWakeEnv(t *testing.T, o wakeOpts) *wakeEnv {
 	}
 	d := fakedaemon.Start(t)
 	d.AddThread(wakeKey1, "idle")
-	e := &wakeEnv{t: t, cfg: cfg, d: d, logs: &wakeLog{}, q: &wakeQ{d: d, entered: make(chan struct{})}}
+	e := &wakeEnv{t: t, cfg: cfg, d: d, logs: &wakeLog{}, q: &wakeQ{t: t, d: d, entered: make(chan struct{})}}
 	e.b = openWakeBus(t, cfg)
 	e.peer = openWakeBus(t, cfg)
 	if _, err := e.peer.Register("Kim", "", "", false); err != nil {
@@ -405,7 +415,7 @@ func TestWakeRunsCodexQueue(t *testing.T) {
 	e.register(cs, "Sam", wakeKey1)
 	e.dm("Sam", "hello")
 	eventually(t, "a queue call", func() bool { return len(fk.QueueCalls()) >= 1 })
-	e.d.SetStatus(wakeKey1, "active") // the turn the queued message starts
+	setStatus(e.t, e.d, wakeKey1, "active") // the turn the queued message starts
 	steady(t, "exactly one queue call", func() bool { return len(fk.QueueCalls()) == 1 })
 	var queued [][]string
 	for _, c := range fk.Calls() {
@@ -482,7 +492,7 @@ func TestWakeDrainSilences(t *testing.T) {
 		t.Fatal("setup: the drain must silence Sam now")
 	}
 	before := e.q.count()
-	e.d.SetStatus(wakeKey1, "idle")
+	setStatus(e.t, e.d, wakeKey1, "idle")
 	e.dm("Sam", "after the drain started")
 	steady(t, "no wake while the drain silences Sam", func() bool { return e.q.count() == before })
 }
@@ -743,7 +753,7 @@ func TestWakeHeadlessCap(t *testing.T) {
 		if out, res := call(t, cs, "receive", map[string]any{"as": "Sam"}); res.IsError {
 			t.Fatalf("receive: %v", out)
 		}
-		e.d.SetStatus(wakeKey1, "idle")
+		setStatus(e.t, e.d, wakeKey1, "idle")
 	}
 	e.dm("Sam", "fourth")
 	steady(t, "no fourth wake", func() bool { return e.q.count() == 3 })

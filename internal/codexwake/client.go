@@ -18,13 +18,13 @@ import (
 const (
 	clientName = "agentbus"
 	readLimit  = 16 << 20
-	maxPages   = 1000
 )
 
 // Variables so tests can shorten them.
 var (
 	requestTimeout = 10 * time.Second
 	loadedPageSize = 100
+	maxLoadedPages = 1000
 )
 
 var errClosed = errors.New("codex app-server connection closed")
@@ -59,7 +59,10 @@ type Client struct {
 }
 
 // Dial connects to the control socket, then initializes. On error no
-// connection is left open.
+// connection is left open; that includes a cancelled ctx, which aborts Dial
+// and closes whatever it had opened. Once Dial has returned, ctx no longer
+// governs the connection: cancelling the parent ctx does not close it (call
+// Close, or watch Done).
 func Dial(ctx context.Context, o DialOptions) (*Client, error) {
 	if o.Log == nil {
 		o.Log = slog.New(slog.DiscardHandler)
@@ -110,7 +113,7 @@ func (c *Client) LoadedThreads(ctx context.Context) ([]string, error) {
 	var ids []string
 	var cursor *string
 	seen := map[string]bool{}
-	for range maxPages {
+	for range maxLoadedPages {
 		raw, err := c.call(ctx, methodLoadedList, loadedListParams{Cursor: cursor, Limit: loadedPageSize})
 		if err != nil {
 			return nil, err

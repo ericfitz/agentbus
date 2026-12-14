@@ -319,7 +319,7 @@ func Open(cfg config.Config, log *slog.Logger) (*Bus, error) {
 			return nil, err
 		}
 	case uv < schemaVersion:
-		if err := migrate(db, uv); err != nil {
+		if err := migrate(db); err != nil {
 			_ = db.Close()
 			return nil, err
 		}

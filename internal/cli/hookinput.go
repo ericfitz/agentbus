@@ -33,14 +33,30 @@ type HookInput struct {
 
 	// TranscriptPath and ArtifactDirectoryPath name the Antigravity product
 	// directory (agyProduct). They are classified, never stored.
-	TranscriptPath        string `json:"transcriptPath"`
-	ArtifactDirectoryPath string `json:"artifactDirectoryPath"`
+	// A value that is not a JSON string is ignored (left empty), not Partial.
+	TranscriptPath        pathField `json:"transcriptPath"`
+	ArtifactDirectoryPath pathField `json:"artifactDirectoryPath"`
 
 	// Partial is set by ReadHookInput when a field of the wrong type was
 	// skipped. The Antigravity adapters, whose schema is fixed and whose
 	// executionNum gates a Stop, reject such input rather than read the
 	// skipped field as zero.
 	Partial bool `json:"-"`
+}
+
+// pathField is a string that decodes any non-string JSON value (a number, an
+// object, null) as empty without an error, so ReadHookInput does not flag it
+// Partial and the Antigravity adapters still accept the event.
+type pathField string
+
+// UnmarshalJSON implements json.Unmarshaler.
+func (p *pathField) UnmarshalJSON(b []byte) error {
+	var s string
+	if json.Unmarshal(b, &s) != nil {
+		s = ""
+	}
+	*p = pathField(s)
+	return nil
 }
 
 // ReadHookInput decodes one JSON object from r within wait. It returns false

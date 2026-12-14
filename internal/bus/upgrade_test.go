@@ -2147,6 +2147,9 @@ func TestOpenedBeforeFlipWithClockBackIsNotDrained(t *testing.T) {
 	if _, _, err := b.StartDrain("1"); err != nil {
 		t.Fatal(err)
 	}
+	// The stepped-back clock is what the test is about: it makes final_at the
+	// clamp max(now, started_at), the residual's shape. The assertion below
+	// holds for any final_at, so it does not depend on this line.
 	b.Now = func() time.Time { return time.Now().Add(-time.Hour) }
 	st, err := b.ForceDrain()
 	if err != nil || st.FinalAt == 0 {

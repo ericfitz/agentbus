@@ -51,12 +51,12 @@ var migrations = map[int]func(tx *sql.Tx) error{
 // the step itself has nothing to do beyond stamping the version.
 func addTables(*sql.Tx) error { return nil }
 
-// migrate brings db from user_version from up to schemaVersion. Every pending
+// migrate brings db from its current user_version up to schemaVersion. Every pending
 // step runs in one transaction (ADR 0037 human decision 13): the floor guard
 // is checked once under the write lock, and a migration of several steps is
 // all or nothing. It starts from the user_version read under the lock, not
-// from the caller's earlier read, which another process may have advanced.
-func migrate(db *sql.DB, from int) error {
+// from any earlier read, which another process may have advanced.
+func migrate(db *sql.DB) error {
 	ctx := context.Background()
 	conn, err := db.Conn(ctx)
 	if err != nil {

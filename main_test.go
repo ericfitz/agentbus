@@ -1300,6 +1300,7 @@ func TestNoTerminalQueryInTUI(t *testing.T) {
 	default:
 		t.Skipf("script syntax unknown on %s", runtime.GOOS)
 	}
+	ownProcessGroup(cmd) // the failure path kills script and the TUI under it
 	home := t.TempDir()
 	var env []string
 	for _, e := range os.Environ() {
@@ -1350,7 +1351,7 @@ func TestNoTerminalQueryInTUI(t *testing.T) {
 	}()
 	deadline := time.After(20 * time.Second)
 	kill := func(why string) {
-		_ = cmd.Process.Kill()
+		killGroup(cmd)
 		mu.Lock()
 		defer mu.Unlock()
 		t.Fatalf("%s; output %q", why, buf.String())

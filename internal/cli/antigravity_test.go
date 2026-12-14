@@ -408,6 +408,13 @@ func TestIdentityAntigravityHandoffSourceByProduct(t *testing.T) {
 			h.TranscriptPath, h.ArtifactDirectoryPath = rec.TranscriptPath, rec.ArtifactDirectoryPath
 		}, ""},
 		{"no paths", func(*HookInput) {}, ""},
+		{"non-string paths are ignored, not rejected", func(h *HookInput) {
+			in, ok := ReadHookInput(strings.NewReader(`{"transcriptPath":5,"artifactDirectoryPath":7}`), time.Second)
+			if !ok {
+				t.Fatal("input not read")
+			}
+			h.TranscriptPath, h.ArtifactDirectoryPath, h.Partial = in.TranscriptPath, in.ArtifactDirectoryPath, in.Partial
+		}, ""},
 		{"desktop with the harness's own source", func(h *HookInput) {
 			h.TranscriptPath, h.ArtifactDirectoryPath, h.Source = desktop, desktop, "clear"
 		}, "clear"},

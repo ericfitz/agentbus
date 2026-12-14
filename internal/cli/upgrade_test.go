@@ -618,8 +618,9 @@ func TestUpgradeControlDrainMovedFallsBack(t *testing.T) {
 	if err := Upgrade(ctxT(t), o, &out); err != nil {
 		t.Fatal(err)
 	}
-	if strings.Contains(out.String(), "read without migrating") || !strings.Contains(out.String(), "upgrade drain #1: final") {
-		t.Errorf("status output %q", out.String())
+	if strings.Contains(out.String(), "read without migrating") || !strings.Contains(out.String(), "upgrade drain #1: final") ||
+		!strings.Contains(out.String(), "Sam") {
+		t.Errorf("status output %q: want the ordinary final view that lists Sam", out.String())
 	}
 	if uv := scalarInt(t, cfg, "PRAGMA user_version"); uv != 17 {
 		t.Errorf("user_version = %d, want 17", uv)

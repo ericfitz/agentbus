@@ -30,7 +30,7 @@ func agyProduct(p string) string {
 // Desktop or the IDE, which hold several conversations in one process: a new
 // conversationId there is a new tab, not /clear.
 func agyMultiConversation(hi HookInput) bool {
-	for _, p := range []string{hi.TranscriptPath, hi.ArtifactDirectoryPath} {
+	for _, p := range []string{string(hi.TranscriptPath), string(hi.ArtifactDirectoryPath)} {
 		if pr := agyProduct(p); pr == "desktop" || pr == "ide" {
 			return true
 		}

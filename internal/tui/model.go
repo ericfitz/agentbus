@@ -1414,15 +1414,15 @@ func (m *Model) onBatch(res bus.ReceiveResult) tea.Cmd {
 // startup (subscribing from oldest so nothing is missed), and tracks when
 // each session was last listed live.
 func (m *Model) onStatus(msg statusMsg) tea.Cmd {
+	if msg.req < m.statusApplied {
+		return nil // a newer request's result (and error) was already applied
+	}
 	m.statusErr = msg.err
+	if msg.req > m.statusApplied {
+		m.statusApplied = msg.req // an error counts: it is the newest result
+	}
 	if msg.err != nil {
 		return nil
-	}
-	if msg.req < m.statusApplied {
-		return nil // a newer request's result was already applied
-	}
-	if msg.req > m.statusApplied {
-		m.statusApplied = msg.req
 	}
 	now := m.clock()
 	m.trackStatus(now, msg.st.EmbeddingBacklog, msg.st.Maintenance.IntervalSeconds)

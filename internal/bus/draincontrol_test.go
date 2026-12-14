@@ -196,6 +196,28 @@ func TestDrainControlForceMoved(t *testing.T) {
 	}
 }
 
+// An unknown phase in the row is the internal error readDrainRow gives, on
+// the drain-control path (Status) as on a Bus; Force refuses it too.
+func TestDrainControlRejectsUnknownPhase(t *testing.T) {
+	cfg := drainingAtFloor16(t)
+	db := rawDB(t, cfg)
+	mustExec(t, db, "PRAGMA ignore_check_constraints=1")
+	mustExec(t, db, "UPDATE upgrade_drain SET phase='bogus' WHERE id=1")
+	mustExec(t, db, "PRAGMA ignore_check_constraints=0")
+	c := openControl(t, cfg)
+	if _, err := c.Status(); err == nil || !strings.Contains(err.Error(), "unknown upgrade drain phase") {
+		t.Errorf("Status error = %v, want the unknown-phase error", err)
+	}
+	// Force has no read of its own to reject the phase: it must still refuse
+	// (a conditional update on phase='draining') and leave the row alone.
+	if err := c.Force(1); err == nil {
+		t.Error("Force accepted an unknown phase")
+	}
+	if got := drainRowOf(t, db).phase; got != "bogus" {
+		t.Errorf("Force changed the phase to %q", got)
+	}
+}
+
 func TestDrainControlOverlap(t *testing.T) {
 	for round := range 20 {
 		cfg := drainingAtFloor16(t)
@@ -214,6 +236,11 @@ func TestDrainControlOverlap(t *testing.T) {
 			}()
 		}
 		wg.Wait()
+		for _, c := range cs {
+			if err := c.Close(); err != nil { // not 40 handles held until the test ends
+				t.Fatalf("round %d Close: %v", round, err)
+			}
+		}
 		for i, err := range errs {
 			if err != nil {
 				t.Fatalf("round %d Force %d: %v", round, i, err)

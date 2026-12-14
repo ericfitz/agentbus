@@ -125,3 +125,22 @@ func TestIdentityHookWithUnusableInputIsKeyless(t *testing.T) {
 		}
 	}
 }
+
+// A non-string transcriptPath or artifactDirectoryPath is ignored (absent),
+// not Partial: Partial makes the Antigravity adapters reject the whole event.
+func TestReadHookInputNonStringPathsAreIgnored(t *testing.T) {
+	for _, in := range []string{
+		`{"cwd":"/x","transcriptPath":5,"artifactDirectoryPath":{"a":1}}`,
+		`{"cwd":"/x","transcriptPath":null,"artifactDirectoryPath":["/u/.gemini/antigravity/t"]}`,
+	} {
+		got, ok := ReadHookInput(strings.NewReader(in), time.Second)
+		if !ok || got.Partial || got.Cwd != "/x" || got.TranscriptPath != "" || got.ArtifactDirectoryPath != "" {
+			t.Errorf("input %s: got %+v %v, want ok, not Partial, cwd kept and no paths", in, got, ok)
+		}
+	}
+	// A wrong-typed field elsewhere is still Partial, and a string path decodes.
+	got, _ := ReadHookInput(strings.NewReader(`{"transcriptPath":5,"session_id":5,"artifactDirectoryPath":"/a"}`), time.Second)
+	if !got.Partial || got.ArtifactDirectoryPath != "/a" {
+		t.Errorf("mixed: got %+v, want Partial and the string path kept", got)
+	}
+}

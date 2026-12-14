@@ -44,9 +44,24 @@ func TestAgyProduct(t *testing.T) {
 		}
 	}
 	hi := cliPayload(t)
-	for _, p := range []string{hi.TranscriptPath, hi.ArtifactDirectoryPath} {
+	for _, p := range []string{string(hi.TranscriptPath), string(hi.ArtifactDirectoryPath)} {
 		if got := agyProduct(p); got != "cli" {
 			t.Errorf("recorded CLI path %q = %q, want cli", p, got)
+		}
+	}
+}
+
+// The scan walks from the last .gemini backward: a last .gemini followed by an
+// unrecognized name is skipped, and an earlier .gemini pair that classifies
+// decides the product.
+func TestAgyProductEarlierPairWinsWhenLastGeminiIsUnrecognized(t *testing.T) {
+	for p, want := range map[string]string{
+		"/u/.gemini/antigravity/scratch/.gemini/other/t.jsonl":       "desktop",
+		"/u/.gemini/antigravity-ide/w/.gemini/antigravity-cli-old/t": "ide",
+		"/u/.gemini/other/w/.gemini/other/t.jsonl":                   "",
+	} {
+		if got := agyProduct(p); got != want {
+			t.Errorf("agyProduct(%q) = %q, want %q", p, got, want)
 		}
 	}
 }
@@ -70,7 +85,7 @@ func TestAgyMultiConversation(t *testing.T) {
 		{"none, none", "", "", false},
 	}
 	for _, tc := range cases {
-		hi := HookInput{TranscriptPath: tc.transcript, ArtifactDirectoryPath: tc.artifactPath}
+		hi := HookInput{TranscriptPath: pathField(tc.transcript), ArtifactDirectoryPath: pathField(tc.artifactPath)}
 		if got := agyMultiConversation(hi); got != tc.want {
 			t.Errorf("%s: agyMultiConversation = %v, want %v", tc.name, got, tc.want)
 		}

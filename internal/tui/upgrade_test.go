@@ -668,6 +668,31 @@ func TestStaleStatusDoesNotOverrideDrainResult(t *testing.T) {
 	}
 }
 
+// A stale errored status (an older request than the newest applied) must not
+// overwrite statusErr, and a stale success must not clear the newest error;
+// the newest status and its error always apply.
+func TestStaleStatusErrorIgnored(t *testing.T) {
+	f := newFixture(t)
+	f.m.mode = modeNormal
+	f.send(statusMsg{st: bus.Status{}, req: 5})
+	f.send(statusMsg{err: errors.New("stale failure"), req: 4})
+	if f.m.statusErr != nil {
+		t.Fatalf("a stale errored status set statusErr = %v", f.m.statusErr)
+	}
+	f.send(statusMsg{err: errors.New("newest failure"), req: 6})
+	if f.m.statusErr == nil || f.m.statusErr.Error() != "newest failure" {
+		t.Fatalf("the newest error was not applied: %v", f.m.statusErr)
+	}
+	f.send(statusMsg{st: bus.Status{}, req: 5})
+	if f.m.statusErr == nil || f.m.statusErr.Error() != "newest failure" {
+		t.Fatalf("a stale success cleared the newest error: %v", f.m.statusErr)
+	}
+	f.send(statusMsg{st: bus.Status{}, req: 7})
+	if f.m.statusErr != nil {
+		t.Fatalf("a newer success did not clear the error: %v", f.m.statusErr)
+	}
+}
+
 func TestCheckFinalUsesNoBusRead(t *testing.T) {
 	f := newFixture(t)
 	f.m.mode = modeNormal

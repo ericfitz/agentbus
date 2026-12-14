@@ -17,8 +17,7 @@ stored sandbox and approval policy with no human present, so most decisions belo
 ## Facts this design rests on
 
 - `EndSessions` deletes the session row when the MCP server stops, and `session_bindings` has no
-  harness column: nothing durable marks an offline identity as a Codex thread. The bridge's loop
-  guard is in memory.
+  harness column: nothing durable marks an offline identity as a Codex thread.
 - A schema-17 build opens a database with a higher `user_version` while `min_compatible_schema`
   stays 17, and runs no DDL against it (`internal/bus/bus.go`, `newer`): an additive schema 18 needs
   no drain.
@@ -84,8 +83,8 @@ All open. "Recommend" is the architect's view.
    - A. A new table, schema 18, additive; `min_compatible_schema` stays 17.
    - B. Files under the data directory, like park; no schema change.
    - C. New columns on `session_bindings`.
-   - Firing needs a compare-and-set shared across processes, which files do not give. **Recommend
-     A.**
+   - Firing needs a compare-and-set shared across processes: one UPDATE in A; in B a lock file
+     (`lockFile`, `internal/cli/waitlock.go`) plus stale-file cleanup. **Recommend A.**
 7. **Order with #84 (headless wake cap), and where its count lives.** Its draft picks approach 2A, a
    count per `agentbus mcp` process; every wake here starts a new process, so under 2A the cap never
    binds for this waker.
@@ -104,11 +103,13 @@ Table `codex_wake_targets`, one row per identity: `sender`, `thread_id`, `socket
 
 - Written only by the #77 bridge, in the process that owns the identity, once the daemon lists its
   thread as loaded. No peer supplies a thread id.
-- `human_seen_at` is set when the row is created and when a bridge consumes #84's human-turn marker,
-  which also zeroes `headless_wakes`. No wake moves it, so wakes cannot renew the window. A
-  successful `receive` by the identity zeroes `wakes_unanswered` only.
+- `human_seen_at` is the last human prompt: set when the row is created, and to the mtime of #84's
+  human-turn marker whenever the bridge or the lease holder takes that marker, which also zeroes
+  `headless_wakes`. The holder takes it before rules 6 and 7, so a prompt followed by a quit still
+  counts. This asks one change of #84: `NoteHumanTurn` refreshes an existing marker's mtime. No wake
+  moves `human_seen_at`; a successful `receive` zeroes `wakes_unanswered` only.
 - Deleted on rename, on a register under another key or by a non-Codex client, by `agentbus reset`,
-  and by the maintenance tick once the window has passed or the binding is gone.
+  and by the maintenance tick once the binding is gone.
 
 ### Who is woken (the new rule)
 
@@ -131,10 +132,10 @@ when all of these hold.
 8. The drain phase is `none`.
 
 Host check (3A): "the daemon" is the process on the target row, so the handoff row a wake leaves
-when its agent never registers does not block. After a daemon restart that pid is stale and such a
-leftover blocks the unloaded wake until it expires (24 h, ADR 0035 decision 8) or a bridge re-arms
-the row: it fails closed. The builder may instead take the daemon's pid from the control socket's
-peer credentials.
+when its agent never registers should not block; that such a row records the daemon's pid was not
+observed (live check 1, step 7). After a daemon restart that pid is stale and the leftover blocks
+the unloaded wake until it expires (24 h, ADR 0035 decision 8) or a bridge re-arms the row: it fails
+closed. The builder may instead take the daemon's pid from the control socket's peer credentials.
 
 ### The waker
 
@@ -158,11 +159,11 @@ peer credentials.
 
 ### #84 cap
 
-The #84 draft (`2026-12-14-codex-headless-wake-cap-design.md`, commit af9c944)
-records Eric's decision of 2026-12-14: after 3 wake turns since the last turn that did not come from
-`codex queue`, stop until one happens; a marker file written by the UserPromptSubmit hook is the
-signal. This design uses both unchanged, and needs the count per identity and durable (decision 7).
-A quit thread then gets at most 3 wakes, from either waker, until a human types again.
+The #84 draft (`2026-12-14-codex-headless-wake-cap-design.md`, commit af9c944) records Eric's
+decision of 2026-12-14: after 3 wake turns since the last turn that did not come from `codex queue`,
+stop until one happens; a marker file written by the UserPromptSubmit hook is the signal. This
+design uses both unchanged, and needs the count per identity and durable (decision 7). A quit thread
+then gets at most 3 wakes, from either waker, until a human types again.
 
 ### Upgrade drain
 
@@ -216,17 +217,18 @@ Use a throwaway directory and thread; `<id>` is its thread id.
    5. Type `reply ok3` in the TUI, quit, then read the rollout (`rg -l <id> ~/.codex/sessions`) for
       lost, duplicated or interleaved turns.
    6. Repeat step 3 while `codex exec resume <id> "run sleep 30, then reply ok4"` runs.
-   7. With the `--no-daemon` TUI open, before and after its agent registers: `sqlite3 -readonly
-      ~/.local/share/agentbus/agentbus.db "SELECT harness_pid FROM sessions WHERE
-      session_key='<id>'; SELECT harness_pid,source FROM hook_handoffs WHERE session_key='<id>'"`
-      against `pgrep -fl codex`. Option 3A needs that pid to be the TUI's.
+   7. For the `--no-daemon` TUI and for a daemon-hosted thread, before and after the agent
+      registers: `sqlite3 -readonly ~/.local/share/agentbus/agentbus.db "SELECT harness_pid FROM
+      sessions WHERE session_key='<id>'; SELECT harness_pid,source FROM hook_handoffs WHERE
+      session_key='<id>'"` against `pgrep -fl codex`. Option 3A needs the TUI's pid for the first
+      and the daemon's for the second.
 2. **A stored queue item at the next load.** With the thread `notLoaded`, run `codex queue
    --thread=<id> --message="reply stored"` (no `--resume`), then `codex resume <id>`: does the
    stored turn run? Repeat, loading with a second `codex queue ... --resume`: one turn, two, or
    none?
 3. **A headless turn that needs approval.** With the thread unloaded, queue with `--resume` a
-   request for a command its approval policy prompts for. Record the thread status for 5 minutes and
-   what `codex resume` shows.
+   request its approval policy prompts for. Record the status for 5 minutes and what `codex resume`
+   shows.
 4. **A non-Codex host.** In a Claude Code session's shell and the shell that starts `agentbus tui`:
    `command -v codex; echo "${CODEX_HOME:-unset}"; codex app-server daemon version`. The socket path
    must equal the one a Codex-started `agentbus mcp` uses.
@@ -237,9 +239,9 @@ Fakes only (`fakedaemon`, `fakecodex`), as in #77. Required: each of rules 1 to 
 gives no command; one DM gives one command with the four arguments; two bus handles racing the
 conditional update give one command; a holder killed after the update gives none inside the grace
 and one after; three unanswered wakes stop the waker and a `receive` restarts it; the #84 cap holds
-across a simulated reload and a human-turn marker clears it; three exit-1 results set `off`; a
-schema-17 handle opens the schema-18 database; a second migration run changes nothing. `make verify`
-is the gate.
+across a simulated reload; a prompt, a quit and then a DM give one command; three exit-1 results set
+`off`; a schema-17 handle opens the schema-18 database; a second migration run changes nothing.
+`make verify` is the gate.
 
 Amended: bridge spec decision 5 and its non-goal "waking Codex threads whose `agentbus mcp` process
 is not running"; decision 7, per decision 3 (its anti-goal, a competing writer on a hosted thread,

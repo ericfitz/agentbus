@@ -149,3 +149,14 @@ m.b.TakeHumanTurn(name) }`), `wake_test.go` (`shortWakeTiming` sets the cap high
   live-check steps); the bridge spec (decision 10, a human decision of 2026-12-14; "When it fires";
   the "no new file" constraint, which the marker directory amends); ADR 0038 (the renewal
   consequence); the findings note (live-check results, once run).
+
+## Controller rulings (2026-12-14 overnight; agent calls, not human decisions; Eric to confirm)
+
+1. The cap also applies to an agent idling in an open Codex TUI: it follows the proxy rule Eric
+   chose ("after 3 headless wakes in a row, stop waking until a non-wake turn happens"), which
+   cannot tell an attached-but-idle TUI from a quit one. Cost if wrong: raise or drop the cap.
+2. Counter storage: 2A (in the bridge, per process). #82 is spec-only and undecided; 2B can follow
+   it. Cost if wrong: a restarted process gets one fresh run of 3.
+3. The marker directory amends the bridge spec's "no new long-lived file" constraint (a
+   constraint, not a numbered human decision; park files are the precedent). Built on the branch,
+   flagged for Eric's approval before merge. Cost if wrong: replace the marker with another signal.

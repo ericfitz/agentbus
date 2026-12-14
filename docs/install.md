@@ -1025,6 +1025,13 @@ the Codex app-server daemon, after installing the build and restarting Codex.
   (the Antigravity hooks above use it). On any other `-format` value,
   `identity` prints one line to stderr and exits 2; `stop-hook` and `unpark`
   print one line to stderr, do nothing and exit 0, so a hook never blocks.
+- Every hook (`identity`, `stop-hook`, `unpark` and `subagent-hook`, with
+  their `-format antigravity` adapters) gives up on a busy database after 3
+  seconds, not the roughly 15 the database's own retries take, and fails
+  open: the reason goes to stderr (`agentbus stop-hook:
+  {"code":"internal","message":"gave up waiting ..."}`), `unpark` prints
+  nothing, and `identity` falls back to the name derived from the working
+  directory.
   `identity` reads its stdin for the hook's JSON, never from a terminal: a
   caller that leaves a pipe open and never closes it makes the command wait
   500 ms.
@@ -1033,7 +1040,8 @@ the Codex app-server daemon, after installing the build and restarting Codex.
   hook); `unpark` ends it and is the UserPromptSubmit hook `agentbus install`
   installs in every harness. `-as` names the session; without it the
   session is found as for the hooks below. `unpark` prints nothing and
-  always exits 0; `park` exits 2 when no session can be found. `register`,
+  always exits 0; `park` exits 2 when no session can be found or the bus
+  returns any error (a held write lock ends it that way after 3 seconds). `register`,
   any MCP tool call except `receive`, and `agentbus reset` also end a park.
 - The hooks find their session by conversation ID first (the session key
   the SessionStart hook injects) and by harness process only for sessions

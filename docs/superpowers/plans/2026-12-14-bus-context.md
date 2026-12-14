@@ -36,8 +36,9 @@ beforehand never reaches the busy handler); a return takes about 50 ms and the t
 
 ### Task 1: Context-bound view in internal/bus
 
-**Files:** new `internal/bus/ctxdb.go`, `ctxdb_test.go`; `bus.go`, `busyretry.go`, `errors.go`, `wake.go`,
-`tasks_reclaim.go`, `admin.go`, `maintenance.go`, `receive.go`, `busyretry_test.go`; 7 test sites (below).
+**Files:** new `internal/bus/ctxdb.go`, `ctxdb_test.go`; `bus.go`, `busyretry.go`, `channels.go`, `wake.go`, `wait.go`,
+`tasks_reclaim.go`, `admin.go`, `maintenance.go`, `busyretry_test.go`; 7 test sites (below). The branch review
+added `receive.go`, `sessions.go` and `upgrade.go`.
 - `func (b *Bus) WithContext(ctx context.Context) *Bus`; `func OpenContext(ctx context.Context, cfg
   config.Config, log *slog.Logger) (*Bus, error)`; `func (d ctxDB) Begin() (*sql.Tx, error)`.
 - Traps: `recordWake` and `noteClock` switch on `q.(*sql.DB)` (`wake.go:62,111`; make it `ctxDB`); the seams
@@ -59,7 +60,7 @@ beforehand never reaches the busy handler); a return takes about 50 ms and the t
 ### Task 2: Hooks and MCP handlers
 
 **Files:** `internal/cli/identity.go`, `stophook.go`, `park.go`, `subagenthook.go` and their tests;
-`internal/mcpserver/server.go`, `server_test.go` (not `wake_test.go`: it has uncommitted edits).
+`internal/cli/antigravity.go`; `internal/mcpserver/server.go`, `server_test.go`.
 - `var hookBusWait = 3 * time.Second`; `func hookBus(cfg config.Config) (b *bus.Bus, done func(), err
   error)` opens through the `openHookBus` seam (now `bus.OpenContext`) and returns `b.WithContext(ctx)`;
   `done` closes, then cancels. Every hook entry point uses it.
@@ -72,7 +73,7 @@ beforehand never reaches the busy handler); a return takes about 50 ms and the t
 ### Task 3: TUI actions
 
 **Files:** `internal/tui/client.go`, `compose.go`, `tags.go`, `tasks.go`, `memories.go`, `upgrade.go`,
-`client_test.go`, `compose_test.go`.
+`client_test.go`; the branch review added `model.go`.
 - `var actionWait = 3 * time.Second`; `func (c *client) acting() (*bus.Bus, context.CancelFunc)` returns
   `c.b.WithContext(ctx)` under `context.WithTimeout(c.ctx, actionWait)`; every key-driven write and
   `tasks.go:111` take one per bus call and cancel it when that call returns.

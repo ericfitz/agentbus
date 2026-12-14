@@ -21,13 +21,13 @@ takes a context, so a hook, a TUI key press or an abandoned MCP tool call cannot
   do the same (`conn.go:1271-1295`); a ctx with no `Done` channel sleeps as before (`busy.go:76-78`). Added in
   v1.61.0 (`CHANGELOG.md:29,38`), the new go.mod floor. So a ctx alone cuts all 15 s short.
 - `database/sql` binds `BeginTx`'s ctx to the whole transaction: `Tx.awaitDone` rolls back when it ends
-  and `Commit` returns `ctx.Err()` (Go 1.27.5 `sql.go:1874,2214,2292`).
+  and `Commit` returns `ctx.Err()` (local toolchain go1.27.5, `sql.go:1874,2214,2292`; go.mod pins `toolchain go1.27.4`, not changed here).
 - Live probe (scratch build, temp data dir, `sqlite3` holding `BEGIN IMMEDIATE`): `agentbus stop-hook` took
   0.017 s with the lock free and 5.09 s with it held, printing `schema: database is locked (5)
   (SQLITE_BUSY)`. A hook blocks first in `bus.Open`, at `db.Exec(schema)` (`bus.go:352`).
 - Hooks have no deadline in code (`hookInputWait`, `park.go:109`, bounds stdin only): the brief's "existing
-  deadline" does not exist. MCP: 22 tool handlers get the request ctx (`server.go:442-735`), only `receive`
-  uses it, and the SDK cancels it on `notifications/cancelled` (go-sdk v1.8.0 `mcp/transport.go:260`). TUI:
+  deadline" does not exist. MCP: 22 tool handlers get the request ctx (the `mcp.AddTool` handlers in `internal/mcpserver/server.go`),
+  only `receive` used it, and the SDK cancels it on `notifications/cancelled` (go-sdk v1.8.0 `mcp/transport.go:260`). TUI:
   four bus calls run on the UI goroutine (`tags.go:93`, `compose.go:124,151`, `tasks.go:111`), the rest in
   `tea.Cmd` closures. The TUI calls about 35 `Bus` methods, MCP about 30.
 
@@ -63,12 +63,19 @@ field renamed `sqldb`), and `ctxDB` is `struct { db *sql.DB; ctx context.Context
    error from `QueryRow().Scan` or `rows.Err()` stays `internal: context deadline exceeded`.
 5. **One view per bus call.** A deadline covers one call, never a sequence: an action that makes two calls
    (`compose.go:102-106`, create then subscribe) takes a fresh view for each, and a step that follows a
-   committed write keeps Background (MCP `TouchMemoryAccess`, `server.go:674,684`). Inside the methods no
-   `b.db` statement follows a `Commit` (awk over `internal/bus`) except in `Reset` (`admin.go:247`, not
-   wired) and the detached `embedSoon`, so a call that returns the wait error stopped between whole
-   transactions, as when SQLITE_BUSY ends it today.
+   committed write keeps Background (MCP `TouchMemoryAccess`, called after `search` and `get_memory`). A
+   per-function awk finds no `b.db` statement after a `Commit` except in `Reset` (`admin.go:247`, not
+   wired) and the detached `embedSoon`, but across helpers several methods run more than one transaction:
+   `StartDrain`, `CancelDrain` and `ForceDrain` (a commit, then a `DrainStatus` read; `ForceDrain` may
+   also `flipFinal` first), and `tryFixUpAbandoned` inside `TaskGet` and `TaskList` (a write, then a reload;
+   a give-up there only logs). Ruling 8: the drain wrappers run that trailing `DrainStatus` on Background
+   (`trailingDrainStatus`), so a deadline that ends after the commit cannot report a failure for a drain
+   that took effect. Elsewhere a call that returns the wait error stopped between whole transactions, as
+   when SQLITE_BUSY ends it today.
 6. `embedSoon` (`maintenance.go:535`) switches to a Background view before its `go`. `ReceiveContext` binds
-   its ctx and still returns a bare `ctx.Err()`. `WithContext(nil)` panics. `OpenContext` runs Open's
+   its ctx through a view when ctx is cancelable (implemented; it was missed in the first pass) and still
+   returns a bare `ctx.Err()`; the MCP `receive` handler maps that to the retryable `internal` envelope
+   (ruling 7), since an unmapped error would surface as `validation`. `WithContext(nil)` panics. `OpenContext` runs Open's
    statements under ctx and returns the Background view; `Open` delegates. A canceled Open may leave a
    prefix of the `IF NOT EXISTS` schema applied; the next Open runs all of it again.
 
@@ -76,8 +83,9 @@ Callers, and what the user sees when ctx fires:
 - **Hooks** (stop-hook, identity, park, unpark, subagent hook): one deadline, new `hookBusWait = 3 s`, from
   `OpenContext` to the last call. A hook that prints errors today prints `agentbus stop-hook:
   {"code":"internal","message":"gave up waiting ..."}` on stderr; all fail open, after 3 s, not 5 to 15.
-- **MCP**: every tool handler but `register` calls `b.WithContext(ctx)`. `register` runs several
-  transactions (`RegisterSession`, then default subscriptions, `server.go:213-275`); canceled between them
+- **MCP**: 20 of the 22 tool handlers call `b.WithContext(ctx)`; `receive` binds its ctx through
+  `ReceiveContext`; `register` stays on the base bus. `register` runs several
+  transactions (`RegisterSession`, then default subscriptions, in the `register` handler); canceled between them
   it would leave a session without subscriptions, so it and the middleware unpark keep Background.
 - **TUI**: `actionWait = 3 s` per bus call of a key-driven action, derived from `c.ctx`: every write, and
   the UI-goroutine read at `tasks.go:111`. The toast reads `delete: internal: gave up waiting for the
@@ -98,8 +106,9 @@ bus's pool. Context tests keep `busyTimeoutMs` at 5000 and cancel 50 ms after th
 beforehand never reaches the busy handler); a return takes about 50 ms and the tests assert under 500 ms.
 
 ### Task 1: Context-bound view in internal/bus
-**Files:** new `internal/bus/ctxdb.go`, `ctxdb_test.go`; `bus.go`, `busyretry.go`, `errors.go`, `wake.go`,
-`tasks_reclaim.go`, `admin.go`, `maintenance.go`, `receive.go`, `busyretry_test.go`; 7 test sites (below).
+**Files:** new `internal/bus/ctxdb.go`, `ctxdb_test.go`; `bus.go`, `busyretry.go`, `channels.go`, `wake.go`, `wait.go`,
+`tasks_reclaim.go`, `admin.go`, `maintenance.go`, `busyretry_test.go`; 7 test sites (below). The branch review
+added `receive.go`, `sessions.go` and `upgrade.go` (rulings 6 to 8).
 - `func (b *Bus) WithContext(ctx context.Context) *Bus`; `func OpenContext(ctx context.Context, cfg
   config.Config, log *slog.Logger) (*Bus, error)`; `func (d ctxDB) Begin() (*sql.Tx, error)`.
 - Traps: `recordWake` and `noteClock` switch on `q.(*sql.DB)` (`wake.go:62,111`; make it `ctxDB`); the seams
@@ -120,7 +129,7 @@ beforehand never reaches the busy handler); a return takes about 50 ms and the t
 
 ### Task 2: Hooks and MCP handlers
 **Files:** `internal/cli/identity.go`, `stophook.go`, `park.go`, `subagenthook.go` and their tests;
-`internal/mcpserver/server.go`, `server_test.go` (not `wake_test.go`: it has uncommitted edits).
+`internal/cli/antigravity.go`; `internal/mcpserver/server.go`, `server_test.go`.
 - `var hookBusWait = 3 * time.Second`; `func hookBus(cfg config.Config) (b *bus.Bus, done func(), err
   error)` opens through the `openHookBus` seam (now `bus.OpenContext`) and returns `b.WithContext(ctx)`;
   `done` closes, then cancels. Every hook entry point uses it.
@@ -132,7 +141,7 @@ beforehand never reaches the busy handler); a return takes about 50 ms and the t
 
 ### Task 3: TUI actions
 **Files:** `internal/tui/client.go`, `compose.go`, `tags.go`, `tasks.go`, `memories.go`, `upgrade.go`,
-`client_test.go`, `compose_test.go`.
+`client_test.go`. The branch review added `model.go` (automatic subscribes stay on the base bus).
 - `var actionWait = 3 * time.Second`; `func (c *client) acting() (*bus.Bus, context.CancelFunc)` returns
   `c.b.WithContext(ctx)` under `context.WithTimeout(c.ctx, actionWait)`; every key-driven write and
   `tasks.go:111` take one per bus call and cancel it when that call returns.
@@ -150,3 +159,13 @@ beforehand never reaches the busy handler); a return takes about 50 ms and the t
    instruction, and an unpark leaves the park until the next tool call.
 4. A timeout keeps error code `internal`, retryable; the MCP contract gains no code.
 5. MCP `register`, `migrate` and the TUI's periodic reads are not wired.
+
+Agent rulings from the whole-branch review (controller, 2026-12-14; not human decisions; pending Eric):
+
+6. A ctx already done (or ending) during a public method's first `QueryRow` maps to the same "gave up
+   waiting" error: `auth` and `OpenContext`'s `ensureDefaults` path apply `waitErr`. This amends Design 4 for
+   those two call sites only; other `QueryRow().Scan` ctx errors stay unmapped.
+7. `ReceiveContext` binds its ctx through a view (Design 6), returns the bare `ctx.Err()` when ctx is done,
+   and the MCP `receive` handler reports that as the retryable `internal` give-up, not `validation`.
+8. A drain wrapper whose commit succeeded does not report failure because its trailing `DrainStatus` read hit
+   the deadline: that read runs on Background.

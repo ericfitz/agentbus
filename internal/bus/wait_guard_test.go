@@ -96,7 +96,7 @@ func TestGuardWaits(t *testing.T) {
 		if err := bad.guardMiss(true); err != nil {
 			t.Fatal(err)
 		}
-		_ = bad.db.Close()
+		_ = bad.sqldb.Close()
 		if m, err := bad.guardPoll("Pat"); m || err != nil {
 			t.Fatalf("failed lookup: guardPoll = %v, %v", m, err)
 		}

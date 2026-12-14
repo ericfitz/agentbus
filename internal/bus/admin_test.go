@@ -330,8 +330,8 @@ func TestStatusReportCountIncludesPruned(t *testing.T) {
 // TestResetClearsBindingsAndHandoffs: Reset wipes the session-key tables.
 func TestResetClearsBindingsAndHandoffs(t *testing.T) {
 	b := newTestBus(t)
-	mustExec(t, b.db, "INSERT INTO session_bindings(session_key,sender,owner,binding_epoch,updated_at) VALUES('K','Sam','o',1,1)")
-	mustExec(t, b.db, "INSERT INTO hook_handoffs(session_key,harness_pid,harness_start,authorized_root,suggested_name,created_at,expires_at) VALUES('K',1,1,?,'Sam',1,2)", testRoot())
+	mustExec(t, b.sqldb, "INSERT INTO session_bindings(session_key,sender,owner,binding_epoch,updated_at) VALUES('K','Sam','o',1,1)")
+	mustExec(t, b.sqldb, "INSERT INTO hook_handoffs(session_key,harness_pid,harness_start,authorized_root,suggested_name,created_at,expires_at) VALUES('K',1,1,?,'Sam',1,2)", testRoot())
 	if err := b.Reset(); err != nil {
 		t.Fatal(err)
 	}
@@ -344,8 +344,8 @@ func TestResetClearsBindingsAndHandoffs(t *testing.T) {
 
 func TestResetClearsDrain(t *testing.T) {
 	b := newTestBus(t)
-	mustExec(t, b.db, "UPDATE upgrade_drain SET drain_id=2, phase='final', started_at=1, deadline_at=2, final_at=3, ended_at=4, started_build='x'")
-	mustExec(t, b.db, "INSERT INTO upgrade_participants(sender,drain_dm_seq,final_dm_seq) VALUES('Sam',1,2)")
+	mustExec(t, b.sqldb, "UPDATE upgrade_drain SET drain_id=2, phase='final', started_at=1, deadline_at=2, final_at=3, ended_at=4, started_build='x'")
+	mustExec(t, b.sqldb, "INSERT INTO upgrade_participants(sender,drain_dm_seq,final_dm_seq) VALUES('Sam',1,2)")
 	if err := b.Reset(); err != nil {
 		t.Fatal(err)
 	}

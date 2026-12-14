@@ -21,7 +21,7 @@ func TestTickTakesNoWriteTxWhenNothingAbandoned(t *testing.T) {
 
 	begins := 0
 	orig := tickBegin
-	tickBegin = func(db *sql.DB) (*sql.Tx, error) { begins++; return db.Begin() }
+	tickBegin = func(db ctxDB) (*sql.Tx, error) { begins++; return db.Begin() }
 	t.Cleanup(func() { tickBegin = orig })
 
 	if err := b.reclaimAllAbandonedTasks(context.Background()); err != nil {

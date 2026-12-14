@@ -224,7 +224,7 @@ func TestSessionKeyLookups(t *testing.T) {
 	now := b.nowMs()
 	old := now - 10*24*60*60*1000
 	ins := func(sender, key string, hb, reg int64, pid int) {
-		mustExec(t, b.db, "INSERT INTO sessions(sender,context,owner,heartbeat,registered_at,session_key,harness_pid,harness_start) VALUES(?,'c','o',?,?,?,?,5)", sender, hb, reg, key, pid)
+		mustExec(t, b.sqldb, "INSERT INTO sessions(sender,context,owner,heartbeat,registered_at,session_key,harness_pid,harness_start) VALUES(?,'c','o',?,?,?,?,5)", sender, hb, reg, key, pid)
 	}
 	ins("Live", "KL", now, now, 0)
 	ins("Dead", "KD", old, old, 0)
@@ -245,7 +245,7 @@ func TestSessionKeyLookups(t *testing.T) {
 	}
 
 	bind := func(key, sender string) {
-		mustExec(t, b.db, "INSERT INTO session_bindings(session_key,sender,owner,binding_epoch,updated_at) VALUES(?,?,'o',1,1)", key, sender)
+		mustExec(t, b.sqldb, "INSERT INTO session_bindings(session_key,sender,owner,binding_epoch,updated_at) VALUES(?,?,'o',1,1)", key, sender)
 	}
 	bind("KB", "Free")
 	bind("KH", "Holder")
@@ -269,7 +269,7 @@ func TestHarnessSession(t *testing.T) {
 	b := newTestBus(t)
 	now := b.nowMs()
 	ins := func(sender, key string, reg int64, pid, start int) {
-		mustExec(t, b.db, "INSERT INTO sessions(sender,context,owner,heartbeat,registered_at,session_key,harness_pid,harness_start) VALUES(?,'c','o',?,?,?,?,?)", sender, now, reg, key, pid, start)
+		mustExec(t, b.sqldb, "INSERT INTO sessions(sender,context,owner,heartbeat,registered_at,session_key,harness_pid,harness_start) VALUES(?,'c','o',?,?,?,?,?)", sender, now, reg, key, pid, start)
 	}
 	ins("OldKeyed", "K1", now-100, 8, 5)
 	ins("NewKeyless", "", now, 8, 5)

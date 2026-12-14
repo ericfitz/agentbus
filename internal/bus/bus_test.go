@@ -507,7 +507,7 @@ func TestFloorNeverLowered(t *testing.T) {
 	cfg.DataDirectory = t.TempDir()
 	cfg.Path = filepath.Join(cfg.DataDirectory, "config.json")
 	b := reopenQuiet(t, cfg)
-	mustExec(t, b.db, "UPDATE meta SET value=18 WHERE key='min_compatible_schema'")
+	mustExec(t, b.sqldb, "UPDATE meta SET value=18 WHERE key='min_compatible_schema'")
 	if err := b.Close(); err != nil {
 		t.Fatal(err)
 	}

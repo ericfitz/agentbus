@@ -1238,7 +1238,7 @@ func TestSweepOrphanMemoryAccessIdleTakesNoWrite(t *testing.T) {
 	b, sam, _ := memBus(t)
 	remember(t, b, sam, "live")
 	ctx := context.Background()
-	c, err := b.db.Conn(ctx)
+	c, err := b.sqldb.Conn(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1315,7 +1315,7 @@ func TestBackfillGraceFromIdleTakesNoWrite(t *testing.T) {
 	b, sam, _ := memBus(t)
 	id := remember(t, b, sam, "live")
 	ctx := context.Background()
-	c, err := b.db.Conn(ctx)
+	c, err := b.sqldb.Conn(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1359,13 +1359,13 @@ func TestTickPrunesHandoffsAndBindings(t *testing.T) {
 	now := b.nowMs()
 	old := now - int64(b.cfg.CursorIdleHours+1)*3_600_000
 	ho := "INSERT INTO hook_handoffs(session_key,harness_pid,harness_start,authorized_root,suggested_name,created_at,expires_at) VALUES(?,1,1,'/r','Sam',1,?)"
-	mustExec(t, b.db, ho, "expired", now-1000)
-	mustExec(t, b.db, ho, "fresh", now+3_600_000)
+	mustExec(t, b.sqldb, ho, "expired", now-1000)
+	mustExec(t, b.sqldb, ho, "fresh", now+3_600_000)
 	bi := "INSERT INTO session_bindings(session_key,sender,owner,binding_epoch,updated_at) VALUES(?,'Sam','o',1,?)"
-	mustExec(t, b.db, bi, "stale", old)
-	mustExec(t, b.db, bi, "held", old)
-	mustExec(t, b.db, bi, "recent", now)
-	mustExec(t, b.db, "INSERT INTO sessions(sender,context,owner,heartbeat,registered_at,session_key) VALUES('Holder','c','o',?,?,'held')", now, now)
+	mustExec(t, b.sqldb, bi, "stale", old)
+	mustExec(t, b.sqldb, bi, "held", old)
+	mustExec(t, b.sqldb, bi, "recent", now)
+	mustExec(t, b.sqldb, "INSERT INTO sessions(sender,context,owner,heartbeat,registered_at,session_key) VALUES('Holder','c','o',?,?,'held')", now, now)
 	b.Tick(context.Background())
 	if n := countRows(t, b, "SELECT count(*) FROM hook_handoffs WHERE session_key='expired'"); n != 0 {
 		t.Fatal("expired handoff survived")

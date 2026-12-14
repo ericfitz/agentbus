@@ -33,10 +33,22 @@ const (
 // wake-up. A var so tests do not wait seconds.
 var WaitPollInterval = time.Second
 
+// Bus is a handle on the database. Open returns the base bus; WithContext
+// returns a view that shares the base bus's state (core) and differs only in
+// the ctx its statements run under. Every method uses b.db, which is a ctxDB:
+// a Background one behaves as a bare *sql.DB did.
 type Bus struct {
-	db  *sql.DB
-	cfg config.Config
-	log *slog.Logger
+	*core
+	db   ctxDB
+	view bool // made by WithContext: Close leaves the database to the base bus
+}
+
+// core is the state every view of one opened bus shares. It holds mutexes by
+// value, so it is never copied: views share the pointer.
+type core struct {
+	sqldb *sql.DB
+	cfg   config.Config
+	log   *slog.Logger
 	// failLog rate-limits repeated identical background-failure warnings.
 	failLog failLimiter
 	owner   string
@@ -264,7 +276,34 @@ func sqliteURIPath(slashed string) string {
 	return "/" + slashed
 }
 
+// Open opens the bus with no deadline on any wait: Background behavior, as
+// every caller had before OpenContext.
 func Open(cfg config.Config, log *slog.Logger) (*Bus, error) {
+	return OpenContext(context.Background(), cfg, log)
+}
+
+// OpenContext is Open with ctx bounding its own waits for the write lock and
+// its standalone statements (the schema statement is where a held lock
+// blocks). A ctx that ends returns the "gave up waiting" error. The returned
+// bus is the Background one; use WithContext for a per-call view. A canceled
+// Open may leave a prefix of the IF NOT EXISTS schema applied; the next Open
+// runs all of it again. migrate stays on Background.
+func OpenContext(ctx context.Context, cfg config.Config, log *slog.Logger) (*Bus, error) {
+	if ctx == nil {
+		panic("bus: OpenContext called with a nil context")
+	}
+	b, err := openBus(ctx, cfg, log)
+	if err != nil {
+		var ae *Error
+		if !errors.As(err, &ae) {
+			err = waitErr(err)
+		}
+		return nil, err
+	}
+	return b, nil
+}
+
+func openBus(ctx context.Context, cfg config.Config, log *slog.Logger) (*Bus, error) {
 	if err := os.MkdirAll(cfg.DataDirectory, 0o700); err != nil {
 		return nil, err
 	}
@@ -279,6 +318,7 @@ func Open(cfg config.Config, log *slog.Logger) (*Bus, error) {
 	if err != nil {
 		return nil, err
 	}
+	cdb := ctxDB{db: db, ctx: ctx}
 	// A6: user_version records the schema this database was created with.
 	// Read it before touching the file (no DDL, no VACUUM) so an older binary
 	// opening a database a newer binary already stamped fails loudly and
@@ -286,19 +326,19 @@ func Open(cfg config.Config, log *slog.Logger) (*Bus, error) {
 	// (0) database gets stamped, an older one is migrated (migrate.go).
 	var uv int
 	newer := false // a newer database whose floor this binary meets
-	if err := db.QueryRow("PRAGMA user_version").Scan(&uv); err != nil {
+	if err := cdb.QueryRow("PRAGMA user_version").Scan(&uv); err != nil {
 		_ = db.Close()
 		return nil, err
 	}
 	if uv > 0 && uv <= schemaVersion {
-		if err := floorGuard(db, time.Now().UnixMilli()); err != nil {
+		if err := floorGuard(cdb, time.Now().UnixMilli()); err != nil {
 			_ = db.Close()
 			return nil, err
 		}
 	}
 	switch {
 	case uv > schemaVersion:
-		v, found, err := minCompatible(db)
+		v, found, err := minCompatible(cdb)
 		if err != nil {
 			_ = db.Close()
 			return nil, fmt.Errorf("reading min_compatible_schema: %w", err)
@@ -314,7 +354,7 @@ func Open(cfg config.Config, log *slog.Logger) (*Bus, error) {
 		}
 		return nil, errors.New(msg)
 	case uv == 0:
-		if _, err := db.Exec(fmt.Sprintf("PRAGMA user_version = %d", schemaVersion)); err != nil {
+		if _, err := cdb.Exec(fmt.Sprintf("PRAGMA user_version = %d", schemaVersion)); err != nil {
 			_ = db.Close()
 			return nil, err
 		}
@@ -333,24 +373,28 @@ func Open(cfg config.Config, log *slog.Logger) (*Bus, error) {
 	// touches db); pin an explicit *sql.Conn here if Open is ever made to run
 	// concurrently with other queries on this db.
 	var av int
-	if err := db.QueryRow("PRAGMA auto_vacuum").Scan(&av); err != nil {
+	if err := cdb.QueryRow("PRAGMA auto_vacuum").Scan(&av); err != nil {
 		_ = db.Close()
 		return nil, err
 	}
 	if av != 2 {
-		if _, err := db.Exec("PRAGMA auto_vacuum = INCREMENTAL"); err != nil {
+		if _, err := cdb.Exec("PRAGMA auto_vacuum = INCREMENTAL"); err != nil {
 			_ = db.Close()
 			return nil, err
 		}
-		if _, err := db.Exec("VACUUM"); err != nil {
+		if _, err := cdb.Exec("VACUUM"); err != nil {
 			_ = db.Close()
 			return nil, err
 		}
 	}
 	// No DDL against a schema this binary does not know.
 	if !newer {
-		if _, err := db.Exec(schema); err != nil {
+		if _, err := cdb.Exec(schema); err != nil {
 			_ = db.Close()
+			var ae *Error
+			if errors.As(err, &ae) {
+				return nil, ae // a ctx give-up: the message already says it all
+			}
 			return nil, fmt.Errorf("schema: %w", err)
 		}
 	}
@@ -359,7 +403,7 @@ func Open(cfg config.Config, log *slog.Logger) (*Bus, error) {
 		_ = db.Close()
 		return nil, err
 	}
-	b := &Bus{db: db, cfg: cfg, log: log, owner: owner, leaseKind: LeaseKindMCP, Now: time.Now, Mono: monotonicSinceStart, openedAt: time.Now().UnixMilli()}
+	b := &Bus{core: &core{sqldb: db, cfg: cfg, log: log, owner: owner, leaseKind: LeaseKindMCP, Now: time.Now, Mono: monotonicSinceStart, openedAt: time.Now().UnixMilli()}, db: cdb}
 	b.limits = newLimiter(cfg)
 	b.embedCtx, b.embedCancel = context.WithCancel(context.Background())
 	if cfg.EmbeddingEndpoint != "" {
@@ -379,16 +423,24 @@ func Open(cfg config.Config, log *slog.Logger) (*Bus, error) {
 	// leaves openedAt as it is. The residual: a process that opened before the
 	// flip, with the clock then stepped back below its openedAt, is not
 	// drained; TestOpenedBeforeFlipWithClockBackIsNotDrained pins it.
-	if r, err := scanDrainRow(db); err == nil && r.finalAt > 0 {
+	if r, err := scanDrainRow(cdb); err == nil && r.finalAt > 0 {
 		b.openedAt = max(b.openedAt, r.finalAt+1)
 	}
+	b.db = ctxDB{db: db, ctx: context.Background()}
 	return b, nil
 }
 
 // Close waits for any in-flight background embedSoon pass to finish before
 // closing the database, so that goroutine never runs its final query against
 // an already-closed *sql.DB.
+//
+// Close on a view made by WithContext does nothing: the base bus owns the
+// database and the lease, and closing them under another caller's feet is
+// never what a per-request view wants.
 func (b *Bus) Close() error {
+	if b.view {
+		return nil
+	}
 	b.embedCancel() // an in-flight pass ends promptly; its inserts are skipped
 	b.embedMu.Lock()
 	defer b.embedMu.Unlock()
@@ -399,7 +451,7 @@ func (b *Bus) Close() error {
 	if b.leaseTaken.Load() {
 		_, _ = b.db.Exec("UPDATE leases SET owner='', expires_at=0, holder_version='', holder_kind='', holder_pid=0, holder_owner='' WHERE name='maintenance' AND owner=?", b.owner)
 	}
-	return b.db.Close()
+	return b.sqldb.Close()
 }
 
 func (b *Bus) nowMs() int64 { return b.Now().UnixMilli() }

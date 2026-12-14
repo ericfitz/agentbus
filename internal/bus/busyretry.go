@@ -18,9 +18,10 @@ var busyTimeoutMs = 5000
 // A call that met SQLITE_BUSY is attempted busyAttempts times in all, with
 // busyPauses between attempts. Each attempt still waits busyTimeoutMs inside
 // SQLite, so the worst case before an error is three waits of busyTimeoutMs
-// plus the pauses: about 15 s. Nothing can cut that short, because callers
-// pass context.Background() to Begin; threading a cancelable context through
-// the Bus methods is issue #79.
+// plus the pauses: about 15 s for a Background caller. A caller on a view
+// (Bus.WithContext) is cut short by its ctx: it ends the wait inside SQLite
+// (modernc's busy handler honors it) and the pause between attempts, and the
+// view's ctxDB maps the ctx error to the "gave up waiting" error (ctxdb.go).
 const busyAttempts = 3
 
 var busyPauses = [busyAttempts - 1]time.Duration{50 * time.Millisecond, 150 * time.Millisecond}
@@ -83,8 +84,9 @@ var (
 )
 
 // retry runs fn up to busyAttempts times while it fails with SQLITE_BUSY. It
-// returns fn's own last error unchanged, and stops early (with that error) if
-// ctx is done during a pause.
+// returns fn's own last error unchanged, but stops early with ctx.Err() if ctx
+// is done during a pause: the caller gave up, so the busy error is not the
+// answer.
 func retry[T any](ctx context.Context, fn func() (T, error)) (T, error) {
 	for attempt := 0; ; attempt++ {
 		v, err := fn()
@@ -95,7 +97,7 @@ func retry[T any](ctx context.Context, fn func() (T, error)) (T, error) {
 		select {
 		case <-ctx.Done():
 			t.Stop()
-			return v, err
+			return v, ctx.Err()
 		case <-t.C:
 		}
 		busyRetries.Add(1)

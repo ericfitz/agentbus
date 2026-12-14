@@ -137,7 +137,7 @@ func (b *Bus) reclaimAbandoned(tx *sql.Tx, as, context, channel string, ids []in
 // fixUpBegin opens fixUpAbandoned's write transaction; a package-level test
 // hook so a fix-up failure (the write lock unavailable, say) can be
 // injected without waiting on the real 5s busy_timeout.
-var fixUpBegin = (*sql.DB).Begin
+var fixUpBegin = ctxDB.Begin
 
 // fixUpAbandoned opens a write transaction to reclaim abandoned tasks (ids
 // nil for every task in channel) on behalf of a read that found one. Errors
@@ -168,7 +168,7 @@ func (b *Bus) fixUpAbandoned(as, channel string, ids []int64) error {
 
 // tickBegin opens the tick's per-channel write transaction; a package-level
 // test hook so a test can count how many channels needed one.
-var tickBegin = (*sql.DB).Begin
+var tickBegin = ctxDB.Begin
 
 // reclaimAllAbandonedTasks is the maintenance tick step: it reclaims
 // abandoned tasks in every task-list channel, one transaction per channel

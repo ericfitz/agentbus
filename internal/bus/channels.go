@@ -289,6 +289,10 @@ func (b *Bus) deleteChannel(name, except string, expiryCutoff int64) (Channel, b
 			}
 			live = append(live, s)
 		}
+		if err := rows.Err(); err != nil {
+			_ = rows.Close()
+			return Channel{}, false, internal(err)
+		}
 		_ = rows.Close()
 		if len(live) > 0 {
 			return Channel{}, false, errf("conflict", false, "can't delete channel %q: it has active subscribers (%s)", name, strings.Join(live, ", "))

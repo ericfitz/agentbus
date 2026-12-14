@@ -13,7 +13,7 @@ import (
 // ftsVocabRows counts the terms left in the full-text index.
 func ftsVocabRows(t *testing.T, b *Bus) int {
 	t.Helper()
-	conn, err := b.db.Conn(context.Background())
+	conn, err := b.sqldb.Conn(context.Background())
 	if err != nil {
 		t.Fatal(err)
 	}

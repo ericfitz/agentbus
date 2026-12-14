@@ -1904,10 +1904,10 @@ func TestClearOnBindingOnlyKeyChecksPredecessor(t *testing.T) {
 				t.Fatal(err)
 			}
 			// A key bound to a participant name that has no live row.
-			mustExec(t, a.db, "INSERT INTO upgrade_participants(sender,drain_dm_seq) VALUES('ghost',0)")
-			mustExec(t, a.db, "INSERT INTO session_bindings(session_key,sender,owner,binding_epoch,updated_at) VALUES('K9','ghost','',1,1)")
+			mustExec(t, a.sqldb, "INSERT INTO upgrade_participants(sender,drain_dm_seq) VALUES('ghost',0)")
+			mustExec(t, a.sqldb, "INSERT INTO session_bindings(session_key,sender,owner,binding_epoch,updated_at) VALUES('K9','ghost','',1,1)")
 			if !c.predOK {
-				mustExec(t, a.db, "DELETE FROM upgrade_participants WHERE sender='alpha'")
+				mustExec(t, a.sqldb, "DELETE FROM upgrade_participants WHERE sender='alpha'")
 			}
 			o := c.opts
 			o.Context, o.Resume, o.SessionKey = "repo", true, "K9"
@@ -1956,7 +1956,7 @@ func TestKeylessRestartRefusedForKeyedParticipantName(t *testing.T) {
 	if err := a.EndSessions(); err != nil {
 		t.Fatal(err)
 	}
-	mustExec(t, a.db, "INSERT OR IGNORE INTO session_bindings(session_key,sender,owner,binding_epoch,updated_at) VALUES('K1','grok','',1,1)")
+	mustExec(t, a.sqldb, "INSERT OR IGNORE INTO session_bindings(session_key,sender,owner,binding_epoch,updated_at) VALUES('K1','grok','',1,1)")
 	if st, err := c.DrainStatus(); err != nil || st.Phase != DrainFinal {
 		t.Fatalf("phase %+v %v, want final", st, err)
 	}
@@ -2060,7 +2060,7 @@ func TestCancelKeepsDrainClockMonotonic(t *testing.T) {
 			t.Fatal(err)
 		}
 		f1 := time.Now().Add(time.Hour).UnixMilli() // the clock was ahead, then stepped back
-		mustExec(t, b.db, "UPDATE upgrade_drain SET final_at=? WHERE id=1", f1)
+		mustExec(t, b.sqldb, "UPDATE upgrade_drain SET final_at=? WHERE id=1", f1)
 		late := otherBus(t, b.cfg)
 		if late.OpenedAt() != f1+1 {
 			t.Fatalf("late.OpenedAt = %d, want %d", late.OpenedAt(), f1+1)
@@ -2093,7 +2093,7 @@ func TestCancelKeepsDrainClockMonotonic(t *testing.T) {
 			t.Fatal(err)
 		}
 		f0 := time.Now().Add(time.Hour).UnixMilli()
-		mustExec(t, b.db, "UPDATE upgrade_drain SET final_at=? WHERE id=1", f0)
+		mustExec(t, b.sqldb, "UPDATE upgrade_drain SET final_at=? WHERE id=1", f0)
 		agentOn(t, b.cfg, "Sam", "K1")
 		st, started, err := b.StartDrain("2")
 		if err != nil || !started || st.StartedAt != f0+1 || st.Phase != DrainDraining {
@@ -2127,7 +2127,7 @@ func TestReadDrainStatusRetriesWhenOnlyFinalAtMoves(t *testing.T) {
 	b.afterDrainStatusRead = func() {
 		calls++
 		if calls == 1 {
-			mustExec(t, b.db, "UPDATE upgrade_drain SET final_at = final_at + 5 WHERE id=1")
+			mustExec(t, b.sqldb, "UPDATE upgrade_drain SET final_at = final_at + 5 WHERE id=1")
 		}
 	}
 	got, err := b.readDrainStatus()
@@ -2166,7 +2166,7 @@ func TestOpenedBeforeFlipWithClockBackIsNotDrained(t *testing.T) {
 func TestForceDrainUnknownPhase(t *testing.T) {
 	b := newTestBus(t)
 	ctx := context.Background()
-	conn, err := b.db.Conn(ctx)
+	conn, err := b.sqldb.Conn(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -2298,7 +2298,7 @@ func TestDrainedErrReportsReadError(t *testing.T) {
 	if d, err := b.DrainedErr(); d || err != nil {
 		t.Fatalf("no drain: %v, %v", d, err)
 	}
-	if err := b.db.Close(); err != nil {
+	if err := b.sqldb.Close(); err != nil {
 		t.Fatal(err)
 	}
 	if d, err := b.DrainedErr(); d || err == nil {

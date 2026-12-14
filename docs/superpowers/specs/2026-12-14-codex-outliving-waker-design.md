@@ -158,7 +158,7 @@ peer credentials.
 
 ### #84 cap
 
-The #84 draft (`2026-12-14-codex-headless-wake-cap-design.md`, uncommitted when this was written)
+The #84 draft (`2026-12-14-codex-headless-wake-cap-design.md`, commit af9c944)
 records Eric's decision of 2026-12-14: after 3 wake turns since the last turn that did not come from
 `codex queue`, stop until one happens; a marker file written by the UserPromptSubmit hook is the
 signal. This design uses both unchanged, and needs the count per identity and durable (decision 7).

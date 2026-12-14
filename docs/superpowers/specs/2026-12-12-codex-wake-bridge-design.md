@@ -110,11 +110,12 @@ daemon's control socket to decide when.
    not come from `codex queue`, stop waking until a non-wake turn happens.
    The loop guard stays as it is; the new count is not cleared by `receive`
    (issue #84; design in `2026-12-14-codex-headless-wake-cap-design.md`).
-   Agent rulings under it, pending Eric's confirmation (not human decisions):
+   Agent rulings under it, confirmed by Eric on 2026-12-14 (now human decisions):
    the signal is a marker file `humanturn/<identity>` that the Codex
    UserPromptSubmit hook writes for a prompt agentbus did not write; the
    count is per `agentbus mcp` process; and the cap also applies to an agent
-   idling in an open Codex TUI.
+   idling in an open Codex TUI. Eric added a wake key in the agentbus TUI
+   that writes the marker and wakes the agent (designed separately).
 
 ## Approaches considered
 
@@ -233,8 +234,8 @@ replied ready, in phase final, or for a row older than `final_at`.
   is per process and resets on rename. *(My call.)*
 - Headless cap (decision 10, #84): after 3 wakes in a row with no human prompt
   between them, stop waking until the hook reports one, and log a warning.
-  (The marker signal, the per-process count and capping an open TUI are agent
-  rulings pending Eric; see decision 10.) A successful `receive` does not clear this count. It is checked after the
+  (The marker signal, the per-process count and capping an open TUI were agent
+  rulings that Eric confirmed on 2026-12-14; see decision 10.) A successful `receive` does not clear this count. It is checked after the
   loop guard and before any daemon call; a process that does not own the
   identity never consumes the marker.
 
@@ -417,8 +418,8 @@ Not observed, and settled by the live check:
   bridge starts is the short-lived `codex queue`.
   Amended by the headless cap (#84): `<data dir>/humanturn/<identity>` is an
   empty marker file the Codex prompt hook writes and the bridge removes. This
-  amendment is an agent ruling, pending Eric's confirmation; park files are
-  the precedent.
+  amendment began as an agent ruling and Eric confirmed it on 2026-12-14; park
+  files are the precedent.
 - The protocol text and docs keep saying "Codex has no idle wake" where the
   bridge doesn't apply. Update install.md, README, the skill, ADR 0012's note
   and the protocol text (`identity.go`) for the daemon case.

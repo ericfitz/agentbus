@@ -90,7 +90,7 @@ The outliving-waker draft reloads unloaded threads, so each such wake starts a n
 per-process counter restarts at zero; it asks for a durable count per identity. If Eric approves
 its decisions 6A and 7A, the count moves into its table and both wakers update it; the marker, the
 predicate and the consume point stay, and the marker is the "last human turn" signal it asks for.
-Approach 2B is durable now, without a schema change. **Decision for Eric:** 2A (this spec) or 2B.
+Approach 2B is durable now, without a schema change. **Human decision (Eric, 2026-12-14):** 2A now; 2B follows #82 if approved.
 
 ## Live check (Eric; not run: it needs wake turns in a real TUI; blocks the release, not the code)
 
@@ -150,7 +150,12 @@ m.b.TakeHumanTurn(name) }`), `wake_test.go` (`shortWakeTiming` sets the cap high
   the "no new file" constraint, which the marker directory amends); ADR 0038 (the renewal
   consequence); the findings note (live-check results, once run).
 
-## Controller rulings (2026-12-14 overnight; agent calls, not human decisions; Eric to confirm)
+## Controller rulings (2026-12-14 overnight; confirmed by Eric 2026-12-14, now human decisions)
+
+Eric confirmed all three. To ruling 1 he added a wake key in the agentbus TUI: with a Codex
+session selected, and not in a dialog or the health or status views, the key writes that agent's
+`humanturn/` marker, which resets the cap, and wakes the agent. It is designed separately (see the
+follow-up issue).
 
 1. The cap also applies to an agent idling in an open Codex TUI: it follows the proxy rule Eric
    chose ("after 3 headless wakes in a row, stop waking until a non-wake turn happens"), which

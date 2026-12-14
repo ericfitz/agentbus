@@ -1,8 +1,8 @@
 # Outliving Codex waker: design
 
-Issue: #82. Status: draft for Eric, 2026-12-14. **Human decision (Eric, 2026-12-14):** #82 gets a
-spec now; implementation waits for his approval. Nothing below is decided until Eric answers the
-seven decisions. Follows #77: ADR 0038, `2026-12-12-codex-wake-bridge-design.md` ("the bridge spec")
+Issue: #82. Status: decided 2026-12-14, not yet planned. **Human decision (Eric, 2026-12-14):** #82 gets a
+spec now; implementation waits for his approval. Eric answered the seven decisions on 2026-12-14:
+1A, 2A, 3A, 4A, 5C, 6A, 7A (see "Decisions for Eric"). Follows #77: ADR 0038, `2026-12-12-codex-wake-bridge-design.md` ("the bridge spec")
 and `2026-12-12-codex-wake-spike-findings.md` ("findings").
 
 ## Intent
@@ -43,7 +43,9 @@ unknown; watch them as a replacement). **Recommendation: build no service.** Ado
 
 ## Decisions for Eric
 
-All open. "Recommend" is the architect's view.
+**Human decisions (Eric, 2026-12-14):** 1A, 2A, 3A (run live check 1 first, then the host check),
+4A, 5C (no standby window; the #84 cap is the only bound), 6A, 7A. "Recommend" is the architect's
+view; Eric took every recommendation except decision 5.
 
 1. **Is a closed Codex thread woken at all, and by default?**
    - A. Off by default; machine key `codex_wake_unloaded` (default false).
@@ -93,7 +95,7 @@ All open. "Recommend" is the architect's view.
    - C. #82 ships with its own fixed cap, separate from #84's.
    - **Recommend A.**
 
-## Proposed design (assuming every recommendation)
+## Proposed design (the decisions above; 5C amends rule 6)
 
 ### Target record
 
@@ -126,7 +128,7 @@ when all of these hold.
 5. An unreceived DM for it exists (decision 4) that is not its own and not from the coordinator
    `agentbus-upgrade`: ADR 0037 ruling 6 leaves a final DM for participants that left, and it must
    not reload a thread.
-6. `now - human_seen_at` is inside the window (decision 5).
+6. *(Dropped by decision 5C: no standby window. `human_seen_at` stays in the row for diagnostics.)*
 7. `headless_wakes` is under the #84 cap, `wakes_unanswered` is under 3, and `last_wake_at` is older
    than the grace.
 8. The drain phase is `none`.
@@ -186,15 +188,16 @@ A quit thread then gets at most 3 wakes, from either waker, until a human types 
   and 11): one extra turn, as #77 accepts.
 - **Leftovers.** A timed-out command or failed resume may leave an item in Codex's queue store,
   which the waker never reads or cleans. Each such fire counts, so at most three pile up (live check
-  2). A crash or reboot leaves a valid row and an expired lease; the window bounds old rows.
+  2). A crash or reboot leaves a valid row and an expired lease; old rows end when the binding is
+  pruned (`cursor_idle_hours`, default 72 h), since the maintenance tick deletes them then.
 
 ### Security: who may cause a wake
 
 - Any identity that can DM the target. The text carries no sender, subject, content or channel name,
   and no peer supplies the thread id.
 - The new exposure is duration: a peer's DM starts an unattended turn under the thread's stored
-  sandbox and approval policy for the whole window, not 60 s after quit, and the agent then reads
-  peer content through `receive`. Limits: decisions 1, 4, 5 and 7, the loop guard, send rate limits
+  sandbox and approval policy until the binding is pruned (decision 5C: no window), not 60 s after quit, and the agent then reads
+  peer content through `receive`. Limits: decisions 1, 4 and 7, the loop guard, send rate limits
   and `codex_wake: false`. Park does not stop DMs.
 - The command runs in the lease holder's environment, possibly another harness's MCP server; `codex`
   comes from the bridge's lookup, never from the database. Whatever can write the database can

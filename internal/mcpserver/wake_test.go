@@ -303,6 +303,24 @@ func TestWakeOffReasons(t *testing.T) {
 	}
 }
 
+func TestWakeSubagentOnlyLogsOffOncePerReason(t *testing.T) {
+	e := newWakeEnv(t, wakeOpts{})
+	if _, err := e.b.Register("Sam", "", "", false); err != nil {
+		t.Fatal(err)
+	}
+	e.mgr.registered("Sam/x", "Sam", wakeKey1, "codex-mcp-client")
+	e.mgr.registered("Sam/y", "Sam", wakeKey1, "codex-mcp-client")
+	if n := e.logs.count(`reason="subagent identity"`); n != 1 {
+		t.Fatalf("subagent off records = %d, want 1, log:\n%s", n, e.logs.all())
+	}
+	// A different reason still logs once.
+	e.mgr.registered("Sam/z", "Sam", wakeKey1, "claude-code")
+	e.mgr.registered("Sam/w", "Sam", wakeKey1, "claude-code")
+	if n := e.logs.count(`reason="client is not Codex"`); n != 1 {
+		t.Fatalf("client off records = %d, want 1, log:\n%s", n, e.logs.all())
+	}
+}
+
 func TestWakeOffMakesNoConnectionAndNoCommand(t *testing.T) {
 	const codex = "codex-mcp-client"
 	for _, tc := range []struct {
@@ -564,7 +582,9 @@ func TestWakeRenameRestartsBridge(t *testing.T) {
 	eventually(t, "a second connection", func() bool { return e.d.Connections() == 2 })
 	eventually(t, "the first connection closed", func() bool { return e.d.Open() == 1 })
 	// A DM to the old name never fires (it may not even be deliverable).
-	_, _ = e.peer.Send("Kim", bus.SendInput{Channel: bus.DMChannel("Sam"), Content: "old"})
+	if _, err := e.peer.Send("Kim", bus.SendInput{Channel: bus.DMChannel("Sam"), Content: "old"}); err != nil {
+		t.Fatalf("send to the old name: %v", err)
+	}
 	steady(t, "no wake for the old name", func() bool { return e.q.count() == 0 })
 	e.dm("Pat", "new")
 	eventually(t, "a wake for the new name", func() bool { return e.q.count() == 1 })

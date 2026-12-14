@@ -141,6 +141,24 @@ func TestIdleWakePromptIncludesNudge(t *testing.T) {
 	}
 }
 
+func TestIdleWakePromptStaleStatusNudge(t *testing.T) {
+	cfg, sam, pat := wakeTestBus(t)
+	cfg.StatusStaleMinutes = 30
+	sam.Now = func() time.Time { return time.Now().Add(-31 * time.Minute) }
+	if _, err := sam.SetStatus("Sam", "implementing", "fix it", ""); err != nil {
+		t.Fatal(err)
+	}
+	sam.Now = time.Now
+	wakeSend(t, pat, "Pat", bus.DMChannel("Sam"))
+	want := `Agentbus: your status is "implementing: fix it" (31m); if that is no longer true, call set_status. ` + wantIdleWake
+	if got := IdleWakePrompt(sam, cfg, "Sam"); got != want {
+		t.Fatalf("got %q\nwant %q", got, want)
+	}
+	if !isWakePrompt(want) {
+		t.Fatal("the stale-status prompt is not recognized as a wake prompt")
+	}
+}
+
 func TestIdleWakePromptNudgeAloneIsEmpty(t *testing.T) {
 	cfg, sam, _ := wakeTestBus(t)
 	cfg.StatusStaleMinutes = 30

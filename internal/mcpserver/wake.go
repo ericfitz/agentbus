@@ -67,8 +67,11 @@ type wakeManager struct {
 	cfg config.Config
 	log *slog.Logger
 
-	mu      sync.Mutex
-	cur     *wakeRun
+	mu  sync.Mutex
+	cur *wakeRun
+	// subOff holds the reasons already logged for subagent registers made
+	// while no bridge decision exists, so each logs once per process.
+	subOff  map[string]bool
 	stopped bool
 	wg      sync.WaitGroup
 }
@@ -98,9 +101,16 @@ func (m *wakeManager) registered(name, parent, sessionKey, client string) {
 	}
 	if parent != "" {
 		// A subagent register changes nothing; with no decision made yet it
-		// is logged, once, as the reason.
+		// is logged as the reason, once per process per reason.
 		if m.cur == nil {
-			m.logOff(name, wakeOff(m.cfg, wakeGOOS, client, name, parent, sessionKey))
+			reason := wakeOff(m.cfg, wakeGOOS, client, name, parent, sessionKey)
+			if !m.subOff[reason] {
+				if m.subOff == nil {
+					m.subOff = map[string]bool{}
+				}
+				m.subOff[reason] = true
+				m.logOff(name, reason)
+			}
 		}
 		return
 	}

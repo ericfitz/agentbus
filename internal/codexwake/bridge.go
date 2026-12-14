@@ -5,6 +5,7 @@ import (
 	"errors"
 	"log/slog"
 	"slices"
+	"strings"
 	"sync/atomic"
 	"time"
 )
@@ -41,7 +42,8 @@ func DefaultTiming() Timing {
 	}
 }
 
-// withDefaults replaces every zero or negative field with its default.
+// withDefaults replaces every zero or negative field with its default, then
+// raises each Max to its Min if the Min is the larger.
 func (t Timing) withDefaults() Timing {
 	def := DefaultTiming()
 	for _, f := range []struct {
@@ -63,6 +65,9 @@ func (t Timing) withDefaults() Timing {
 	if t.MaxHeadlessWakes <= 0 {
 		t.MaxHeadlessWakes = def.MaxHeadlessWakes
 	}
+	// A partial Timing must not leave a Min above its Max.
+	t.BackoffMax = max(t.BackoffMax, t.BackoffMin)
+	t.QueueBackoffMax = max(t.QueueBackoffMax, t.QueueBackoffMin)
 	return t
 }
 
@@ -417,6 +422,9 @@ func (b *Bridge) evaluate(ctx context.Context, c *Client, q Queuer) (nextStep, e
 			}
 			return 0, err
 		}
+		if st == StatusIdle || st == StatusActive || st == StatusNotLoaded || st == StatusSystemError {
+			b.clearUnknownFlags() // a known status re-arms the unknown-status log
+		}
 		switch st {
 		case StatusIdle:
 			b.clear("systemerror")
@@ -603,3 +611,12 @@ func (b *Bridge) set(k string) bool {
 }
 
 func (b *Bridge) clear(k string) { delete(b.flags, k) }
+
+// clearUnknownFlags clears every unknown:<status> log flag.
+func (b *Bridge) clearUnknownFlags() {
+	for k := range b.flags {
+		if strings.HasPrefix(k, "unknown:") {
+			delete(b.flags, k)
+		}
+	}
+}

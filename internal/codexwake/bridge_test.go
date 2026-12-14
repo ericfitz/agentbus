@@ -4,14 +4,13 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
-
-	"log/slog"
 
 	"github.com/ericfitz/agentbus/internal/codexwake/fakedaemon"
 )
@@ -50,8 +49,8 @@ func (l *logRec) Handle(_ context.Context, r slog.Record) error {
 func (l *logRec) WithAttrs([]slog.Attr) slog.Handler { return l }
 func (l *logRec) WithGroup(string) slog.Handler      { return l }
 
-// count returns the records at or above Info whose message contains sub, at
-// exactly level (use -100 for any).
+// count returns the records whose message contains sub, at exactly level (use
+// -100 for any level).
 func (l *logRec) count(level slog.Level, sub string) int {
 	l.mu.Lock()
 	defer l.mu.Unlock()
@@ -399,6 +398,21 @@ func TestUnknownStatusNeverWoken(t *testing.T) {
 	}
 }
 
+func TestUnknownStatusLogsAgainAfterKnown(t *testing.T) {
+	r := newRig(t, rigOpts{status: "weird"})
+	r.start()
+	r.pending.Store(1)
+	eventually(t, "the first log", func() bool { return r.log.count(-100, "unrecognized status") == 1 })
+	r.d.SetStatus(tid, "active") // a known status clears the flag
+	time.Sleep(never)            // several polls read the known status
+	if n := r.log.count(-100, "unrecognized status"); n != 1 {
+		t.Fatalf("logs while known = %d, want 1", n)
+	}
+	r.d.SetStatus(tid, "weird")
+	eventually(t, "the second log", func() bool { return r.log.count(-100, "unrecognized status") == 2 })
+	r.noMoreThan(t, 0)
+}
+
 func TestNotLoadedNeverQueues(t *testing.T) {
 	r := newRig(t, rigOpts{})
 	r.start()
@@ -495,6 +509,24 @@ func TestWokenGraceRearms(t *testing.T) {
 		}
 	}
 	r.noMoreThan(t, 3)
+}
+
+func TestWokenGraceEndsEarlyOnActiveThenIdle(t *testing.T) {
+	tm := testTiming
+	tm.WokenGrace = 5 * time.Second // far above the test's budget
+	r := newRig(t, rigOpts{timing: tm})
+	r.start()
+	r.pending.Store(1)
+	eventually(t, "first wake", r.calls(1))
+	eventually(t, "a read of the active thread", func() bool {
+		return int64(len(r.d.Requests("thread/read"))) > r.q.readsAtActive.Load()
+	})
+	r.d.SetStatus(tid, "idle")
+	eventually(t, "second wake", r.calls(2))
+	cs := r.q.snapshot()
+	if gap := cs[1].start.Sub(cs[0].start); gap >= tm.WokenGrace/2 {
+		t.Fatalf("second wake after %v; the grace (%v) did not end on active then idle", gap, tm.WokenGrace)
+	}
 }
 
 func TestLoopGuardStopsAndResumes(t *testing.T) {
@@ -839,6 +871,26 @@ func TestTimingDefaultMaxHeadlessWakes(t *testing.T) {
 	}
 	if got := (Timing{MaxHeadlessWakes: 7}).withDefaults().MaxHeadlessWakes; got != 7 {
 		t.Fatalf("MaxHeadlessWakes 7 became %d", got)
+	}
+}
+
+func TestTimingPartialKeepsMinBelowMax(t *testing.T) {
+	def := DefaultTiming()
+	big := 2 * def.QueueBackoffMax
+	got := Timing{QueueBackoffMin: big, BackoffMin: 2 * def.BackoffMax}.withDefaults()
+	if got.QueueBackoffMax < got.QueueBackoffMin {
+		t.Fatalf("QueueBackoffMax %v below Min %v", got.QueueBackoffMax, got.QueueBackoffMin)
+	}
+	if got.BackoffMax < got.BackoffMin {
+		t.Fatalf("BackoffMax %v below Min %v", got.BackoffMax, got.BackoffMin)
+	}
+	if got.QueueBackoffMin != big || got.BackoffMin != 2*def.BackoffMax {
+		t.Fatalf("Min values changed: %+v", got)
+	}
+	// An explicit Max below the Min is raised to it too.
+	got = Timing{QueueBackoffMin: time.Second, QueueBackoffMax: time.Millisecond}.withDefaults()
+	if got.QueueBackoffMax != time.Second {
+		t.Fatalf("QueueBackoffMax = %v, want 1s", got.QueueBackoffMax)
 	}
 }
 

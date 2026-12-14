@@ -2,6 +2,7 @@ package bus
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"io"
 	"log/slog"
@@ -2307,4 +2308,96 @@ func TestDrainedErrReportsReadError(t *testing.T) {
 	if b.Drained() {
 		t.Fatal("Drained must read an error as false")
 	}
+}
+
+// phaseFlipCtx is a ctx that ends the moment the upgrade_drain phase differs
+// from `from`: a deadline that passes right after a drain transaction
+// commits. Done and Err ask the database through a second handle (a WAL read,
+// never blocked by the write lock).
+type phaseFlipCtx struct {
+	context.Context
+	db      *sql.DB
+	from    string
+	open    chan struct{}
+	closedC chan struct{}
+}
+
+func newPhaseFlipCtx(t *testing.T, b *Bus, from string) *phaseFlipCtx {
+	t.Helper()
+	dsn, err := SQLiteDSN(b.cfg.DataDirectory)
+	if err != nil {
+		t.Fatal(err)
+	}
+	db, err := sql.Open("sqlite", dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	c := &phaseFlipCtx{Context: context.Background(), db: db, from: from, open: make(chan struct{}), closedC: make(chan struct{})}
+	close(c.closedC)
+	return c
+}
+
+func (c *phaseFlipCtx) flipped() bool {
+	var phase string
+	if err := c.db.QueryRow("SELECT phase FROM upgrade_drain WHERE id=1").Scan(&phase); err != nil {
+		return false
+	}
+	return phase != c.from
+}
+
+func (c *phaseFlipCtx) Done() <-chan struct{} {
+	if c.flipped() {
+		return c.closedC
+	}
+	return c.open
+}
+
+func (c *phaseFlipCtx) Err() error {
+	if c.flipped() {
+		return context.DeadlineExceeded
+	}
+	return nil
+}
+
+// A drain wrapper whose commit landed reports success even when its view's
+// deadline ends before the trailing DrainStatus read (ruling 8): the read runs
+// on Background.
+func TestDrainWrappersSurviveDeadlineAfterCommit(t *testing.T) {
+	// A second process with a live session keeps the drain in draining.
+	drainBus := func(t *testing.T) *Bus {
+		b := newTestBus(t)
+		agentOn(t, b.cfg, "Ann", "")
+		return b
+	}
+	t.Run("StartDrain", func(t *testing.T) {
+		b := drainBus(t)
+		v := b.WithContext(newPhaseFlipCtx(t, b, "none"))
+		st, started, err := v.StartDrain("1")
+		if err != nil || !started || st.Phase != DrainDraining {
+			t.Fatalf("StartDrain = %+v, %v, %v; want a started draining status", st, started, err)
+		}
+	})
+	t.Run("CancelDrain", func(t *testing.T) {
+		b := drainBus(t)
+		if _, _, err := b.StartDrain("1"); err != nil {
+			t.Fatal(err)
+		}
+		v := b.WithContext(newPhaseFlipCtx(t, b, "draining"))
+		st, canceled, err := v.CancelDrain()
+		if err != nil || !canceled || st.Phase != DrainNone {
+			t.Fatalf("CancelDrain = %+v, %v, %v; want a canceled none status", st, canceled, err)
+		}
+	})
+	t.Run("ForceDrain", func(t *testing.T) {
+		b := drainBus(t)
+		if _, _, err := b.StartDrain("1"); err != nil {
+			t.Fatal(err)
+		}
+		v := b.WithContext(newPhaseFlipCtx(t, b, "draining"))
+		st, err := v.ForceDrain()
+		if err != nil || st.Phase != DrainFinal {
+			t.Fatalf("ForceDrain = %+v, %v; want a final status", st, err)
+		}
+	})
 }

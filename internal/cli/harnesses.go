@@ -26,8 +26,9 @@ const (
 )
 
 // hookSpec is one event hook that runs command. replaces lists older commands
-// that install rewrites to command and uninstall also removes; each is matched
-// exactly (see isReplacedCommand), never as a substring.
+// that install rewrites to command and uninstall also removes; install rewrites
+// only an exact match (see isReplacedCommand). A command that merely contains
+// one (hand-edited) is left alone and counts as present (#88).
 type hookSpec struct {
 	event, command, matcher string
 	replaces                []string

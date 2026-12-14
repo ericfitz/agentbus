@@ -893,11 +893,33 @@ func TestInstallClaudeStopHookBothFormsKeepsNewOnly(t *testing.T) {
 	}
 }
 
-func TestInstallDoesNotRewriteSimilarCommand(t *testing.T) {
-	_, settings := installClaudeSettings(t, `{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"agentbus stop-hook -config /x"}]}]}}`)
-	got := hookCommands(readJSON(t, settings), "Stop")
-	if len(got) != 2 || got[0] != "agentbus stop-hook -config /x" || got[1] != claudeStopCmd {
-		t.Fatalf("Stop commands = %v", got)
+// A hand-edited Stop command that contains the old one (a flag added, or a
+// wrapper) counts as present: install neither rewrites it nor appends a
+// second agentbus Stop hook, and prints a hint to add -format claude (#88).
+func TestInstallHandEditedStopHookIsPresent(t *testing.T) {
+	for _, cmd := range []string{"agentbus stop-hook -config /x", "/usr/local/bin/wrap.sh agentbus stop-hook"} {
+		home := t.TempDir()
+		settings := filepath.Join(home, ".claude", "settings.json")
+		if err := os.MkdirAll(filepath.Dir(settings), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		body := `{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"` + cmd + `"}]}]}}`
+		if err := os.WriteFile(settings, []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		o := initOpts(t, home, &fakeHarness{home: home})
+		o.Harness = "claude"
+		var out bytes.Buffer
+		if err := Install(o, &out); err != nil {
+			t.Fatal(err, out.String())
+		}
+		got := hookCommands(readJSON(t, settings), "Stop")
+		if len(got) != 1 || got[0] != cmd {
+			t.Fatalf("%q: Stop commands = %v, want only the hand-edited one", cmd, got)
+		}
+		if !strings.Contains(out.String(), "-format claude") {
+			t.Fatalf("%q: no hint to add -format claude in output:\n%s", cmd, out.String())
+		}
 	}
 }
 

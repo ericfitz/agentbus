@@ -469,6 +469,15 @@ func (in *initer) hooks(path string, specs []hookSpec) error {
 			in.say("  %s hook already present in %s", hk.event, path)
 			continue
 		}
+		// A hand-edited command that contains a replaced one (a flag added, or a
+		// wrapper) is left alone and counts as present: a second hook would wake
+		// the agent twice (#88).
+		if slices.ContainsFunc(entries, func(s any) bool {
+			return slices.ContainsFunc(hk.replaces, func(r string) bool { return hasHookCommand(s, r) })
+		}) {
+			in.say("  %s hook present as a hand-edited command in %s; edit it to run %q", hk.event, path, hk.command)
+			continue
+		}
 		entry := map[string]any{"hooks": []any{map[string]any{"type": "command", "command": hk.command}}}
 		if hk.matcher != "" {
 			entry["matcher"] = hk.matcher

@@ -467,3 +467,69 @@ func TestQueueCancelledBeforeStart(t *testing.T) {
 		t.Fatalf("a cancelled context still ran the binary (%d calls)", n-before)
 	}
 }
+
+func TestQueueLockWaitHonorsCtx(t *testing.T) {
+	f, c := newCodex(t)
+	f.SetQueueDelay(3 * time.Second)
+	holder := make(chan struct{})
+	go func() {
+		defer close(holder)
+		_, _ = c.Queue(context.Background(), tid, goodMsg)
+	}()
+	deadline := time.Now().Add(5 * time.Second)
+	for len(f.QueueCalls()) == 0 {
+		if time.Now().After(deadline) {
+			t.Fatal("the first command never started")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+	defer cancel()
+	start := time.Now()
+	res, err := c.Queue(ctx, tid, goodMsg)
+	if took := time.Since(start); took > time.Second {
+		t.Fatalf("the lock wait ignored the cancelled context for %v", took)
+	}
+	if err != nil || res.Outcome != OutcomeUnknown || res.ExitCode != -1 {
+		t.Fatalf("res = %+v err %v", res, err)
+	}
+	if n := len(f.QueueCalls()); n != 1 {
+		t.Fatalf("%d queue calls, want 1: the waiter must not run", n)
+	}
+	f.KillAll()
+	<-holder
+}
+
+func TestClassifyTimeoutKill(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		killExitsOK bool
+		ctxDone     bool
+		code        int
+		want        Outcome
+	}{
+		{"windows timeout kill (exit 1)", true, true, 1, OutcomeUnknown},
+		{"windows ordinary exit 1", true, false, 1, OutcomeFailed},
+		{"windows ordinary exit 2", true, true, 2, OutcomeRejected},
+		{"unix exit 1 with ctx done is unchanged", false, true, 1, OutcomeFailed},
+		{"unix exit 2 with ctx done is unchanged", false, true, 2, OutcomeRejected},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			setVar(t, &killExitsNormally, tc.killExitsOK)
+			if got := classifyExit(tc.ctxDone, tc.code); got != tc.want {
+				t.Fatalf("classifyExit(ctxDone=%v, %d) = %v, want %v", tc.ctxDone, tc.code, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestOutcomeString(t *testing.T) {
+	for o, want := range map[Outcome]string{
+		OutcomeQueued: "queued", OutcomeFailed: "failed", OutcomeRejected: "rejected",
+		OutcomeUnknown: "unknown", Outcome(0): "Outcome(0)", Outcome(99): "Outcome(99)", Outcome(-1): "Outcome(-1)",
+	} {
+		if got := o.String(); got != want {
+			t.Errorf("Outcome(%d).String() = %q, want %q", int(o), got, want)
+		}
+	}
+}

@@ -249,7 +249,14 @@ func (f *Fake) SetQueueLeavesChild(d time.Duration) {
 	f.write("leave_child", seconds(d))
 }
 
-func seconds(d time.Duration) string { return strconv.FormatFloat(d.Seconds(), 'f', 3, 64) }
+// seconds renders d for the script's sleep. A zero or negative d is "0",
+// which the script's finish function takes as no delay at all.
+func seconds(d time.Duration) string {
+	if d <= 0 {
+		return "0"
+	}
+	return strconv.FormatFloat(d.Seconds(), 'f', 3, 64)
+}
 
 func (f *Fake) lines(name string) []string {
 	f.t.Helper()

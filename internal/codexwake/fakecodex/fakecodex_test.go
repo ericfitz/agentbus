@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -263,10 +264,62 @@ func TestFakeCallsEmptyBeforeUse(t *testing.T) {
 
 func TestFakeLeavesChild(t *testing.T) {
 	f := Install(t)
-	f.SetQueueLeavesChild(time.Second)
-	if _, _, code := run(t, f.Path(), queueArgs(testThread, "Agentbus: x")...); code != 0 {
-		// run waits for the pipes only when they are buffers; here it
-		// returns once the child closes them, so this can take 5 s.
-		t.Fatalf("exit %d", code)
+	f.SetQueueLeavesChild(30 * time.Second)
+	// Discarded output (the null device) means Run does not wait for the
+	// child, which holds no pipe of ours: it returns when the script exits.
+	cmd := exec.Command(f.Path(), queueArgs(testThread, "Agentbus: x")...)
+	if err := cmd.Run(); err != nil {
+		t.Fatalf("run: %v", err)
+	}
+	pids := f.Pids()
+	if len(pids) != 2 {
+		t.Fatalf("Pids = %v, want the script and its child", pids)
+	}
+	script, child := pids[0], pids[1]
+	if script == child {
+		t.Fatalf("child pid %d equals the script pid", child)
+	}
+	if !alive(child) {
+		t.Fatalf("child %d did not outlive the call", child)
+	}
+	if got := f.Running(); got != 1 {
+		t.Fatalf("Running = %d, want 1 (the child)", got)
+	}
+	f.KillAll()
+	deadline := time.Now().Add(5 * time.Second)
+	for alive(child) {
+		if time.Now().After(deadline) {
+			t.Fatalf("child %d survived KillAll", child)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+func TestFakeZeroDelayIsFastPath(t *testing.T) {
+	f := Install(t)
+	f.SetHelpDelay(time.Second)
+	f.SetQueueDelay(time.Second)
+	read := func(name string) string {
+		b, err := os.ReadFile(filepath.Join(f.ctl, name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(b)
+	}
+	if got := read("help.delay"); got != "1.000" {
+		t.Fatalf("help.delay = %q, want 1.000", got)
+	}
+	f.SetHelpDelay(0)
+	f.SetQueueDelay(0)
+	for _, name := range []string{"help.delay", "queue.delay"} {
+		if got := read(name); got != "0" {
+			t.Errorf("%s = %q after a zero delay, want 0 (the script's fast path)", name, got)
+		}
+	}
+	if _, _, code := run(t, f.Path(), "queue", "--help"); code != 0 {
+		t.Fatalf("help exit %d", code)
+	}
+	if n := len(f.Pids()); n != 1 || f.Running() != 0 {
+		t.Fatalf("pids %v running %d: a zero delay must leave no sleeper", f.Pids(), f.Running())
 	}
 }

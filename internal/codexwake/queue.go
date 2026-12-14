@@ -10,7 +10,6 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
-	"sync"
 	"time"
 	"unicode/utf8"
 )
@@ -133,7 +132,7 @@ func (b *cappedBuffer) String() string { return strings.ToValidUTF8(b.buf.String
 // Codex runs `codex queue`. Calls on one Codex run one at a time.
 type Codex struct {
 	path string
-	mu   sync.Mutex
+	sem  chan struct{} // capacity 1: held for the length of one command
 }
 
 // Path returns the binary the runner executes.
@@ -162,7 +161,7 @@ func FindCodex(ctx context.Context) (*Codex, error) {
 	for _, p := range candidates {
 		reason := probe(ctx, p)
 		if reason == "" {
-			return &Codex{path: p}, nil
+			return &Codex{path: p, sem: make(chan struct{}, 1)}, nil
 		}
 		reasons = append(reasons, filepath.Base(filepath.Dir(p))+"/"+filepath.Base(p)+": "+reason)
 	}
@@ -232,8 +231,14 @@ func (c *Codex) Queue(ctx context.Context, threadID, text string) (Result, error
 	if !validText(text) {
 		return Result{}, ErrInvalidText
 	}
-	c.mu.Lock()
-	defer c.mu.Unlock()
+	// The wait for the previous command honors ctx; nothing ran, so the
+	// result is the same as for a context cancelled before the start.
+	select {
+	case c.sem <- struct{}{}:
+		defer func() { <-c.sem }()
+	case <-ctx.Done():
+		return Result{Outcome: OutcomeUnknown, ExitCode: -1}, nil
+	}
 
 	ctx, cancel := context.WithTimeout(ctx, queueTimeout)
 	defer cancel()
@@ -260,16 +265,30 @@ func classify(ctx context.Context, cmd *exec.Cmd, err error, res *Result) Outcom
 			return OutcomeUnknown
 		}
 		res.ExitCode = ps.ExitCode()
-		switch res.ExitCode {
-		case 0: // exited cleanly, but a grandchild kept a pipe open past WaitDelay
-			return OutcomeQueued
-		case 2:
-			return OutcomeRejected
-		default:
-			return OutcomeFailed
-		}
+		return classifyExit(ctx.Err() != nil, res.ExitCode)
 	}
 	if ctx.Err() != nil {
+		return OutcomeUnknown
+	}
+	return OutcomeFailed
+}
+
+// killExitsNormally is true where a killed process reports an ordinary exit
+// code (Windows: TerminateProcess exits 1) instead of a signal.
+var killExitsNormally = runtime.GOOS == "windows"
+
+// classifyExit classifies a process that exited with code. On a platform
+// where a kill looks like an ordinary exit, a non-zero code other than 2
+// with the context done is our own kill on timeout or cancel: the message may
+// be stored, so it is unknown, as a signal kill is on Unix.
+func classifyExit(ctxDone bool, code int) Outcome {
+	switch code {
+	case 0: // exited cleanly, but a grandchild kept a pipe open past WaitDelay
+		return OutcomeQueued
+	case 2:
+		return OutcomeRejected
+	}
+	if ctxDone && killExitsNormally {
 		return OutcomeUnknown
 	}
 	return OutcomeFailed

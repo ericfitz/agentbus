@@ -15,6 +15,7 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/ericfitz/agentbus/internal/bus"
+	"github.com/ericfitz/agentbus/internal/cli"
 	"github.com/ericfitz/agentbus/internal/codexwake"
 	"github.com/ericfitz/agentbus/internal/codexwake/fakecodex"
 	"github.com/ericfitz/agentbus/internal/codexwake/fakedaemon"
@@ -709,4 +710,54 @@ func TestWakeLookupFailureNotCodexSentinelMessages(t *testing.T) {
 	cs := e.connect("codex-mcp-client")
 	e.register(cs, "Sam", wakeKey1)
 	eventually(t, "the off record", func() bool { return e.logs.count(`reason="codex lookup failed"`) == 1 })
+}
+
+func TestWakeHeadlessCap(t *testing.T) {
+	e := newWakeEnv(t, wakeOpts{timing: func(tm *codexwake.Timing) { tm.MaxHeadlessWakes = 3 }})
+	cs := e.connect("codex-mcp-client")
+	e.register(cs, "Sam", wakeKey1)
+	for i := 1; i <= 3; i++ {
+		e.dm("Sam", "hello")
+		eventually(t, "a wake", func() bool { return e.q.count() == i })
+		// The wake turn ends after the agent receives, which clears the loop guard.
+		if out, res := call(t, cs, "receive", map[string]any{"as": "Sam"}); res.IsError {
+			t.Fatalf("receive: %v", out)
+		}
+		e.d.SetStatus(wakeKey1, "idle")
+	}
+	e.dm("Sam", "fourth")
+	steady(t, "no fourth wake", func() bool { return e.q.count() == 3 })
+	eventually(t, "the cap line", func() bool { return e.logs.count("codex headless wake cap reached") == 1 })
+
+	// The bridge's own text is not a human prompt: the hook changes nothing.
+	cli.UnparkHook(e.cfg, "Sam", cli.HookInput{Prompt: wakeText("Sam")}, "", io.Discard)
+	steady(t, "still capped after a wake prompt", func() bool { return e.q.count() == 3 })
+
+	cli.UnparkHook(e.cfg, "Sam", cli.HookInput{Prompt: "go on"}, "", io.Discard)
+	eventually(t, "a wake after a typed prompt", func() bool { return e.q.count() == 4 })
+	if n := e.logs.count("codex headless wake cap cleared"); n != 1 {
+		t.Fatalf("cap cleared logged %d times:\n%s", n, e.logs.all())
+	}
+}
+
+func TestWakeSecondProcessLeavesMarker(t *testing.T) {
+	e := newWakeEnv(t, wakeOpts{})
+	cs := e.connect("codex-mcp-client")
+	e.register(cs, "Sam", wakeKey1)
+	eventually(t, "the bridge", func() bool { return e.d.Open() == 1 })
+
+	// Another process takes Sam over, without a bridge of its own.
+	b2 := openWakeBus(t, e.cfg)
+	if _, err := b2.RegisterSession(bus.RegisterOptions{Name: "Sam", SessionKey: wakeKey1, Resume: true, Harness: "codex-mcp-client"}); err != nil {
+		t.Fatal(err)
+	}
+	if e.b.Owns("Sam") || !b2.Owns("Sam") {
+		t.Fatal("setup: the second process must own Sam now")
+	}
+	cli.UnparkHook(e.cfg, "Sam", cli.HookInput{Prompt: "go on"}, "", io.Discard)
+	e.dm("Sam", "hello")
+	steady(t, "the process that does not own Sam does not wake", func() bool { return e.q.count() == 0 })
+	if !b2.TakeHumanTurn("Sam") {
+		t.Fatal("the process that does not own Sam consumed the marker")
+	}
 }

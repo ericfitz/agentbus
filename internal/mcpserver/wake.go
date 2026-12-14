@@ -144,8 +144,10 @@ func (m *wakeManager) registered(name, parent, sessionKey, client string) {
 			}
 			return cli.IdleWakePrompt(m.b, m.cfg, name)
 		},
-		Log:    m.log,
-		Timing: timing,
+		// Consumes the marker `agentbus unpark` writes for a typed prompt (#84).
+		HumanTurn: func() bool { return m.b.TakeHumanTurn(name) },
+		Log:       m.log,
+		Timing:    timing,
 	})
 	m.wg.Add(1)
 	go func() {

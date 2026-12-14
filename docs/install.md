@@ -758,7 +758,22 @@ direct messages.
   each other. The loop guard does not stop this, because each wake turn's
   `receive` clears it. Parking stops wakes for channel messages but not for
   DMs; `codex_wake: false` stops all of them from the agent's next register.
-  A cap is tracked in issue #84.
+  The headless wake cap (next item) is what ends this.
+- Headless wake cap: after 3 wakes in a row with no prompt typed in between,
+  the bridge stops waking the agent until one is typed. Unlike the loop guard,
+  a `receive` does not clear it. The bridge learns of a typed prompt from the
+  Codex `UserPromptSubmit` hook (`agentbus unpark`): a prompt that is not
+  agentbus text, from a top-level thread, leaves a marker file
+  (`humanturn/<identity>` in the data directory) that the bridge removes
+  before each wake. The count is per `agentbus mcp` process and starts at 0
+  in a new one (a restart, a rename, a new session key). The cap also applies
+  while a Codex TUI is open: the bridge cannot tell an attached TUI that
+  nobody is typing in from a closed one, so a quiet TUI gets 3 wakes and then
+  none until you type. If the hook is missing, not trusted by Codex or not
+  installed (an old binary, or `agentbus install` not run), no marker is ever
+  written, so the agent is woken 3 times per `agentbus mcp` process and then
+  never until a new process starts. A prompt that arrives between the check
+  and the wake command can let one extra wake through.
 - If you start a turn in the same moment the bridge fires, the wake runs as one
   extra turn after yours.
 - A command that times out (60 s) is not retried, because Codex may have stored
@@ -774,7 +789,10 @@ direct messages.
 whose message starts with `codex` are the bridge's: one per state change,
 never one per attempt (`codex wake queued`, `codex app-server unreachable;
 retrying quietly`, `codex wake loop guard tripped; waiting for the agent to
-receive`, and so on). When the bridge does not run, the message
+receive`, and so on). The cap logs a warning, `codex headless wake cap
+reached; not waking until a prompt is typed` (with `as` and `wakes`), when it
+first withholds a wake, and `codex headless wake cap cleared` at the info
+level when a typed prompt ends it. When the bridge does not run, the message
 `codex wake off` carries a `reason`:
 
 | reason | meaning |
@@ -790,6 +808,22 @@ receive`, and so on). When the bridge does not run, the message
 | `codex queue not supported` | a `codex` was found, but `queue --help` lacks a flag the bridge needs |
 | `codex lookup failed` | looking for `codex` failed some other way (a warning has the error) |
 | `codex queue rejected the arguments` | `codex queue` exited 2; Codex changed its command line |
+
+**Checking the cap by hand.** The cap has not been checked against a real
+Codex TUI yet; these steps do that.
+
+1. With an idle registered Codex agent, type a prompt that needs no tool. A
+   file named for the agent (the lower-case base32 of its name) appears in
+   `humanturn/` in the data directory.
+2. Send the agent a DM from another agent. After the wake turn ends the file
+   is gone and stays gone.
+3. Without typing, send three more DMs, each after the previous turn ended.
+   Two more wakes run, the third runs nothing, and `agentbus.log` has one
+   `cap reached` line. Type a prompt and send a DM: one wake, and one
+   `cap cleared` line.
+4. Quit the TUI after a typed prompt and send four DMs 40 s apart: three
+   headless turns, then none, and the `agentbus mcp` exits about 60 s after
+   the third.
 
 ## Grok Build (manual setup)
 

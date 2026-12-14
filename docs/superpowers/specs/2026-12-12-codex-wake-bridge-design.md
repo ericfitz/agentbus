@@ -105,6 +105,16 @@ daemon's control socket to decide when.
    apart; two agents answering each other can keep it running, because each
    wake turn's receive clears the loop guard. A cap needs a signal the bridge
    lacks today: whether a TUI client is attached.
+10. **Human decision (2026-12-14):** cap headless wakes with a proxy count and
+   no new daemon calls: after 3 wakes in a row since the last turn that did
+   not come from `codex queue`, stop waking until a non-wake turn happens.
+   The loop guard stays as it is; the new count is not cleared by `receive`
+   (issue #84; design in `2026-12-14-codex-headless-wake-cap-design.md`).
+   Agent rulings under it, pending Eric's confirmation (not human decisions):
+   the signal is a marker file `humanturn/<identity>` that the Codex
+   UserPromptSubmit hook writes for a prompt agentbus did not write; the
+   count is per `agentbus mcp` process; and the cap also applies to an agent
+   idling in an open Codex TUI.
 
 ## Approaches considered
 
@@ -221,6 +231,11 @@ replied ready, in phase final, or for a row older than `final_at`.
   and log a warning. This covers an agent that can't or won't call `receive`.
   Only a successful `receive` as the bridge's identity clears it. The counter
   is per process and resets on rename. *(My call.)*
+- Headless cap (decision 10, #84): after 3 wakes in a row with no human prompt
+  between them, stop waking until the hook reports one, and log a warning.
+  A successful `receive` does not clear this count. It is checked after the
+  loop guard and before any daemon call; a process that does not own the
+  identity never consumes the marker.
 
 ### The wake command
 
@@ -399,6 +414,10 @@ Not observed, and settled by the live check:
   build for every release target; on Windows the bridge compiles but is off.
 - No new long-lived process, file or install step. The only process the
   bridge starts is the short-lived `codex queue`.
+  Amended by the headless cap (#84): `<data dir>/humanturn/<identity>` is an
+  empty marker file the Codex prompt hook writes and the bridge removes. This
+  amendment is an agent ruling, pending Eric's confirmation; park files are
+  the precedent.
 - The protocol text and docs keep saying "Codex has no idle wake" where the
   bridge doesn't apply. Update install.md, README, the skill, ADR 0012's note
   and the protocol text (`identity.go`) for the daemon case.

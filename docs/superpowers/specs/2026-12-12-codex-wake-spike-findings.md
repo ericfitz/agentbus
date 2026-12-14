@@ -103,3 +103,8 @@ The steps:
 Other agents on the machine logged `codex wake off`, reason `client is not
 Codex`: Claude Code, Antigravity, and a Python MCP shim that sends clientInfo
 name `codex`.
+
+## Headless wake cap (#84)
+
+Not live-checked yet. The steps to run are in docs/install.md, "Codex idle
+wake", under "Checking the cap by hand"; record the results here once run.

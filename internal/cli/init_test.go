@@ -147,8 +147,9 @@ func TestInstallConfiguresDetectedHarnessesAndIsIdempotent(t *testing.T) {
 	if got := sessionStartCommands(grokHooks); len(got) != 0 {
 		t.Fatalf("grok SessionStart hooks = %v", got)
 	}
+	wantStop := map[string]string{"claude": "agentbus stop-hook -format claude", "codex": "agentbus stop-hook", "grok": "agentbus stop-hook"}
 	for name, cfg := range map[string]map[string]any{"claude": m, "codex": readJSON(t, filepath.Join(home, ".codex", "hooks.json")), "grok": grokHooks} {
-		if got := hookCommands(cfg, "Stop"); len(got) != 1 || got[0] != "agentbus stop-hook" {
+		if got := hookCommands(cfg, "Stop"); len(got) != 1 || got[0] != wantStop[name] {
 			t.Fatalf("%s Stop hooks = %v", name, got)
 		}
 	}
@@ -831,4 +832,98 @@ func TestInstallHooksFileWrongTypes(t *testing.T) {
 			})
 		}
 	}
+}
+
+const claudeStopCmd = "agentbus stop-hook -format claude"
+
+// installClaudeSettings seeds the Claude settings.json with body, installs the
+// Claude harness, and returns the settings path.
+func installClaudeSettings(t *testing.T, body string) (home, settings string) {
+	t.Helper()
+	home = t.TempDir()
+	f := &fakeHarness{home: home}
+	settings = filepath.Join(home, ".claude", "settings.json")
+	if err := os.MkdirAll(filepath.Dir(settings), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(settings, []byte(body), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	o := initOpts(t, home, f)
+	o.Harness = "claude"
+	var out bytes.Buffer
+	if err := Install(o, &out); err != nil {
+		t.Fatal(err, out.String())
+	}
+	return home, settings
+}
+
+func stopEntries(t *testing.T, settings string) []any {
+	t.Helper()
+	e, _ := readJSON(t, settings)["hooks"].(map[string]any)["Stop"].([]any)
+	return e
+}
+
+func TestInstallMigratesClaudeStopHook(t *testing.T) {
+	home, settings := installClaudeSettings(t, `{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"agentbus stop-hook"},{"type":"command","command":"my-hook"}]}]}}`)
+	if n := len(stopEntries(t, settings)); n != 1 {
+		t.Fatalf("Stop entries = %d, want 1", n)
+	}
+	if got := hookCommands(readJSON(t, settings), "Stop"); len(got) != 2 || got[0] != claudeStopCmd || got[1] != "my-hook" {
+		t.Fatalf("Stop commands = %v", got)
+	}
+	before, _ := os.ReadFile(settings)
+	o := initOpts(t, home, &fakeHarness{home: home})
+	o.Harness = "claude"
+	var out bytes.Buffer
+	if err := Install(o, &out); err != nil {
+		t.Fatal(err, out.String())
+	}
+	after, _ := os.ReadFile(settings)
+	if string(before) != string(after) {
+		t.Fatalf("second install changed the file:\n%s\n%s", before, after)
+	}
+}
+
+func TestInstallClaudeStopHookBothFormsKeepsNewOnly(t *testing.T) {
+	_, settings := installClaudeSettings(t, `{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"agentbus stop-hook"}]},{"hooks":[{"type":"command","command":"agentbus stop-hook -format claude"}]}]}}`)
+	got := hookCommands(readJSON(t, settings), "Stop")
+	if len(got) != 1 || got[0] != claudeStopCmd {
+		t.Fatalf("Stop commands = %v, want only the new one", got)
+	}
+}
+
+func TestInstallDoesNotRewriteSimilarCommand(t *testing.T) {
+	_, settings := installClaudeSettings(t, `{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"agentbus stop-hook -config /x"}]}]}}`)
+	got := hookCommands(readJSON(t, settings), "Stop")
+	if len(got) != 2 || got[0] != "agentbus stop-hook -config /x" || got[1] != claudeStopCmd {
+		t.Fatalf("Stop commands = %v", got)
+	}
+}
+
+func TestInstallLeavesCodexPlainStopHook(t *testing.T) {
+	home := t.TempDir()
+	h := harnessByName(t, "codex")
+	writeHookBody(t, home, h, `{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"agentbus stop-hook"}]}]}}`)
+	o := initOpts(t, home, &fakeHarness{home: home})
+	o.Harness = "codex"
+	var out bytes.Buffer
+	if err := Install(o, &out); err != nil {
+		t.Fatal(err, out.String())
+	}
+	got := hookCommands(readJSON(t, filepath.Join(home, h.hookFile)), "Stop")
+	if len(got) != 1 || got[0] != "agentbus stop-hook" {
+		t.Fatalf("codex Stop commands = %v", got)
+	}
+}
+
+func harnessByName(t *testing.T, name string) harness {
+	t.Helper()
+	for _, h := range harnesses {
+		if h.name == name {
+			return h
+		}
+	}
+	t.Fatalf("no harness %q", name)
+	return harness{}
 }

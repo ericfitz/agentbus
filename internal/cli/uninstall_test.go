@@ -585,3 +585,18 @@ func TestUninstallHooksFileWrongTypes(t *testing.T) {
 		}
 	}
 }
+
+func TestUninstallRemovesOldClaudeStopHook(t *testing.T) {
+	home := t.TempDir()
+	h := harnessByName(t, "claude")
+	p := writeHookBody(t, home, h, `{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"agentbus stop-hook"}]}]}}`)
+	uo := uninstallOpts(home, &fakeHarness{home: home})
+	uo.Harness = "claude"
+	var out bytes.Buffer
+	if err := Uninstall(uo, &out); err != nil {
+		t.Fatal(err, out.String())
+	}
+	if got := hookCommands(readJSON(t, p), "Stop"); len(got) != 0 {
+		t.Fatalf("old Stop hook survived uninstall: %v", got)
+	}
+}

@@ -297,7 +297,8 @@ any of `~/.gemini/antigravity-cli`, `~/.gemini/antigravity` and
 Antigravity), it
 registers the MCP server through the harness's own CLI (`claude mcp add -s
 user`, `codex mcp add`, `grok mcp add --scope user`, `agy mcp add`), merges an `agentbus
-identity` SessionStart hook, an `agentbus stop-hook` Stop hook, an `agentbus
+identity` SessionStart hook, an `agentbus stop-hook` Stop hook (for Claude Code,
+`agentbus stop-hook -format claude`, which replaces an older plain entry), an `agentbus
 unpark` UserPromptSubmit hook (ADR 0025), and (Claude Code only) an `agentbus
 subagent-hook` SubagentStart hook (backing the file up to `.bak` first), and
 installs the `using-agentbus` skill. Hook and skill paths:
@@ -394,7 +395,8 @@ For each harness it removes:
 - the hook commands that contain `agentbus identity`, `agentbus stop-hook`,
   `agentbus unpark` or `agentbus subagent-hook` (a substring match, so a
   hook whose command merely contains one of these, such as a wrapper script
-  line, is removed too), from `~/.claude/settings.json`,
+  line, is removed too; the plain `agentbus stop-hook` an older agentbus wrote
+  to Claude Code is removed as well), from `~/.claude/settings.json`,
   `~/.codex/hooks.json` and `~/.grok/hooks/agentbus.json`, after backing each
   edited file up to `.bak`. Grok's hook file is deleted only once nothing else
   is left in it (no hooks and no other keys). For Antigravity it removes only
@@ -621,12 +623,16 @@ prefixes that name onto every tool: tools appear as `mcp__agentbus__<tool>`
 
 `.claude/settings.json` hooks: SessionStart so every session (startup,
 `/clear`, resume) is told to register, and Stop so the session checks the bus
-at the end of every turn (ADR 0012):
+at the end of every turn (ADR 0012). The Stop hook uses `-format claude` so
+Claude Code shows a wake as added context instead of labeling it "Stop hook
+reported a problem"; re-run `agentbus install` after upgrading to switch an
+existing install (it rewrites the old `agentbus stop-hook` entry in place and
+leaves your other hooks alone):
 
 ```json
 { "hooks": {
   "SessionStart": [ { "hooks": [ { "type": "command", "command": "agentbus identity" } ] } ],
-  "Stop": [ { "hooks": [ { "type": "command", "command": "agentbus stop-hook" } ] } ],
+  "Stop": [ { "hooks": [ { "type": "command", "command": "agentbus stop-hook -format claude" } ] } ],
   "UserPromptSubmit": [ { "hooks": [ { "type": "command", "command": "agentbus unpark" } ] } ],
   "SubagentStart": [ { "hooks": [ { "type": "command", "command": "agentbus subagent-hook" } ] } ]
 } }
@@ -972,7 +978,10 @@ the Codex app-server daemon, after installing the build and restarting Codex.
 - `agentbus stop-hook` is the Stop hook `agentbus install` installs. It reads
   the hook's JSON from stdin (`cwd`, `stop_hook_active`/`stopHookActive`)
   and prints `{"decision":"block","reason":...}` when unseen messages are
-  waiting for its session. Always exits 0.
+  waiting for its session. Always exits 0. Claude Code's entry runs
+  `agentbus stop-hook -format claude` instead, which prints
+  `{"hookSpecificOutput":{"hookEventName":"Stop","additionalContext":...}}`
+  so Claude Code does not report the wake as a problem.
 - `agentbus identity`, `agentbus stop-hook` and `agentbus unpark` accept
   `-format antigravity`, the stdin and stdout shapes of Antigravity's hooks
   (the Antigravity hooks above use it). On any other `-format` value,

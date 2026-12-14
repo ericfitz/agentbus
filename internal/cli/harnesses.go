@@ -25,8 +25,13 @@ const (
 	hookFormatAntigravity                   // {"agentbus":{event:[handler,...]}}
 )
 
-// hookSpec is one event hook that runs command.
-type hookSpec struct{ event, command, matcher string }
+// hookSpec is one event hook that runs command. replaces lists older commands
+// that install rewrites to command and uninstall also removes; each is matched
+// exactly (see isReplacedCommand), never as a substring.
+type hookSpec struct {
+	event, command, matcher string
+	replaces                []string
+}
 
 // fileSpec is a file install writes under the home directory.
 type fileSpec struct {
@@ -63,10 +68,10 @@ var harnesses = []harness{
 		},
 		hookFile: ".claude/settings.json",
 		hooks: []hookSpec{
-			{"SessionStart", hookCommand, ""},
-			{"Stop", stopHookCommand, ""},
-			{"UserPromptSubmit", unparkHookCommand, ""},
-			{"SubagentStart", subagentHookCommand, ""},
+			{"SessionStart", hookCommand, "", nil},
+			{"Stop", stopHookClaudeCommand, "", []string{stopHookCommand}},
+			{"UserPromptSubmit", unparkHookCommand, "", nil},
+			{"SubagentStart", subagentHookCommand, "", nil},
 		},
 		files: []fileSpec{{".claude/" + skillPath, skillMD}},
 	},
@@ -86,9 +91,9 @@ var harnesses = []harness{
 		},
 		hookFile: ".codex/hooks.json",
 		hooks: []hookSpec{
-			{"SessionStart", hookCommand, "startup|resume|clear"},
-			{"Stop", stopHookCommand, ""},
-			{"UserPromptSubmit", unparkHookCommand, ""},
+			{"SessionStart", hookCommand, "startup|resume|clear", nil},
+			{"Stop", stopHookCommand, "", nil},
+			{"UserPromptSubmit", unparkHookCommand, "", nil},
 		},
 		files: []fileSpec{
 			// Codex does not surface MCP prompts (openai/codex issue 5059), so the
@@ -114,8 +119,8 @@ var harnesses = []harness{
 		hookFile:    ".grok/hooks/agentbus.json",
 		ownHookFile: true,
 		hooks: []hookSpec{
-			{"Stop", stopHookCommand, ""},
-			{"UserPromptSubmit", unparkHookCommand, ""},
+			{"Stop", stopHookCommand, "", nil},
+			{"UserPromptSubmit", unparkHookCommand, "", nil},
 		},
 		files: []fileSpec{
 			{".grok/" + skillPath, skillMD},
@@ -138,9 +143,9 @@ var harnesses = []harness{
 		hookFile:   ".gemini/config/hooks.json",
 		hookFormat: hookFormatAntigravity,
 		hooks: []hookSpec{
-			{"SessionStart", "agentbus identity -format antigravity", ""},
-			{"PreInvocation", "agentbus unpark -format antigravity", ""},
-			{"Stop", "agentbus stop-hook -format antigravity", ""},
+			{"SessionStart", "agentbus identity -format antigravity", "", nil},
+			{"PreInvocation", "agentbus unpark -format antigravity", "", nil},
+			{"Stop", "agentbus stop-hook -format antigravity", "", nil},
 		},
 		files: []fileSpec{
 			{".gemini/config/" + skillPath, skillMD},

@@ -57,6 +57,9 @@ const grokRule = "# Agentbus\n\n" +
 const (
 	hookCommand     = "agentbus identity"
 	stopHookCommand = "agentbus stop-hook"
+	// stopHookClaudeCommand is Claude Code's Stop hook: same logic, but it
+	// wakes through additionalContext instead of decision:block.
+	stopHookClaudeCommand = stopHookCommand + " -format claude"
 	// unparkHookCommand runs on UserPromptSubmit in every harness (ADR 0025
 	// decision 3): a prompt from the user ends a park.
 	unparkHookCommand = "agentbus unpark"
@@ -454,6 +457,14 @@ func (in *initer) hooks(path string, specs []hookSpec) error {
 	added := false
 	for _, hk := range specs {
 		entries, _ := hooks[hk.event].([]any)
+		if len(hk.replaces) > 0 {
+			var changed bool
+			if entries, changed = migrateReplaced(entries, hk); changed {
+				hooks[hk.event] = entries
+				added = true
+				in.say("  %s hook migrated to %q in %s", hk.event, hk.command, path)
+			}
+		}
 		if slices.ContainsFunc(entries, func(s any) bool { return hasHookCommand(s, hk.command) }) {
 			in.say("  %s hook already present in %s", hk.event, path)
 			continue
@@ -474,6 +485,55 @@ func (in *initer) hooks(path string, specs []hookSpec) error {
 		return err
 	}
 	return in.write(path, append(data, '\n'))
+}
+
+// isReplacedCommand reports whether cmd, after trimming whitespace, is exactly
+// one of hk's replaced commands.
+func isReplacedCommand(cmd string, hk hookSpec) bool {
+	return slices.Contains(hk.replaces, strings.TrimSpace(cmd))
+}
+
+// migrateReplaced rewrites inner hooks that run one of hk's replaced commands
+// to hk.command. If hk.command is already present in the event, or a previous
+// replaced hook was rewritten, the replaced hook is removed instead; an outer
+// entry left empty is dropped. It reports whether anything changed.
+func migrateReplaced(entries []any, hk hookSpec) ([]any, bool) {
+	have := slices.ContainsFunc(entries, func(s any) bool { return hasHookCommand(s, hk.command) })
+	changed := false
+	var out []any
+	for _, e := range entries {
+		m, ok := e.(map[string]any)
+		inner, ok2 := m["hooks"].([]any)
+		if !ok || !ok2 {
+			out = append(out, e)
+			continue
+		}
+		var left []any
+		touched := false
+		for _, ih := range inner {
+			hm, _ := ih.(map[string]any)
+			if c, _ := hm["command"].(string); hm != nil && isReplacedCommand(c, hk) {
+				touched = true
+				if !have {
+					hm["command"] = hk.command
+					left = append(left, hm)
+					have = true
+				}
+				continue
+			}
+			left = append(left, ih)
+		}
+		if !touched {
+			out = append(out, e)
+			continue
+		}
+		changed = true
+		if len(left) > 0 {
+			m["hooks"] = left
+			out = append(out, m)
+		}
+	}
+	return out, changed
 }
 
 func hasHookCommand(entry any, cmd string) bool {

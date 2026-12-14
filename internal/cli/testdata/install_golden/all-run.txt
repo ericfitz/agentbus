@@ -33,7 +33,7 @@ agy mcp add agentbus -- agentbus mcp
 --- files
 .agents/skills/using-agentbus/SKILL.md 47b62a0d7076
 .claude.json 695cad175cf0
-.claude/settings.json 25ff45a11d38
+.claude/settings.json 0dba17cac15b
 .claude/skills/using-agentbus/SKILL.md 47b62a0d7076
 .codex/config.toml dbc67e010973
 .codex/config.toml.bak 97d1bb60bb7a

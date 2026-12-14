@@ -294,7 +294,9 @@ func stripHookCommands(entry any, specs []hookSpec) (kept any, removed, drop boo
 	for _, ih := range inner {
 		match := false
 		for _, s := range specs {
-			if hasHookCommand(map[string]any{"hooks": []any{ih}}, s.command) {
+			hm, _ := ih.(map[string]any)
+			c, _ := hm["command"].(string)
+			if hasHookCommand(map[string]any{"hooks": []any{ih}}, s.command) || isReplacedCommand(c, s) {
 				match = true
 				break
 			}

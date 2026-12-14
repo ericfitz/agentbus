@@ -1909,3 +1909,61 @@ func TestHarnessMismatchLoggedOncePerKey(t *testing.T) {
 		t.Fatalf("mismatch message logged %d times, want 1; log: %s", n, buf.String())
 	}
 }
+
+// A tool call whose context ends stops waiting for a held write lock instead
+// of queuing behind it (#79); without cancellation the same call waits the
+// lock out and lands.
+func TestToolCallStopsWaitingWhenCanceled(t *testing.T) {
+	cfg := config.Default()
+	cfg.DataDirectory = t.TempDir()
+	cs := sessionOn(t, cfg)
+	call(t, cs, "register", map[string]any{"name": "Sam"})
+	call(t, cs, "create_channel", map[string]any{"as": "Sam", "name": "dev", "kind": "ordinary"})
+	call(t, cs, "subscribe", map[string]any{"as": "Sam", "channel": "dev"})
+	db := openDirectDB(t, cfg.DataDirectory)
+
+	histLen := func() int {
+		res, err := cs.CallTool(context.Background(), &mcp.CallToolParams{Name: "history", Arguments: map[string]any{"as": "Sam", "channel": "dev"}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var msgs []any
+		if err := json.Unmarshal([]byte(res.Content[0].(*mcp.TextContent).Text), &msgs); err != nil {
+			t.Fatal(err)
+		}
+		return len(msgs)
+	}
+	send := func(ctx context.Context) error {
+		res, err := cs.CallTool(ctx, &mcp.CallToolParams{Name: "send", Arguments: map[string]any{"as": "Sam", "channel": "dev", "content": "x"}})
+		if err == nil && res.IsError {
+			return errors.New(res.Content[0].(*mcp.TextContent).Text)
+		}
+		return err
+	}
+	holdThenSend := func(ctx context.Context) time.Duration {
+		tx, err := db.Begin() // _txlock=immediate takes the write lock now
+		if err != nil {
+			t.Fatal(err)
+		}
+		go func() { time.Sleep(300 * time.Millisecond); _ = tx.Rollback() }()
+		start := time.Now()
+		if err := send(ctx); err != nil {
+			t.Logf("send: %v", err)
+		}
+		return time.Since(start)
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	time.AfterFunc(50*time.Millisecond, cancel)
+	if d := holdThenSend(ctx); d > 250*time.Millisecond {
+		t.Fatalf("canceled send took %v; it must stop waiting for the lock", d)
+	}
+	time.Sleep(400 * time.Millisecond) // the lock is free; the abandoned send must not land late
+	if n := histLen(); n != 0 {
+		t.Fatalf("canceled send left %d messages; want 0", n)
+	}
+	holdThenSend(context.Background())
+	if n := histLen(); n != 1 {
+		t.Fatalf("uncanceled send left %d messages; want 1", n)
+	}
+}

@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
-	"log/slog"
 	"os"
 	"regexp"
 	"strings"
@@ -56,12 +55,12 @@ func SubagentHook(cfg config.Config, in io.Reader, out, warn io.Writer) {
 	if hi.Cwd == "" {
 		hi.Cwd, _ = os.Getwd()
 	}
-	b, err := bus.Open(cfg, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	b, done, err := hookBus(cfg)
 	if err != nil {
 		_, _ = fmt.Fprintln(warn, "agentbus subagent-hook:", err)
 		return
 	}
-	defer func() { _ = b.Close() }()
+	defer done()
 	parent := subagentIdentity(b, hi, hi.Cwd, io.Discard)
 	if parent == "" {
 		return

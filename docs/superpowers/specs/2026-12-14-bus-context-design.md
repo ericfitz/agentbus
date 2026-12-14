@@ -1,7 +1,7 @@
 # Cancelable bus contexts: design
 
-Issue: #79. Status: design for Eric, 2026-12-14. No human decision is recorded here: every choice is an
-agent ruling (architect), listed at the end for Eric to confirm.
+Issue: #79. Status: approved, 2026-12-14. Every choice began as an agent ruling (architect, then the
+whole-branch review); Eric confirmed rulings 1-8 on 2026-12-14, so they are now human decisions.
 
 ## Why
 
@@ -151,7 +151,7 @@ added `receive.go`, `sessions.go` and `upgrade.go` (rulings 6 to 8).
 - `TestSendToastOnHeldLock` (Cmd path): the toast starts `send: internal: gave up waiting`; once the lock
   is freed the channel has no new message.
 
-## Agent rulings (architect, 2026-12-14; not human decisions; Eric to confirm)
+## Rulings (architect, 2026-12-14; confirmed by Eric 2026-12-14, now human decisions; 1 and 4 are architectural)
 
 1. The view (approach 2), not the brief's `...Context` variants; a ctx is kept in a struct.
 2. ctx bounds lock waits and standalone statements, never a transaction that has begun.
@@ -160,7 +160,7 @@ added `receive.go`, `sessions.go` and `upgrade.go` (rulings 6 to 8).
 4. A timeout keeps error code `internal`, retryable; the MCP contract gains no code.
 5. MCP `register`, `migrate` and the TUI's periodic reads are not wired.
 
-Agent rulings from the whole-branch review (controller, 2026-12-14; not human decisions; pending Eric):
+Rulings from the whole-branch review (controller, 2026-12-14; confirmed by Eric 2026-12-14):
 
 6. A ctx already done (or ending) during a public method's first `QueryRow` maps to the same "gave up
    waiting" error: `auth` and `OpenContext`'s `ensureDefaults` path apply `waitErr`. This amends Design 4 for

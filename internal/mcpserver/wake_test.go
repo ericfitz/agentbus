@@ -35,6 +35,8 @@ func shortWakeTiming() codexwake.Timing {
 		BackoffMin: 10 * time.Millisecond, BackoffMax: 40 * time.Millisecond,
 		QueueBackoffMin: 30 * time.Millisecond, QueueBackoffMax: 120 * time.Millisecond,
 		MaxWakes: 3,
+		// High, so tests that take more than three wakes are not capped (#84).
+		MaxHeadlessWakes: 1000,
 	}
 }
 

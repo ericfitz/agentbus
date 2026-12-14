@@ -19,21 +19,25 @@ type Timing struct {
 	Settle, Poll, WokenPoll, WokenGrace time.Duration
 	BackoffMin, BackoffMax              time.Duration // daemon connection
 	QueueBackoffMin, QueueBackoffMax    time.Duration // failed commands
-	MaxWakes                            int
+	MaxWakes                            int           // loop guard: wakes without a receive
+	// MaxHeadlessWakes caps wakes in a row without a human prompt; a receive
+	// does not reset it.
+	MaxHeadlessWakes int
 }
 
 // DefaultTiming returns the production delays.
 func DefaultTiming() Timing {
 	return Timing{
-		Settle:          2 * time.Second,
-		Poll:            5 * time.Second,
-		WokenPoll:       time.Second,
-		WokenGrace:      30 * time.Second,
-		BackoffMin:      time.Second,
-		BackoffMax:      time.Minute,
-		QueueBackoffMin: 5 * time.Second,
-		QueueBackoffMax: 10 * time.Minute,
-		MaxWakes:        3,
+		Settle:           2 * time.Second,
+		Poll:             5 * time.Second,
+		WokenPoll:        time.Second,
+		WokenGrace:       30 * time.Second,
+		BackoffMin:       time.Second,
+		BackoffMax:       time.Minute,
+		QueueBackoffMin:  5 * time.Second,
+		QueueBackoffMax:  10 * time.Minute,
+		MaxWakes:         3,
+		MaxHeadlessWakes: 3,
 	}
 }
 
@@ -56,6 +60,9 @@ func (t Timing) withDefaults() Timing {
 	if t.MaxWakes <= 0 {
 		t.MaxWakes = def.MaxWakes
 	}
+	if t.MaxHeadlessWakes <= 0 {
+		t.MaxHeadlessWakes = def.MaxHeadlessWakes
+	}
 	return t
 }
 
@@ -69,8 +76,12 @@ type Deps struct {
 	// from ever returning.
 	Wait   func(ctx context.Context) error
 	Prompt func() string // the turn text now, or "" for "do not wake now"
-	Log    *slog.Logger
-	Timing Timing
+	// HumanTurn reports once that a human typed a prompt since it last said so
+	// (and consumes that signal). Nil means never. The bridge calls it only
+	// after Prompt returned text, so only the identity's owner consumes it.
+	HumanTurn func() bool
+	Log       *slog.Logger
+	Timing    Timing
 }
 
 // Bridge wakes an idle Codex thread with `codex queue`. Create it with New
@@ -89,6 +100,10 @@ type Bridge struct {
 	// cmdBackoff is the delay after the next failed command. It lives here,
 	// not in a session, so a reconnect does not reset the doubling.
 	cmdBackoff time.Duration
+
+	// headless counts wakes since the last human turn. Run's goroutine only;
+	// it lives here so a reconnect keeps it, and NoteReceive leaves it alone.
+	headless int
 }
 
 // New returns a Bridge. A zero Timing means DefaultTiming.
@@ -381,6 +396,9 @@ func (b *Bridge) evaluate(ctx context.Context, c *Client, q Queuer) (nextStep, e
 		if text == "" {
 			return nextArm, b.pause(ctx, c, b.t.Poll, false)
 		}
+		if b.headlessCapped() {
+			return nextArm, b.pause(ctx, c, b.t.Poll, false)
+		}
 		// Decision 7: only a thread the daemon lists as loaded.
 		listed, err := b.listed(ctx, c)
 		if err != nil {
@@ -431,6 +449,26 @@ func (b *Bridge) evaluate(ctx context.Context, c *Client, q Queuer) (nextStep, e
 			return 0, err
 		}
 	}
+}
+
+// headlessCapped consumes a human-turn signal (resetting the count) and
+// reports whether the cap now withholds the wake, logging each change once.
+func (b *Bridge) headlessCapped() bool {
+	if b.d.HumanTurn != nil && b.d.HumanTurn() {
+		b.headless = 0
+		if b.flags["cap"] {
+			b.clear("cap")
+			b.l.Info("codex headless wake cap cleared", "as", b.d.As)
+		}
+	}
+	if b.headless < b.t.MaxHeadlessWakes {
+		return false
+	}
+	if b.set("cap") {
+		b.l.Warn("codex headless wake cap reached; not waking until a prompt is typed",
+			"as", b.d.As, "wakes", b.headless)
+	}
+	return true
 }
 
 // fire runs the command and handles its result.
@@ -487,8 +525,10 @@ func (b *Bridge) failed(ctx context.Context, c *Client) (nextStep, error) {
 	return nextArm, b.pause(ctx, c, d, false)
 }
 
-// counted counts one wake and trips the loop guard at MaxWakes.
+// counted counts one wake: it trips the loop guard at MaxWakes and adds to
+// the headless count.
 func (b *Bridge) counted() {
+	b.headless++
 	if b.wakes.Add(1) >= int64(b.t.MaxWakes) && b.set("guard") {
 		b.l.Warn("codex wake loop guard tripped; waiting for the agent to receive",
 			"as", b.d.As, "wakes", b.t.MaxWakes)

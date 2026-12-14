@@ -22,6 +22,9 @@ var testTiming = Timing{
 	BackoffMin: 10 * time.Millisecond, BackoffMax: 40 * time.Millisecond,
 	QueueBackoffMin: 30 * time.Millisecond, QueueBackoffMax: 120 * time.Millisecond,
 	MaxWakes: 3,
+	// High, so tests that take more than three wakes are not capped. The
+	// headless cap tests set their own.
+	MaxHeadlessWakes: 1000,
 }
 
 const never = 10 * 20 * time.Millisecond // 10 x Settle
@@ -147,6 +150,8 @@ type rigOpts struct {
 	threadID string
 	find     func(ctx context.Context) (Queuer, error)
 	timing   Timing
+	// humanTurn is Deps.HumanTurn; nil leaves it unset.
+	humanTurn func() bool
 }
 
 func newRig(t *testing.T, o rigOpts) *rig {
@@ -213,8 +218,9 @@ func newRig(t *testing.T, o rigOpts) *rig {
 			}
 			return ""
 		},
-		Log:    slog.New(r.log),
-		Timing: o.timing,
+		HumanTurn: o.humanTurn,
+		Log:       slog.New(r.log),
+		Timing:    o.timing,
 	})
 	t.Cleanup(func() { r.stop() })
 	return r
@@ -806,7 +812,7 @@ func TestTimingDefaults(t *testing.T) {
 	if got := (Timing{}).withDefaults(); got != def {
 		t.Fatalf("zero Timing = %+v, want defaults", got)
 	}
-	got := Timing{Settle: 5 * time.Millisecond, Poll: -1, MaxWakes: -2}.withDefaults()
+	got := Timing{Settle: 5 * time.Millisecond, Poll: -1, MaxWakes: -2, MaxHeadlessWakes: -1}.withDefaults()
 	want := def
 	want.Settle = 5 * time.Millisecond
 	if got != want {
@@ -819,6 +825,20 @@ func TestTimingDefaults(t *testing.T) {
 	b := New(Deps{ThreadID: tid, Find: func(context.Context) (Queuer, error) { return nil, errors.New("x") }})
 	if got := b.Run(context.Background()); got != "codex lookup failed" {
 		t.Fatalf("Run = %q", got)
+	}
+}
+
+func TestTimingDefaultMaxHeadlessWakes(t *testing.T) {
+	if got := DefaultTiming().MaxHeadlessWakes; got != 3 {
+		t.Fatalf("default MaxHeadlessWakes = %d, want 3", got)
+	}
+	for _, v := range []int{0, -1} {
+		if got := (Timing{MaxHeadlessWakes: v}).withDefaults().MaxHeadlessWakes; got != 3 {
+			t.Fatalf("MaxHeadlessWakes %d became %d, want 3", v, got)
+		}
+	}
+	if got := (Timing{MaxHeadlessWakes: 7}).withDefaults().MaxHeadlessWakes; got != 7 {
+		t.Fatalf("MaxHeadlessWakes 7 became %d", got)
 	}
 }
 
@@ -899,4 +919,157 @@ func TestThreadReadErrorMidSessionRechecks(t *testing.T) {
 	}
 	r.d.FailRead(nil)
 	eventually(t, "a wake", r.calls(1))
+}
+
+// capTiming is testTiming with a headless cap of n.
+func capTiming(n int) Timing {
+	t := testTiming
+	t.MaxHeadlessWakes = n
+	return t
+}
+
+// wakeAndReceive waits for call number n, then reports a receive so that the
+// loop guard never trips and only the headless cap is in play.
+func wakeAndReceive(t *testing.T, r *rig, n int) {
+	t.Helper()
+	eventually(t, fmt.Sprintf("wake %d", n), r.calls(n))
+	r.b.NoteReceive()
+}
+
+// humanTurns is a HumanTurn double: it reports true once per take() and
+// counts its calls.
+type humanTurns struct {
+	pending atomic.Int64
+	calls   atomic.Int64
+}
+
+func (h *humanTurns) take() { h.pending.Add(1) }
+
+func (h *humanTurns) fn() bool {
+	h.calls.Add(1)
+	for {
+		n := h.pending.Load()
+		if n <= 0 {
+			return false
+		}
+		if h.pending.CompareAndSwap(n, n-1) {
+			return true
+		}
+	}
+}
+
+func TestHeadlessCapStopsAtMax(t *testing.T) {
+	h := &humanTurns{}
+	r := newRig(t, rigOpts{timing: capTiming(2), humanTurn: h.fn})
+	r.q.leave = true
+	r.start()
+	r.pending.Store(1)
+	wakeAndReceive(t, r, 1)
+	wakeAndReceive(t, r, 2)
+	r.noMoreThan(t, 2)
+	if n := r.log.count(slog.LevelWarn, "headless wake cap reached"); n != 1 {
+		t.Fatalf("cap warnings = %d, want 1", n)
+	}
+	r.b.NoteReceive() // a receive does not reset the headless count
+	r.noMoreThan(t, 2)
+	if n := r.log.count(slog.LevelWarn, "headless wake cap reached"); n != 1 {
+		t.Fatalf("cap warnings after a receive = %d, want 1", n)
+	}
+	if n := h.calls.Load(); n > 30 {
+		t.Fatalf("HumanTurn called %d times while capped: the bridge is busy-looping", n)
+	}
+}
+
+func TestHeadlessCapHumanTurnResets(t *testing.T) {
+	h := &humanTurns{}
+	r := newRig(t, rigOpts{timing: capTiming(2), humanTurn: h.fn})
+	r.q.leave = true
+	r.start()
+	r.pending.Store(1)
+	wakeAndReceive(t, r, 1)
+	wakeAndReceive(t, r, 2)
+	r.noMoreThan(t, 2)
+	h.take()
+	wakeAndReceive(t, r, 3)
+	if n := r.log.count(slog.LevelInfo, "headless wake cap cleared"); n != 1 {
+		t.Fatalf("cap cleared logs = %d, want 1", n)
+	}
+	wakeAndReceive(t, r, 4)
+	r.noMoreThan(t, 4)
+	if n := r.log.count(slog.LevelWarn, "headless wake cap reached"); n != 2 {
+		t.Fatalf("cap warnings = %d, want 2", n)
+	}
+}
+
+func TestHeadlessCapMarkerBeforeFirstWake(t *testing.T) {
+	h := &humanTurns{}
+	h.take()
+	r := newRig(t, rigOpts{timing: capTiming(2), humanTurn: h.fn})
+	r.q.leave = true
+	r.start()
+	r.pending.Store(1)
+	wakeAndReceive(t, r, 1)
+	wakeAndReceive(t, r, 2)
+	r.noMoreThan(t, 2)
+	if n := r.log.count(slog.LevelInfo, "headless wake cap cleared"); n != 0 {
+		t.Fatalf("cap cleared logs = %d, want 0 (it was never capped)", n)
+	}
+}
+
+func TestHeadlessCapNilHumanTurn(t *testing.T) {
+	r := newRig(t, rigOpts{timing: capTiming(2)})
+	r.q.leave = true
+	r.start()
+	r.pending.Store(1)
+	wakeAndReceive(t, r, 1)
+	wakeAndReceive(t, r, 2)
+	r.noMoreThan(t, 2)
+	if n := r.log.count(slog.LevelWarn, "headless wake cap reached"); n != 1 {
+		t.Fatalf("cap warnings = %d, want 1", n)
+	}
+}
+
+func TestHeadlessCapSurvivesReconnect(t *testing.T) {
+	r := newRig(t, rigOpts{timing: capTiming(2)})
+	r.q.leave = true
+	r.start()
+	r.pending.Store(1)
+	wakeAndReceive(t, r, 1)
+	wakeAndReceive(t, r, 2)
+	r.d.DropConnections()
+	eventually(t, "a second connection", func() bool { return r.d.Connections() >= 2 })
+	r.noMoreThan(t, 2)
+}
+
+func TestHeadlessCapCountsUnknownOutcome(t *testing.T) {
+	r := newRig(t, rigOpts{timing: capTiming(2)})
+	r.q.leave = true
+	r.q.fn = func(context.Context, int) (Result, error) {
+		return Result{Outcome: OutcomeUnknown, ExitCode: -1}, nil
+	}
+	r.start()
+	r.pending.Store(1)
+	wakeAndReceive(t, r, 1)
+	wakeAndReceive(t, r, 2)
+	r.noMoreThan(t, 2)
+	if n := r.log.count(slog.LevelWarn, "headless wake cap reached"); n != 1 {
+		t.Fatalf("cap warnings = %d, want 1", n)
+	}
+}
+
+func TestHeadlessCapNotConsumedWhenPromptEmpty(t *testing.T) {
+	h := &humanTurns{}
+	h.take()
+	r := newRig(t, rigOpts{timing: capTiming(2), humanTurn: h.fn})
+	r.start()
+	r.pending.Store(1)
+	<-r.waitRet
+	r.pending.Store(0) // Prompt() is "": this process does not own the identity
+	r.noMoreThan(t, 0)
+	if n := h.calls.Load(); n != 0 {
+		t.Fatalf("HumanTurn called %d times with an empty prompt, want 0", n)
+	}
+	if h.pending.Load() != 1 {
+		t.Fatal("the marker was consumed")
+	}
 }

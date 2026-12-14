@@ -518,8 +518,12 @@ func TestWokenGraceEndsEarlyOnActiveThenIdle(t *testing.T) {
 	r.start()
 	r.pending.Store(1)
 	eventually(t, "first wake", r.calls(1))
-	eventually(t, "a read of the active thread", func() bool {
-		return int64(len(r.d.Requests("thread/read"))) > r.q.readsAtActive.Load()
+	// The call is recorded before it makes the thread active; wait for its end.
+	eventually(t, "the first Queue call to end", func() bool { return !r.q.snapshot()[0].end.IsZero() })
+	// Two reads: the first may still be unanswered when the test sees it, and
+	// answering it after SetStatus(idle) would hide the active status.
+	eventually(t, "two reads of the active thread", func() bool {
+		return int64(len(r.d.Requests("thread/read"))) >= r.q.readsAtActive.Load()+2
 	})
 	r.d.SetStatus(tid, "idle")
 	eventually(t, "second wake", r.calls(2))

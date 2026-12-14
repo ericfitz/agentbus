@@ -57,8 +57,9 @@ END;`
 // TestMigrateV1DropsMessagesBytes (ADR 0006 item 4): opening a schema
 // version 1 database rebuilds messages without bytes in one transaction,
 // keeps every row and FTS entry, carries the AUTOINCREMENT counter over,
-// and stamps user_version 2. Row 1's embedding is dropped by the chain
-// because foldRefs changes its content.
+// and runs the whole chain to the current schema version in that one
+// transaction (not just to user_version 2). Row 1's embedding is dropped by
+// the chain because foldRefs changes its content.
 func TestMigrateV1DropsMessagesBytes(t *testing.T) {
 	// Row 1 carries refs (a path with a space, a URL with non-ASCII and a
 	// query string) so the v11 fold is proven through the messages_v2 and

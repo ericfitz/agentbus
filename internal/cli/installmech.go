@@ -109,9 +109,9 @@ func CurrentInstall() InstallMechanism {
 	return currentInstall(runtime.GOOS, exe, home, os.Getenv, filepath.EvalSymlinks)
 }
 
-// currentInstall resolves symlinks in exe, home, AGENTBUS_INSTALL_DIR and LocalAppData with
-// eval (a path that cannot be resolved keeps its given form) so that a
-// symlinked home or install directory still matches.
+// currentInstall resolves symlinks in exe, home, AGENTBUS_INSTALL_DIR and
+// LocalAppData with eval (a path that cannot be resolved keeps its given
+// form) so that a symlinked home or install directory still matches.
 func currentInstall(goos, exe, home string, getenv func(string) string, eval func(string) (string, error)) InstallMechanism {
 	resolve := func(p string) string {
 		if p == "" {

@@ -30,6 +30,10 @@ func OpenDrainControl(cfg config.Config) (*DrainControl, error) {
 	if err != nil {
 		return nil, err
 	}
+	// The DSN carries _pragma=journal_mode(WAL), applied on every connection.
+	// This path assumes the file is already in WAL mode (a full Open of any
+	// build set it, and the mode is persistent in the file), so the pragma is
+	// a no-op here; on a database that is not in WAL mode it would convert it.
 	// Opening a missing file creates it, so check first.
 	path, err := dsnFilePath(dsn)
 	if err != nil {

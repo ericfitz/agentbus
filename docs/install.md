@@ -152,8 +152,8 @@ Maintainers cut a release with `release/release.sh <tag>
 --windows-signing=on|off` (a stable `vX.Y.Z` tag that is already pushed; the
 flag is required, see [release-signing.md](release-signing.md)): macOS is
 built and notarized locally, the other archives come from the `release-build`
-workflow, and the release is a draft until `SHA256SUMS` is signed. The script needs an authenticated `gh` that can
-verify attestations, and `.github/workflows/release-build.yml` must be on the
+workflow, and the release is a draft until `SHA256SUMS` is signed. The script
+needs an authenticated `gh` that can verify attestations, and `.github/workflows/release-build.yml` must be on the
 default branch and in the tag, because `gh workflow run --ref <tag>` only
 dispatches a workflow the default branch knows. The workflow builds and runs
 each Windows zip's binary on a native Windows runner. `--no-publish` stops with

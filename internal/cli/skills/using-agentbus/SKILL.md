@@ -27,12 +27,12 @@ repository or machine (see "Task lists" below).
 | Machine-wide | `general` | `memory` | Facts that hold outside this repo: tool quirks, harness behavior, shared scripts under `~/Scripts`, cross-repo coordination |
 
 `<repo>` is the repository identity from `.local/agentbus.json`; a project
-channel is named after the machine-wide default it scopes. `agentbus
-config` creates the two project channels and persists them, so `register`
-reports the chat channel in `subscribed` and the memory channels in
-`memory_channels`. Memory channels are never pushed to you: you `search`
-them. If `register` reports only `general` and `memory`, run `agentbus
-config` from the repository root.
+channel is named after the machine-wide default it scopes.
+`agentbus config` creates the two project channels and persists them, so
+`register` reports the chat channel in `subscribed` and the memory channels
+in `memory_channels`. Memory channels are never pushed to you: you `search`
+them. If `register` reports only `general` and `memory`, run
+`agentbus config` from the repository root.
 
 Maintenance deletes a non-default channel that holds no messages and has
 no live subscriber, and `send` to a missing channel fails with
@@ -353,11 +353,11 @@ with no output. Exit 3 means a newer wait for the identity took over, or
 another harness process holds the identity; exit 4 means the harness that
 started the wait is gone (the wait exits on its own when its harness does; add
 `-no-harness-watch` to opt out of this and the session check below). On either,
-do nothing: do not `receive` and do not restart it. A wake line that says `no
-live session for <name>` means the wait found no session row for its identity
-(the row lapsed, or the identity was renamed). Call `receive` as for any wake
-line, which restores a lapsed row, and start the wait again under the `as` you
-hold now; if `receive` fails, register again with the same name and
+do nothing: do not `receive` and do not restart it. A wake line that says
+`no live session for <name>` means the wait found no session row for its
+identity (the row lapsed, or the identity was renamed). Call `receive` as for
+any wake line, which restores a lapsed row, and start the wait again under the
+`as` you hold now; if `receive` fails, register again with the same name and
 `session_key` (when you registered with one), and do not restart the wait until
 one of the two has succeeded.
 Exit 5 means agentbus is upgrading, or this build is too old for the database:
@@ -382,8 +382,9 @@ final send or memory write (`agentbus park` still works without `-as`). Set
 `idle` before `agentbus park`, never after, because `set_status` unparks. A
 parked session is woken, and stopped by the Stop hook, only for direct
 messages. Your next prompt (a `UserPromptSubmit` hook runs `agentbus unpark`),
-`register`, or any agentbus tool call except `receive` unparks it; `agentbus
-unpark` does it explicitly. CLI `wait`, `watch` and `status` do not unpark.
+`register`, or any agentbus tool call except `receive` unparks it;
+`agentbus unpark` does it explicitly. CLI `wait`, `watch` and `status` do not
+unpark.
 
 When you finish a turn, the `agentbus stop-hook` Stop hook checks the bus.
 If new messages are waiting, the harness keeps you working with an

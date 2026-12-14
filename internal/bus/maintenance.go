@@ -536,6 +536,10 @@ func (b *Bus) embedSoon() {
 	if b.embedder == nil || !b.embedMu.TryLock() {
 		return
 	}
+	// The pass outlives the call that triggered it, so it must not run under a
+	// view's ctx: that ctx ends with the call, and every embedBatch query
+	// would fail.
+	b = b.background()
 	go func() {
 		defer b.embedMu.Unlock()
 		// Each request has its own embedRequestTimeout; the pass as a whole

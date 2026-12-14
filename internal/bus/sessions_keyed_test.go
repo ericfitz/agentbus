@@ -505,7 +505,7 @@ func TestClearOnNewKeyWithTwoConversations(t *testing.T) {
 func TestHeartbeatSkipsOrphanBindings(t *testing.T) {
 	b := newTestBus(t)
 	old := b.nowMs() - int64(b.cfg.CursorIdleHours+1)*3_600_000
-	mustExec(t, b.db, "INSERT INTO session_bindings(session_key,sender,owner,binding_epoch,updated_at) VALUES('orphan','Gone',?,1,?)", b.owner, old)
+	mustExec(t, b.sqldb, "INSERT INTO session_bindings(session_key,sender,owner,binding_epoch,updated_at) VALUES('orphan','Gone',?,1,?)", b.owner, old)
 	if err := b.Heartbeat(); err != nil {
 		t.Fatal(err)
 	}
@@ -524,7 +524,7 @@ func TestKeylessRegisterWithKeyedAndKeylessRow(t *testing.T) {
 	b := newTestBus(t)
 	keyed(t, b, "repo", "A")
 	now := b.nowMs()
-	mustExec(t, b.db, "INSERT INTO sessions(sender,context,owner,heartbeat,registered_at) VALUES('plain','c',?,?,?)", b.owner, now, now)
+	mustExec(t, b.sqldb, "INSERT INTO sessions(sender,context,owner,heartbeat,registered_at) VALUES('plain','c',?,?,?)", b.owner, now, now)
 	for _, rename := range []bool{false, true} {
 		_, err := b.RegisterWithClient("other", "", "c", true, rename, "", "")
 		if errCode(err) != "validation" || err == nil || !strings.Contains(err.Error(), "this process holds 2 conversations (plain, repo)") {
@@ -560,7 +560,7 @@ func TestHeartbeatRefreshesBindingOfRestoredRow(t *testing.T) {
 	b := newTestBus(t)
 	keyed(t, b, "repo", "K1")
 	old := b.nowMs() - 2*3_600_000
-	mustExec(t, b.db, "UPDATE session_bindings SET updated_at=? WHERE session_key='K1'", old)
+	mustExec(t, b.sqldb, "UPDATE session_bindings SET updated_at=? WHERE session_key='K1'", old)
 	sleepSweep(t, b)
 	if err := b.Heartbeat(); err != nil {
 		t.Fatal(err)

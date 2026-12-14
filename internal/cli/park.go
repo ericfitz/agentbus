@@ -4,7 +4,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"log/slog"
 	"strings"
 	"time"
 
@@ -30,11 +29,11 @@ func parkIdentity(b *bus.Bus, as, cwd string, warn io.Writer) string {
 // wake it until an unpark. Parking a parked session succeeds. Without as it
 // parks the session this process runs for, or fails with ErrNoIdentity.
 func Park(cfg config.Config, as, cwd string, out, warn io.Writer) error {
-	b, err := bus.Open(cfg, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	b, done, err := hookBus(cfg)
 	if err != nil {
 		return err
 	}
-	defer func() { _ = b.Close() }()
+	defer done()
 	name := parkIdentity(b, as, cwd, warn)
 	if name == "" {
 		return ErrNoIdentity
@@ -65,11 +64,11 @@ func UnparkHook(cfg config.Config, as string, hi HookInput, cwd string, warn io.
 	if isWakePrompt(hi.Prompt) {
 		return // the Codex wake bridge's own turn: a park survives it (#77)
 	}
-	b, err := bus.Open(cfg, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	b, done, err := hookBus(cfg)
 	if err != nil {
 		return
 	}
-	defer func() { _ = b.Close() }()
+	defer done()
 	name := as
 	if name == "" {
 		name = hookSessionIdentity(b, hi, cwd, warn)

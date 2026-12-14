@@ -2,6 +2,7 @@
 package cli
 
 import (
+	"context"
 	"fmt"
 	"io"
 	"log/slog"
@@ -9,6 +10,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"time"
 
 	"github.com/ericfitz/agentbus/internal/bus"
 	"github.com/ericfitz/agentbus/internal/config"
@@ -35,8 +37,27 @@ func identity(cfg *config.Config, cwd string, out, warn io.Writer) error {
 	return IdentityHook(cfg, HookInput{}, cwd, out, warn)
 }
 
-// openHookBus opens the bus for IdentityHook. Tests replace it to count opens.
-var openHookBus = bus.Open
+// openHookBus opens the bus for every hook. Tests replace it to count opens.
+var openHookBus = bus.OpenContext
+
+// hookBusWait is the one deadline a hook has, from opening the bus to its last
+// call (#79). A hook that gives up fails open: it prints the error on stderr
+// as it does for any other bus error.
+var hookBusWait = 3 * time.Second
+
+// hookBus opens the bus for a hook and returns it bound to the hook's
+// deadline. done closes the bus, then ends the deadline; call it once, usually
+// deferred. The returned bus is a view, whose Close does nothing, so done
+// closes the base bus itself.
+func hookBus(cfg config.Config) (b *bus.Bus, done func(), err error) {
+	ctx, cancel := context.WithTimeout(context.Background(), hookBusWait)
+	base, err := openHookBus(ctx, cfg, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	if err != nil {
+		cancel()
+		return nil, nil, err
+	}
+	return base.WithContext(ctx), func() { _ = base.Close(); cancel() }, nil
+}
 
 // upgradeHookLine is what a SessionStart hook prints, in place of the
 // registration instruction, while a drain refuses new sessions.
@@ -67,7 +88,7 @@ func IdentityHook(cfg *config.Config, hi HookInput, cwd string, out, warn io.Wri
 		_, err := fmt.Fprint(out, identityLine(IdentityName(cwd, warn)))
 		return err
 	}
-	b, err := openHookBus(*cfg, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	b, done, err := hookBus(*cfg)
 	if err != nil {
 		// Say why the hook is degrading (for example a malformed key file),
 		// then fall back to the cwd name.
@@ -75,7 +96,7 @@ func IdentityHook(cfg *config.Config, hi HookInput, cwd string, out, warn io.Wri
 		_, err := fmt.Fprint(out, identityLine(IdentityName(cwd, warn)))
 		return err
 	}
-	defer func() { _ = b.Close() }()
+	defer done()
 	h, herr := findHarness()
 	if herr != nil {
 		// A zero Ref matches no participant's harness, so during a drain a

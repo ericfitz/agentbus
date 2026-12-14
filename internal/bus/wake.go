@@ -1,7 +1,6 @@
 package bus
 
 import (
-	"database/sql"
 	"fmt"
 	"time"
 )
@@ -59,7 +58,7 @@ func recordWake(q execQuerier, slept, woke int64) error {
 	if slept <= 0 || slept > woke {
 		return internal(fmt.Errorf("invalid wake pair slept=%d woke=%d", slept, woke))
 	}
-	if db, ok := q.(*sql.DB); ok {
+	if db, ok := q.(ctxDB); ok {
 		tx, err := db.Begin()
 		if err != nil {
 			return internal(err)
@@ -108,7 +107,7 @@ func (b *Bus) noteClock(q execQuerier) error {
 	if err := recordWake(q, slept, woke); err != nil {
 		return err
 	}
-	if _, ok := q.(*sql.DB); ok {
+	if _, ok := q.(ctxDB); ok {
 		b.clockMu.Lock()
 		if c.pendSlept == slept && c.pendWoke == woke {
 			c.pendSlept, c.pendWoke = 0, 0

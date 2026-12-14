@@ -1,8 +1,10 @@
 package tui
 
 import (
+	"database/sql"
 	"io"
 	"log/slog"
+	"strings"
 	"testing"
 	"time"
 
@@ -153,5 +155,121 @@ func TestTUIClientWithoutEndpointTicks(t *testing.T) {
 			t.Fatalf("a ticking TUI never took the lease: %+v", st.Maintenance)
 		}
 		time.Sleep(50 * time.Millisecond)
+	}
+}
+
+// holdWriteLock takes the database's write lock on a second connection (not
+// the bus's pool) and returns the release function.
+func holdWriteLock(t *testing.T, cfg config.Config) func() {
+	t.Helper()
+	dsn, err := bus.SQLiteDSN(cfg.DataDirectory)
+	if err != nil {
+		t.Fatal(err)
+	}
+	db, err := sql.Open("sqlite", dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tx, err := db.Begin() // _txlock=immediate takes the write lock now
+	if err != nil {
+		t.Fatal(err)
+	}
+	var once bool
+	release := func() {
+		if once {
+			return
+		}
+		once = true
+		_ = tx.Rollback()
+		_ = db.Close()
+	}
+	t.Cleanup(release)
+	return release
+}
+
+func TestDeleteChannelGivesUpOnHeldLock(t *testing.T) {
+	f := newFixture(t)
+	old := actionWait
+	actionWait = 100 * time.Millisecond
+	t.Cleanup(func() { actionWait = old })
+	f.moveTo(t, "dev")
+	f.key("esc")
+	f.key("d")
+	release := holdWriteLock(t, f.c.cfg)
+	start := time.Now()
+	f.key("y")
+	if d := time.Since(start); d > time.Second {
+		t.Fatalf("confirm key took %v", d)
+	}
+	if !strings.HasPrefix(f.m.toast, "delete: internal: gave up waiting for the agentbus database") {
+		t.Fatalf("toast = %q", f.m.toast)
+	}
+	release()
+	if !f.c.isSubscribed("dev") {
+		t.Fatal("dev no longer subscribed")
+	}
+	inRail := false
+	for _, c := range f.m.channels {
+		inRail = inRail || c.Name == "dev"
+	}
+	if !inRail {
+		t.Fatal("dev not listed in the rail")
+	}
+	chans, err := f.ab.ListChannels(f.sam)
+	if err != nil {
+		t.Fatal(err)
+	}
+	onBus := false
+	for _, c := range chans {
+		onBus = onBus || c.Name == "dev"
+	}
+	if !onBus {
+		t.Fatal("dev deleted on the bus")
+	}
+}
+
+func TestSendToastOnHeldLock(t *testing.T) {
+	f := newFixture(t)
+	old := actionWait
+	actionWait = 100 * time.Millisecond
+	t.Cleanup(func() { actionWait = old })
+	release := holdWriteLock(t, f.c.cfg)
+	f.key("ship it")
+	start := time.Now()
+	f.key("enter")
+	if d := time.Since(start); d > time.Second {
+		t.Fatalf("send took %v", d)
+	}
+	if !strings.HasPrefix(f.m.toast, "send: internal: gave up waiting") {
+		t.Fatalf("toast = %q", f.m.toast)
+	}
+	release()
+	f.receive(t)
+	if n := len(f.m.msgs["dev"]); n != 0 {
+		t.Fatalf("dev has %d messages after a given-up send", n)
+	}
+}
+
+// An automatic subscribe (the expiry resubscribe, a channel a status refresh
+// found) is not key-driven, so it is not bounded by actionWait: a lock held
+// past actionWait but released inside the busy budget must not drop it.
+func TestAutomaticSubscribeOutlastsActionWait(t *testing.T) {
+	f := newFixture(t)
+	old := actionWait
+	actionWait = 100 * time.Millisecond
+	t.Cleanup(func() { actionWait = old })
+	f.c.forget("dev") // as the expiry path does before resubscribing
+	release := holdWriteLock(t, f.c.cfg)
+	time.AfterFunc(400*time.Millisecond, release)
+	msg := f.m.subscribeCmd(bus.Channel{Name: "dev"}, "now")()
+	sm, ok := msg.(subscribedMsg)
+	if !ok {
+		t.Fatalf("msg = %T", msg)
+	}
+	if sm.err != nil {
+		t.Fatalf("automatic subscribe gave up: %v", sm.err)
+	}
+	if !f.c.isSubscribed("dev") {
+		t.Fatal("dev is not subscribed after the resubscribe")
 	}
 }

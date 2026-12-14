@@ -557,8 +557,17 @@ func (b *Bus) StartDrain(build string) (DrainStatus, bool, error) {
 	if err != nil {
 		return DrainStatus{}, false, err
 	}
-	st, err := b.DrainStatus()
+	st, err := b.trailingDrainStatus()
 	return st, started, err
+}
+
+// trailingDrainStatus is the status read that follows a committed drain
+// transaction. It runs on Background: the commit landed, so a deadline that
+// ends the view's wait here must not turn a drain that started (or was
+// canceled, or forced) into a reported failure. Every step is idempotent, so
+// a Background read is safe to wait out.
+func (b *Bus) trailingDrainStatus() (DrainStatus, error) {
+	return b.background().DrainStatus()
 }
 
 func (b *Bus) startDrain(build string) (bool, error) {
@@ -657,7 +666,7 @@ func (b *Bus) ForceDrain() (DrainStatus, error) {
 	case DrainFinal:
 		// already final: nothing to flip
 	}
-	return b.DrainStatus()
+	return b.trailingDrainStatus()
 }
 
 // CancelDrain returns any phase to none and clears FinalAt, so no process
@@ -670,7 +679,7 @@ func (b *Bus) CancelDrain() (st DrainStatus, canceled bool, err error) {
 	if err != nil {
 		return DrainStatus{}, false, err
 	}
-	st, err = b.DrainStatus()
+	st, err = b.trailingDrainStatus()
 	return st, canceled, err
 }
 

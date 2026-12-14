@@ -549,14 +549,17 @@ func newServer(exit context.Context, b *bus.Bus, cfg config.Config, log *slog.Lo
 		})
 	mcp.AddTool(s, &mcp.Tool{Name: "create_channel", Description: "Agentbus: create a named channel of kind ordinary or memory. Idempotent when the kind matches. A name prefixed general/, memory/, or tasks/ implies its kind; a task list is tasks/<effort>, created by whoever starts the effort. A project's chat and memory channels are general/<repo> and memory/<repo>. Maintenance deletes a non-default channel that holds no messages and has no live subscriber, and send does not recreate it, so create a channel right before its first send."},
 		func(ctx context.Context, req *mcp.CallToolRequest, in channelIn) (*mcp.CallToolResult, any, error) {
-			return result(b.CreateChannel(in.As, in.Name, in.Kind))
+			bv := b.WithContext(ctx) // a canceled call stops waiting for the write lock (#79)
+			return result(bv.CreateChannel(in.As, in.Name, in.Kind))
 		})
 	mcp.AddTool(s, &mcp.Tool{Name: "list_channels", Description: "Agentbus: list all channels with kind, message count (live messages; memories retired by maintenance are not counted), and latest sequence. Direct-message inboxes are not listed."},
 		func(ctx context.Context, req *mcp.CallToolRequest, in asIn) (*mcp.CallToolResult, any, error) {
-			return result(b.ListChannels(in.As))
+			bv := b.WithContext(ctx) // a canceled call stops waiting for the write lock (#79)
+			return result(bv.ListChannels(in.As))
 		})
 	mcp.AddTool(s, &mcp.Tool{Name: "subscribe", Description: "Agentbus: subscribe to a channel so receive returns its messages. from=now (default) starts at the current position; from=oldest starts at the oldest retained message. persistent=true also records the channel in this repository's .local/agentbus.json so register subscribes it in later sessions. Direct-message channels (dm/...) and memory channels are not accepted (memories are searched with search, never pushed; task lists tasks/... are fine). Or pass tags instead of channel: an AND set of 1-10 tags or prefix patterns (a tag ending in * matches every tag with that prefix: env:*, or area:* with change); matching messages from any chat channel you are not already subscribed to arrive through receive with matched_tags (the message's own tags, not your patterns), starting from now."},
 		func(ctx context.Context, req *mcp.CallToolRequest, in subscribeIn) (*mcp.CallToolResult, any, error) {
+			bv := b.WithContext(ctx) // a canceled call stops waiting for the write lock (#79)
 			if (in.Channel == "") == (len(in.Tags) == 0) {
 				return nil, nil, &bus.Error{Code: "validation", Message: "pass channel or tags, not both"}
 			}
@@ -571,7 +574,7 @@ func newServer(exit context.Context, b *bus.Bus, cfg config.Config, log *slog.Lo
 				}
 			}
 			if len(in.Tags) > 0 {
-				if err := b.SubscribeTags(in.As, in.Tags); err != nil {
+				if err := bv.SubscribeTags(in.As, in.Tags); err != nil {
 					return nil, nil, err
 				}
 				norm, _ := bus.NormalizeTagPatterns(in.Tags)
@@ -584,7 +587,7 @@ func newServer(exit context.Context, b *bus.Bus, cfg config.Config, log *slog.Lo
 				}
 				return result(out, nil)
 			}
-			if err := b.Subscribe(in.As, in.Channel, in.From); err != nil {
+			if err := bv.Subscribe(in.As, in.Channel, in.From); err != nil {
 				return nil, nil, err
 			}
 			out := map[string]any{"subscribed": in.Channel}
@@ -598,6 +601,7 @@ func newServer(exit context.Context, b *bus.Bus, cfg config.Config, log *slog.Lo
 		})
 	mcp.AddTool(s, &mcp.Tool{Name: "unsubscribe", Description: "Agentbus: unsubscribe from a channel and drop its cursor. persistent=true also removes the channel from this repository's .local/agentbus.json. Direct-message channels (dm/...) are not accepted. Or pass tags to drop that tag set, naming the same tags or patterns it was subscribed with."},
 		func(ctx context.Context, req *mcp.CallToolRequest, in unsubscribeIn) (*mcp.CallToolResult, any, error) {
+			bv := b.WithContext(ctx) // a canceled call stops waiting for the write lock (#79)
 			if (in.Channel == "") == (len(in.Tags) == 0) {
 				return nil, nil, &bus.Error{Code: "validation", Message: "pass channel or tags, not both"}
 			}
@@ -609,7 +613,7 @@ func newServer(exit context.Context, b *bus.Bus, cfg config.Config, log *slog.Lo
 				}
 			}
 			if len(in.Tags) > 0 {
-				if err := b.UnsubscribeTags(in.As, in.Tags); err != nil {
+				if err := bv.UnsubscribeTags(in.As, in.Tags); err != nil {
 					return nil, nil, err
 				}
 				norm, _ := bus.NormalizeTagPatterns(in.Tags)
@@ -622,7 +626,7 @@ func newServer(exit context.Context, b *bus.Bus, cfg config.Config, log *slog.Lo
 				}
 				return result(out, nil)
 			}
-			if err := b.Unsubscribe(in.As, in.Channel); err != nil {
+			if err := bv.Unsubscribe(in.As, in.Channel); err != nil {
 				return nil, nil, err
 			}
 			out := map[string]any{"unsubscribed": in.Channel}
@@ -636,7 +640,8 @@ func newServer(exit context.Context, b *bus.Bus, cfg config.Config, log *slog.Lo
 		})
 	mcp.AddTool(s, &mcp.Tool{Name: "send", Description: "Agentbus: send a message to a channel. On a memory channel this creates a memory and returns its memory_id. Use idempotency_key to make retries safe. To message one agent directly, set channel to dm/<name>, with a name from register's others or discover; answer a direct message by sending to dm/<its sender>, optionally with reply_to. Task lists (tasks/...) do not accept send; use the task tools. tags (up to 10, each 1-32 characters of a-z, 0-9 and -, with at most one : between other characters; stored lowercase; never *) label the message so other agents can follow, filter, and triage it without reading it: tag the activity (deployment, release), its outcome (started, succeeded, failed), what needs attention (blocked, needs-human, breaking), and the environment (env:prod, env:staging); a changed interface is change plus its area (area:api-schema, area:db-schema, area:config). Reuse the using-agentbus vocabulary and register's repo_tags before inventing a tag. subject is an optional one-line summary (at most 200 characters) shown as the message's title and matched by search; without one, readers see the first line of content."},
 		func(ctx context.Context, req *mcp.CallToolRequest, in sendIn) (*mcp.CallToolResult, any, error) {
-			return result(b.Send(in.As, in.SendInput))
+			bv := b.WithContext(ctx) // a canceled call stops waiting for the write lock (#79)
+			return result(bv.Send(in.As, in.SendInput))
 		})
 	mcp.AddTool(s, &mcp.Tool{Name: "receive", Description: "Agentbus: receive new messages on your subscribed channels. Pass ack with the batch token from your previous receive to acknowledge it; an unacknowledged batch is redelivered. wait_seconds (up to receive_max_wait_seconds) waits for messages when none are available; a larger value is rejected, and three consecutive empty waited receives return a polling error. To wait longer, run `agentbus wait` in a background shell instead of calling receive again. Messages delivered through a tag subscription carry matched_tags. tags/ in expired means your tag subscriptions lapsed from inactivity; re-subscribe with tags or re-register."},
 		func(ctx context.Context, req *mcp.CallToolRequest, in receiveIn) (*mcp.CallToolResult, any, error) {
@@ -651,6 +656,11 @@ func newServer(exit context.Context, b *bus.Bus, cfg config.Config, log *slog.Lo
 				}
 			}()
 			res, err := b.ReceiveContext(wctx, in.As, in.ReceiveInput)
+			if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+				// A bare ctx error would surface as a validation error
+				// (wrapSchemaErrorsInEnvelope); report it like every other give-up.
+				err = bus.GaveUpWaiting(err)
+			}
 			if err == nil {
 				wake.received(in.As) // only a successful receive clears the wake loop guard
 			}
@@ -658,11 +668,13 @@ func newServer(exit context.Context, b *bus.Bus, cfg config.Config, log *slog.Lo
 		})
 	mcp.AddTool(s, &mcp.Tool{Name: "history", Description: "Agentbus: read a channel's retained messages by sequence range without touching your cursor. tags filters to messages carrying all of the given tags; a tag ending in * matches every tag with that prefix (env:*)."},
 		func(ctx context.Context, req *mcp.CallToolRequest, in historyIn) (*mcp.CallToolResult, any, error) {
-			return result(b.History(in.As, in.Channel, in.Before, in.After, in.Count, in.Tags...))
+			bv := b.WithContext(ctx) // a canceled call stops waiting for the write lock (#79)
+			return result(bv.History(in.As, in.Channel, in.Before, in.After, in.Count, in.Tags...))
 		})
 	mcp.AddTool(s, &mcp.Tool{Name: "search", Description: "Agentbus: search messages, memories and tasks. mode=text matches words; mode=semantic ranks messages, memories and tasks by meaning; mode=both (default when embeddings are configured) fuses them. Filters: channel (searches that one channel, of any kind), kinds (memories, chat, tasks; default all; ignored when channel is set, but an unknown kind is still an error), sender, since, until (unix ms), thread (a seq), tags (all must match; a tag ending in * matches every tag with that prefix, env:*). query may be omitted when tags are given: the matches come back newest first. Unscoped searches include the direct messages you sent and received; tags finds, for example, every failed deployment. If no embedding endpoint is configured or it fails, semantic and both silently fall back to text results and the result carries semantic_unavailable=true. A word ending in `*` matches by prefix (`e159e8c*` finds the full commit hash). A hit on a memory flagged INCORRECT carries incorrect=true and ranks after every unflagged hit; verify it before relying on it. Memories retired by maintenance (served often but never reported USED, or flagged INCORRECT and left uncorrected) do not appear. Report the memories you relied on with memory_feedback."},
 		func(ctx context.Context, req *mcp.CallToolRequest, in searchIn) (*mcp.CallToolResult, any, error) {
-			res, err := b.Search(in.As, in.SearchInput)
+			bv := b.WithContext(ctx) // a canceled call stops waiting for the write lock (#79)
+			res, err := bv.Search(in.As, in.SearchInput)
 			// A search hit's accessed_at is touched here, once per call, not
 			// inside Bus.Search: the TUI's search overlay calls Search
 			// directly on the bus and must not touch it (ADR 0013).
@@ -681,7 +693,8 @@ func newServer(exit context.Context, b *bus.Bus, cfg config.Config, log *slog.Lo
 		})
 	mcp.AddTool(s, &mcp.Tool{Name: "get_memory", Description: "Agentbus: get the current revision of a memory by memory_id. If you rely on it, report USED with memory_feedback; if it is wrong, correct it with edit_memory or flag it INCORRECT. A memory flagged INCORRECT comes back with incorrect=true."},
 		func(ctx context.Context, req *mcp.CallToolRequest, in memoryIn) (*mcp.CallToolResult, any, error) {
-			msg, err := b.GetMemoryFlagged(in.As, in.ID)
+			bv := b.WithContext(ctx) // a canceled call stops waiting for the write lock (#79)
+			msg, err := bv.GetMemoryFlagged(in.As, in.ID)
 			if err == nil {
 				if terr := b.TouchMemoryAccess([]int64{in.ID}); terr != nil && log != nil {
 					b.WarnLimited("memory touch:"+bus.NormText(terr.Error()), "memory access touch failed", "err", terr)
@@ -691,54 +704,66 @@ func newServer(exit context.Context, b *bus.Bus, cfg config.Config, log *slog.Lo
 		})
 	mcp.AddTool(s, &mcp.Tool{Name: "edit_memory", Description: "Agentbus: replace a memory's content as a new revision. Last committed write wins; the result names the revision you replaced. tags replaces the memory's tags (same rule as send: up to 10, each 1-32 characters of a-z, 0-9 and -, with at most one : between other characters; stored lowercase); omit it to keep them. subject replaces the memory's subject; omit it to keep it, pass an empty string to clear it. Editing clears an INCORRECT flag."},
 		func(ctx context.Context, req *mcp.CallToolRequest, in editIn) (*mcp.CallToolResult, any, error) {
-			return result(b.EditMemory(in.As, in.EditInput))
+			bv := b.WithContext(ctx) // a canceled call stops waiting for the write lock (#79)
+			return result(bv.EditMemory(in.As, in.EditInput))
 		})
 	mcp.AddTool(s, &mcp.Tool{Name: "delete_memory", Description: "Agentbus: delete a memory by memory_id. Its content stops appearing in get, receive, and search."},
 		func(ctx context.Context, req *mcp.CallToolRequest, in deleteIn) (*mcp.CallToolResult, any, error) {
-			return result(map[string]any{"deleted": in.ID}, b.DeleteMemory(in.As, in.ID, in.IdempotencyKey))
+			bv := b.WithContext(ctx) // a canceled call stops waiting for the write lock (#79)
+			return result(map[string]any{"deleted": in.ID}, bv.DeleteMemory(in.As, in.ID, in.IdempotencyKey))
 		})
 	mcp.AddTool(s, &mcp.Tool{Name: "memory_feedback", Description: "Agentbus: report on memories you were served, in one call. items is 1 to 50 {memory_id, verdict} pairs. USED: you relied on the memory and it was right. INCORRECT: it is wrong and you do not know the right answer; when you do know it, correct the memory with edit_memory instead, which also clears the flag. Nothing is applied unless every item is valid; the error names each bad item. Task ids are not accepted."},
 		func(ctx context.Context, req *mcp.CallToolRequest, in feedbackIn) (*mcp.CallToolResult, any, error) {
-			return result(b.MemoryFeedback(in.As, in.Items))
+			bv := b.WithContext(ctx) // a canceled call stops waiting for the write lock (#79)
+			return result(bv.MemoryFeedback(in.As, in.Items))
 		})
 	mcp.AddTool(s, &mcp.Tool{Name: "discover", Description: "Agentbus: list live registered identities with their repository context."},
 		func(ctx context.Context, req *mcp.CallToolRequest, in asIn) (*mcp.CallToolResult, any, error) {
-			return result(b.Discover(in.As))
+			bv := b.WithContext(ctx) // a canceled call stops waiting for the write lock (#79)
+			return result(bv.Discover(in.As))
 		})
 	mcp.AddTool(s, &mcp.Tool{Name: "task_create", Description: "Agentbus: add a task to a task list (a memory channel named tasks/<name>; create one with create_channel kind=memory). New tasks are pending and unowned. parent nests it under an existing task in the same list; before or after (a sibling task id) places it, default last. blocked_by lists task ids in the same list that must complete first. One deliverable per task with an imperative subject; blocked_by only for real ordering dependencies, sibling order for priority."},
 		func(ctx context.Context, req *mcp.CallToolRequest, in taskCreateIn) (*mcp.CallToolResult, any, error) {
-			return result(b.TaskCreate(in.As, in.TaskCreateInput))
+			bv := b.WithContext(ctx) // a canceled call stops waiting for the write lock (#79)
+			return result(bv.TaskCreate(in.As, in.TaskCreateInput))
 		})
 	mcp.AddTool(s, &mcp.Tool{Name: "task_claim", Description: "Agentbus: claim a task: if it has no owner you become its owner and it becomes in_progress. Fails with conflict if someone else owns it or it is blocked. A task whose owner's session has ended, or whose lease ran out, counts as unowned. leased_until (unix ms UTC, optional) sets a lease; renew it by calling task_claim again with a later leased_until before it passes. Call task_list first; claim before starting work."},
 		func(ctx context.Context, req *mcp.CallToolRequest, in taskClaimIn) (*mcp.CallToolResult, any, error) {
-			return result(b.TaskClaim(in.As, in.TaskID, in.LeasedUntil, in.IdempotencyKey))
+			bv := b.WithContext(ctx) // a canceled call stops waiting for the write lock (#79)
+			return result(bv.TaskClaim(in.As, in.TaskID, in.LeasedUntil, in.IdempotencyKey))
 		})
 	mcp.AddTool(s, &mcp.Tool{Name: "task_release", Description: "Agentbus: release a task: clears the owner and lease and returns it to pending. Do this when you stop working on a task you have not completed."},
 		func(ctx context.Context, req *mcp.CallToolRequest, in taskReleaseIn) (*mcp.CallToolResult, any, error) {
-			return result(b.TaskRelease(in.As, in.TaskID, in.IdempotencyKey))
+			bv := b.WithContext(ctx) // a canceled call stops waiting for the write lock (#79)
+			return result(bv.TaskRelease(in.As, in.TaskID, in.IdempotencyKey))
 		})
 	mcp.AddTool(s, &mcp.Tool{Name: "task_update", Description: "Agentbus: change a task by id; only the fields you pass change. status is pending, in_progress, or completed. While a task is in_progress only its owner may change or delete it; force=true overrides that for anyone and is recorded. owner=<name> takes an unassigned task, or hands your own task to another registered identity (keeping its status); owner=\"\" clears the owner, parent=0 moves the task to the top level, leased_until=0 clears the lease (any other value must be in the future). before/after reorder among siblings. delete=true deletes a task that has no subtasks. To renew a lease use task_claim again: renewing through task_update after the lease has expired finds the task already returned to pending and changes nothing. An in_progress task always has an owner."},
 		func(ctx context.Context, req *mcp.CallToolRequest, in taskUpdateIn) (*mcp.CallToolResult, any, error) {
-			return result(b.TaskUpdate(in.As, in.TaskPatch))
+			bv := b.WithContext(ctx) // a canceled call stops waiting for the write lock (#79)
+			return result(bv.TaskUpdate(in.As, in.TaskPatch))
 		})
 	mcp.AddTool(s, &mcp.Tool{Name: "task_get", Description: "Agentbus: get one task in full, with blocked and open_blockers derived from its blocked_by tasks."},
 		func(ctx context.Context, req *mcp.CallToolRequest, in taskGetIn) (*mcp.CallToolResult, any, error) {
-			return result(b.TaskGet(in.As, in.TaskID))
+			bv := b.WithContext(ctx) // a canceled call stops waiting for the write lock (#79)
+			return result(bv.TaskGet(in.As, in.TaskID))
 		})
 	mcp.AddTool(s, &mcp.Tool{Name: "task_list", Description: "Agentbus: list a task list's tasks in order (each task followed by its subtasks; depth gives the nesting), without descriptions. Optional status and owner filters. Subscribe to the tasks/<name> channel to be told about changes through receive: you get each task's latest revision, not every intermediate one, and deletions are not delivered. Check it before starting work to see what is claimed or blocked."},
 		func(ctx context.Context, req *mcp.CallToolRequest, in taskListIn) (*mcp.CallToolResult, any, error) {
-			return result(b.TaskList(in.As, in.TaskListInput))
+			bv := b.WithContext(ctx) // a canceled call stops waiting for the write lock (#79)
+			return result(bv.TaskList(in.As, in.TaskListInput))
 		})
 	mcp.AddTool(s, &mcp.Tool{Name: "set_status", Description: "Agentbus: set your one-line status: what you are doing now. tag is one of idle, planning, implementing, reviewing, waiting, blocked, needs-human (offline is set by the bus when you have no live session). text: one line, 1-200 characters. problem: optional, one line, up to 200 characters; pass it with blocked or needs-human. Every call is a new revision; the bus keeps the last status_history_count. Subagents do not set a status."},
 		func(ctx context.Context, req *mcp.CallToolRequest, in setStatusIn) (*mcp.CallToolResult, any, error) {
-			return result(b.SetStatus(in.As, in.Tag, in.Text, in.Problem))
+			bv := b.WithContext(ctx) // a canceled call stops waiting for the write lock (#79)
+			return result(bv.SetStatus(in.As, in.Tag, in.Text, in.Problem))
 		})
 	mcp.AddTool(s, &mcp.Tool{Name: "status_history", Description: "Agentbus: an identity's last statuses, oldest first, and whether it is live."},
 		func(ctx context.Context, req *mcp.CallToolRequest, in statusHistoryIn) (*mcp.CallToolResult, any, error) {
-			if err := b.Authorize(in.As); err != nil {
+			bv := b.WithContext(ctx) // a canceled call stops waiting for the write lock (#79)
+			if err := bv.Authorize(in.As); err != nil {
 				return result(nil, err)
 			}
-			sts, live, err := b.StatusHistory(in.Name)
+			sts, live, err := bv.StatusHistory(in.Name)
 			if err != nil {
 				return result(nil, err)
 			}
@@ -821,7 +846,9 @@ func Run(ctx context.Context, cfg config.Config) error {
 // competes for the maintenance lease) and only the heartbeat runs. Both loops
 // exit promptly when ctx is canceled; the caller must wg.Wait() after
 // canceling ctx and before closing b, or an in-flight Heartbeat/Tick call
-// can run against a closed bus.
+// can run against a closed bus. b must be the base bus (from bus.Open), never
+// a view from WithContext: the loops outlive any one call and would stop
+// waiting for the write lock whenever a request's ctx ended.
 func StartBackgroundLoops(ctx context.Context, b *bus.Bus, cfg config.Config, log *slog.Logger, heartbeatEvery time.Duration, tick bool) *sync.WaitGroup {
 	var wg sync.WaitGroup
 	wg.Add(1)

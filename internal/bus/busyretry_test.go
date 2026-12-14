@@ -198,8 +198,8 @@ func TestBusyRetryStopsOnContext(t *testing.T) {
 	time.AfterFunc(20*time.Millisecond, cancel)
 	start := time.Now()
 	_, err := c.BeginTx(ctx, driver.TxOptions{})
-	if err != error(busyErr) {
-		t.Fatalf("err = %v, want the busy error", err)
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("err = %v, want context.Canceled", err)
 	}
 	if f.calls["begin"] != 1 {
 		t.Fatalf("inner calls = %d, want 1", f.calls["begin"])
@@ -239,7 +239,7 @@ func TestRetryConnKeepsDriverInterfaces(t *testing.T) {
 	if err := b.db.QueryRow("PRAGMA foreign_keys").Scan(&fk); err != nil || fk != 1 {
 		t.Fatalf("foreign_keys = %d, %v", fk, err)
 	}
-	if err := b.db.Ping(); err != nil {
+	if err := b.sqldb.Ping(); err != nil {
 		t.Fatal(err)
 	}
 }

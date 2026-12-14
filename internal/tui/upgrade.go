@@ -39,8 +39,10 @@ func (m *Model) openUpgrade() tea.Cmd {
 
 // drainCmd runs one drain call off the update loop.
 func (m *Model) drainCmd(call func(b *bus.Bus) (bus.DrainStatus, error)) tea.Cmd {
-	b := m.c.b
+	c := m.c
 	return func() tea.Msg {
+		b, cancel := c.acting()
+		defer cancel()
 		st, err := call(b)
 		return upgradeMsg{st: st, err: err}
 	}

@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
-	"log/slog"
 	"os"
 	"regexp"
 	"sort"
@@ -53,12 +52,12 @@ func stopHook(cfg config.Config, in io.Reader, out, warn io.Writer, emit func(ou
 	if hi.Cwd == "" {
 		hi.Cwd, _ = os.Getwd()
 	}
-	b, err := bus.Open(cfg, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	b, done, err := hookBus(cfg)
 	if err != nil {
 		_, _ = fmt.Fprintln(warn, "agentbus stop-hook:", err)
 		return
 	}
-	defer func() { _ = b.Close() }()
+	defer done()
 	as := hookSessionIdentity(b, hi, hi.Cwd, io.Discard)
 	if as == "" {
 		return // this session has not registered, and the cwd name is another's

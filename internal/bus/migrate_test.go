@@ -801,7 +801,7 @@ func TestMigrateV9AddsTagRanges(t *testing.T) {
 	if err := b.db.QueryRow("PRAGMA user_version").Scan(&uv); err != nil || uv != schemaVersion {
 		t.Fatalf("user_version = %d, want %d, %v", uv, schemaVersion, err)
 	}
-	if got := tagRanges(t, b.db, "Kim"); len(got) != 2 || got[0] != [3]string{"a", "a", "a"} || got[1] != [3]string{"b", "b", "b"} {
+	if got := tagRanges(t, b.sqldb, "Kim"); len(got) != 2 || got[0] != [3]string{"a", "a", "a"} || got[1] != [3]string{"b", "b", "b"} {
 		t.Fatalf("backfill: %v", got)
 	}
 	if _, err := b.db.Exec("UPDATE tag_subscription_tags SET lo='env:', hi='env:~' WHERE sender='Kim' AND tag='a'"); err != nil {
@@ -818,7 +818,7 @@ func TestMigrateV9AddsTagRanges(t *testing.T) {
 	if err := b.db.QueryRow("PRAGMA user_version").Scan(&uv); err != nil || uv != schemaVersion {
 		t.Fatalf("user_version after reopen = %d, %v", uv, err)
 	}
-	if got := tagRanges(t, b.db, "Kim"); len(got) != 2 || got[0] != [3]string{"a", "env:", "env:~"} || got[1] != [3]string{"b", "b", "b"} {
+	if got := tagRanges(t, b.sqldb, "Kim"); len(got) != 2 || got[0] != [3]string{"a", "env:", "env:~"} || got[1] != [3]string{"b", "b", "b"} {
 		t.Fatalf("a second open must not re-run the backfill: %v", got)
 	}
 }
@@ -867,7 +867,7 @@ func TestMigrateV9FailureLeavesV9AndRetries(t *testing.T) {
 	if err := b.db.QueryRow("PRAGMA user_version").Scan(&uv); err != nil || uv != schemaVersion {
 		t.Fatalf("user_version = %d, want %d, %v", uv, schemaVersion, err)
 	}
-	if got := tagRanges(t, b.db, "Kim"); len(got) != 2 || got[0] != [3]string{"a", "a", "a"} {
+	if got := tagRanges(t, b.sqldb, "Kim"); len(got) != 2 || got[0] != [3]string{"a", "a", "a"} {
 		t.Fatalf("backfill on retry: %v", got)
 	}
 }
@@ -1838,7 +1838,7 @@ func TestMigrate16To17KeepsRunningV16Sessions(t *testing.T) {
 		if err := b.db.QueryRow("PRAGMA user_version").Scan(&uv); err != nil || uv != 17 {
 			t.Fatalf("pass %d: user_version = %d, %v, want 17", pass, uv, err)
 		}
-		if sessionKeyColumns(t, b.db) != 1 {
+		if sessionKeyColumns(t, b.sqldb) != 1 {
 			t.Fatalf("pass %d: want exactly one session_key column", pass)
 		}
 		if n := countRows(t, b, "SELECT count(*) FROM pragma_table_info('sessions') WHERE name='binding_epoch'"); n != 1 {
@@ -1846,7 +1846,7 @@ func TestMigrate16To17KeepsRunningV16Sessions(t *testing.T) {
 		}
 		for _, o := range [][2]string{{"table", "session_bindings"}, {"table", "hook_handoffs"}, {"index", "sessions_live_session_key"},
 			{"index", "session_bindings_updated_at"}, {"index", "hook_handoffs_harness"}, {"index", "hook_handoffs_expires_at"}} {
-			if !hasObject(t, b.db, o[0], o[1]) {
+			if !hasObject(t, b.sqldb, o[0], o[1]) {
 				t.Fatalf("pass %d: missing %s %s", pass, o[0], o[1])
 			}
 		}
@@ -1944,7 +1944,7 @@ func TestMigrate16To17TwoOpeners(t *testing.T) {
 	if err := buses[0].db.QueryRow("PRAGMA user_version").Scan(&uv); err != nil || uv != 17 {
 		t.Fatalf("user_version = %d, %v, want 17", uv, err)
 	}
-	if n := sessionKeyColumns(t, buses[0].db); n != 1 {
+	if n := sessionKeyColumns(t, buses[0].sqldb); n != 1 {
 		t.Fatalf("session_key columns = %d, want 1", n)
 	}
 }
@@ -1964,7 +1964,7 @@ func checkDrainSchema(t *testing.T, label string, b *Bus, wantPhase string) {
 	if err := b.db.QueryRow("SELECT count(*), coalesce(max(phase),'') FROM upgrade_drain").Scan(&rows, &phase); err != nil || rows != 1 || phase != wantPhase {
 		t.Fatalf("%s: upgrade_drain rows=%d phase=%q, %v", label, rows, phase, err)
 	}
-	if !hasObject(t, b.db, "table", "upgrade_participants") {
+	if !hasObject(t, b.sqldb, "table", "upgrade_participants") {
 		t.Fatalf("%s: upgrade_participants missing", label)
 	}
 }
@@ -1987,9 +1987,9 @@ func TestSchema17FromThreeStarts(t *testing.T) {
 	dev.DataDirectory = t.TempDir()
 	dev.Path = filepath.Join(dev.DataDirectory, "config.json")
 	b0 := reopenQuiet(t, dev)
-	mustExec(t, b0.db, "DROP TABLE upgrade_drain")
-	mustExec(t, b0.db, "DROP TABLE upgrade_participants")
-	mustExec(t, b0.db, "UPDATE meta SET value=16 WHERE key='min_compatible_schema'")
+	mustExec(t, b0.sqldb, "DROP TABLE upgrade_drain")
+	mustExec(t, b0.sqldb, "DROP TABLE upgrade_participants")
+	mustExec(t, b0.sqldb, "UPDATE meta SET value=16 WHERE key='min_compatible_schema'")
 	if err := b0.Close(); err != nil {
 		t.Fatal(err)
 	}
@@ -2014,8 +2014,8 @@ func TestSchema17FromThreeStarts(t *testing.T) {
 				}
 			}
 			if pass == 1 {
-				mustExec(t, b.db, "UPDATE upgrade_drain SET phase='draining', drain_id=1, started_at=5, deadline_at=9, started_build='b'")
-				mustExec(t, b.db, "INSERT INTO upgrade_participants(sender,drain_dm_seq,ready_text) VALUES('Sam',7,'ok')")
+				mustExec(t, b.sqldb, "UPDATE upgrade_drain SET phase='draining', drain_id=1, started_at=5, deadline_at=9, started_build='b'")
+				mustExec(t, b.sqldb, "INSERT INTO upgrade_participants(sender,drain_dm_seq,ready_text) VALUES('Sam',7,'ok')")
 			} else {
 				var phase, build, text string
 				var id, started, deadline, dm int64
@@ -2078,13 +2078,13 @@ func TestMigrate16To17FailureRollsBack(t *testing.T) {
 func TestSessionKeyUniqueIndex(t *testing.T) {
 	b := newTestBus(t)
 	ins := "INSERT INTO sessions(sender,context,owner,heartbeat,registered_at,session_key) VALUES(?,'c','o',1,1,?)"
-	mustExec(t, b.db, ins, "A", "K")
+	mustExec(t, b.sqldb, ins, "A", "K")
 	if _, err := b.db.Exec(ins, "B", "K"); err == nil {
 		t.Fatal("a second top-level row with the same session_key must fail")
 	}
-	mustExec(t, b.db, ins, "A/child", "K")
-	mustExec(t, b.db, ins, "C", "")
-	mustExec(t, b.db, ins, "D", "")
+	mustExec(t, b.sqldb, ins, "A/child", "K")
+	mustExec(t, b.sqldb, ins, "C", "")
+	mustExec(t, b.sqldb, ins, "D", "")
 }
 
 // TestMigrateIsAtomicAcrossSteps (#76, ADR 0037 human decision 13): every

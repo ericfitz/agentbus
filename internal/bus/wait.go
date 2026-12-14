@@ -317,6 +317,10 @@ func (b *Bus) peek(as string, channels []string, includeOwn bool, skipBelow map[
 		}
 		subs = append(subs, s)
 	}
+	if err := rows.Err(); err != nil {
+		_ = rows.Close()
+		return nil, internal(err)
+	}
 	if err := rows.Close(); err != nil {
 		return nil, internal(err)
 	}

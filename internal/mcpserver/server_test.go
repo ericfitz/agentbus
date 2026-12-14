@@ -1909,3 +1909,115 @@ func TestHarnessMismatchLoggedOncePerKey(t *testing.T) {
 		t.Fatalf("mismatch message logged %d times, want 1; log: %s", n, buf.String())
 	}
 }
+
+// A tool call whose context ends stops waiting for a held write lock instead
+// of queuing behind it (#79); without cancellation the same call waits the
+// lock out and lands.
+func TestToolCallStopsWaitingWhenCanceled(t *testing.T) {
+	cfg := config.Default()
+	cfg.DataDirectory = t.TempDir()
+	cs := sessionOn(t, cfg)
+	call(t, cs, "register", map[string]any{"name": "Sam"})
+	call(t, cs, "create_channel", map[string]any{"as": "Sam", "name": "dev", "kind": "ordinary"})
+	call(t, cs, "subscribe", map[string]any{"as": "Sam", "channel": "dev"})
+	db := openDirectDB(t, cfg.DataDirectory)
+
+	histLen := func() int {
+		res, err := cs.CallTool(context.Background(), &mcp.CallToolParams{Name: "history", Arguments: map[string]any{"as": "Sam", "channel": "dev"}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var msgs []any
+		if err := json.Unmarshal([]byte(res.Content[0].(*mcp.TextContent).Text), &msgs); err != nil {
+			t.Fatal(err)
+		}
+		return len(msgs)
+	}
+	send := func(ctx context.Context) error {
+		res, err := cs.CallTool(ctx, &mcp.CallToolParams{Name: "send", Arguments: map[string]any{"as": "Sam", "channel": "dev", "content": "x"}})
+		if err == nil && res.IsError {
+			return errors.New(res.Content[0].(*mcp.TextContent).Text)
+		}
+		return err
+	}
+	holdThenSend := func(ctx context.Context) time.Duration {
+		tx, err := db.Begin() // _txlock=immediate takes the write lock now
+		if err != nil {
+			t.Fatal(err)
+		}
+		go func() { time.Sleep(300 * time.Millisecond); _ = tx.Rollback() }()
+		start := time.Now()
+		if err := send(ctx); err != nil {
+			t.Logf("send: %v", err)
+		}
+		return time.Since(start)
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	time.AfterFunc(50*time.Millisecond, cancel)
+	if d := holdThenSend(ctx); d > 250*time.Millisecond {
+		t.Fatalf("canceled send took %v; it must stop waiting for the lock", d)
+	}
+	time.Sleep(400 * time.Millisecond) // the lock is free; the abandoned send must not land late
+	if n := histLen(); n != 0 {
+		t.Fatalf("canceled send left %d messages; want 0", n)
+	}
+	holdThenSend(context.Background())
+	if n := histLen(); n != 1 {
+		t.Fatalf("uncanceled send left %d messages; want 1", n)
+	}
+}
+
+// A receive whose server exit context ends (a drain) while a write lock is
+// held stops waiting and reports the retryable internal give-up envelope,
+// never validation (#79). The client waits on Background so the handler's
+// result is observable.
+func TestReceiveStopsWaitingWhenExitCanceledUnderHeldLock(t *testing.T) {
+	cfg := config.Default()
+	cfg.DataDirectory = t.TempDir()
+	b, err := bus.Open(cfg, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = b.Close() })
+	exit, cancelExit := context.WithCancel(context.Background())
+	t.Cleanup(cancelExit)
+	srv := newServer(exit, b, cfg, nil, nil)
+	st, ct := mcp.NewInMemoryTransports()
+	if _, err := srv.Connect(context.Background(), st, nil); err != nil {
+		t.Fatal(err)
+	}
+	cs, err := mcp.NewClient(&mcp.Implementation{Name: "test", Version: "0"}, nil).Connect(context.Background(), ct, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = cs.Close() })
+	call(t, cs, "register", map[string]any{"name": "Sam"})
+	call(t, cs, "create_channel", map[string]any{"as": "Sam", "name": "dev", "kind": "ordinary"})
+	call(t, cs, "subscribe", map[string]any{"as": "Sam", "channel": "dev"})
+	db := openDirectDB(t, cfg.DataDirectory)
+	tx, err := db.Begin() // _txlock=immediate takes the write lock now
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = tx.Rollback() })
+
+	time.AfterFunc(50*time.Millisecond, cancelExit)
+	start := time.Now()
+	res, err := cs.CallTool(context.Background(), &mcp.CallToolParams{Name: "receive", Arguments: map[string]any{"as": "Sam", "wait_seconds": 5}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if d := time.Since(start); d > 750*time.Millisecond {
+		t.Fatalf("receive took %v after exit was canceled; it must stop waiting for the lock", d)
+	}
+	text := res.Content[0].(*mcp.TextContent).Text
+	var env struct {
+		Code      string `json:"code"`
+		Message   string `json:"message"`
+		Retryable bool   `json:"retryable"`
+	}
+	if !res.IsError || json.Unmarshal([]byte(text), &env) != nil || env.Code != "internal" || !env.Retryable || !strings.HasPrefix(env.Message, "gave up waiting") {
+		t.Fatalf("receive result = %s (IsError %v), want a retryable internal give-up envelope", text, res.IsError)
+	}
+}

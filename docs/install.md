@@ -1034,12 +1034,20 @@ the Codex app-server daemon, after installing the build and restarting Codex.
   `identity` reads its stdin for the hook's JSON, never from a terminal: a
   caller that leaves a pipe open and never closes it makes the command wait
   500 ms.
+- Every hook (`identity`, `stop-hook`, `unpark` and `subagent-hook`, with
+  their `-format antigravity` adapters) gives up on a busy database after 3
+  seconds, not the roughly 15 the database's own retries take, and fails
+  open: the reason goes to stderr (`agentbus stop-hook:
+  {"code":"internal","message":"gave up waiting ..."}`), `unpark` prints
+  nothing, and `identity` falls back to the name derived from the working
+  directory.
 - `agentbus park` / `agentbus unpark` (ADR 0025): `park` puts a session in a
   state where only its direct messages wake it (`wait`, `watch`, the Stop
   hook); `unpark` ends it and is the UserPromptSubmit hook `agentbus install`
   installs in every harness. `-as` names the session; without it the
   session is found as for the hooks below. `unpark` prints nothing and
-  always exits 0; `park` exits 2 when no session can be found. `register`,
+  always exits 0; `park` exits 2 when no session can be found or the bus
+  returns any error (a held write lock ends it that way after 3 seconds). `register`,
   any MCP tool call except `receive`, and `agentbus reset` also end a park.
 - The hooks find their session by conversation ID first (the session key
   the SessionStart hook injects) and by harness process only for sessions

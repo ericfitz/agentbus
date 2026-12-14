@@ -401,7 +401,7 @@ func TestGetAndListReturnSnapshotWhenFixUpFails(t *testing.T) {
 	}
 
 	orig := fixUpBegin
-	fixUpBegin = func(*sql.DB) (*sql.Tx, error) { return nil, errors.New("write lock unavailable") }
+	fixUpBegin = func(ctxDB) (*sql.Tx, error) { return nil, errors.New("write lock unavailable") }
 	t.Cleanup(func() { fixUpBegin = orig })
 
 	got, err := b.TaskGet("Sam", tk.ID)

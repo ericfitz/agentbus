@@ -51,7 +51,9 @@ func (m *Model) submitCompose() tea.Cmd {
 	m.fitCompose()
 	c := m.c
 	return func() tea.Msg {
-		_, err := c.b.Send(c.as, in)
+		b, cancel := c.acting()
+		defer cancel()
+		_, err := b.Send(c.as, in)
 		return sentMsg{channel: ch, err: err}
 	}
 }
@@ -99,7 +101,9 @@ func (m *Model) createChannelPrompt() tea.Cmd {
 		c := m.c
 		// subscribedMsg's success path refreshes the status (and so the rail).
 		return func() tea.Msg {
-			ch, err := c.b.CreateChannel(c.as, name, kind)
+			b, cancel := c.acting()
+			ch, err := b.CreateChannel(c.as, name, kind)
+			cancel()
 			if err != nil {
 				return sentMsg{channel: name, err: err}
 			}
@@ -121,7 +125,10 @@ func (m *Model) toggleSubscribe() tea.Cmd {
 	c := m.c
 	name := ch.Name
 	if c.isSubscribed(name) {
-		if err := c.b.Unsubscribe(c.as, name); err != nil {
+		b, cancel := c.acting()
+		err := b.Unsubscribe(c.as, name)
+		cancel()
+		if err != nil {
 			return m.showToast("unsubscribe: " + errText(err))
 		}
 		c.forget(name)
@@ -148,7 +155,10 @@ func (m *Model) updateConfirmChannel(msg tea.Msg) tea.Cmd {
 	}
 	c := m.c
 	name := ch.Name
-	if _, err := c.b.DeleteChannel(name, c.as); err != nil {
+	b, cancel := c.acting()
+	_, err := b.DeleteChannel(name, c.as)
+	cancel()
+	if err != nil {
 		return m.showToast("delete: " + errText(err))
 	}
 	c.forget(name)

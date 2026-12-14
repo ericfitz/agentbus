@@ -2,6 +2,7 @@ package cli
 
 import (
 	"bytes"
+	"context"
 	"database/sql"
 	"io"
 	"log/slog"
@@ -363,9 +364,9 @@ func TestIdentityHookOpensBusOnce(t *testing.T) {
 	}
 	opens, finds := 0, 0
 	prevOpen, prevFind := openHookBus, findHarness
-	openHookBus = func(c config.Config, l *slog.Logger) (*bus.Bus, error) {
+	openHookBus = func(ctx context.Context, c config.Config, l *slog.Logger) (*bus.Bus, error) {
 		opens++
-		return prevOpen(c, l)
+		return prevOpen(ctx, c, l)
 	}
 	findHarness = func() (procs.Ref, error) { finds++; return procs.Ref{Pid: 77, Start: 1}, nil }
 	t.Cleanup(func() { openHookBus, findHarness = prevOpen, prevFind })

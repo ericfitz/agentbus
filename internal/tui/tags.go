@@ -73,7 +73,11 @@ func (m *Model) tagPrompt() tea.Cmd {
 	return m.openPrompt("tags <tag|prefix*>[,...]", func(m *Model, v string) tea.Cmd {
 		c := m.c
 		tags := splitTags(v)
-		return func() tea.Msg { return subscribedMsg{channel: tagPanePrefix + v, err: c.b.SubscribeTags(c.as, tags)} }
+		return func() tea.Msg {
+			b, cancel := c.acting()
+			defer cancel()
+			return subscribedMsg{channel: tagPanePrefix + v, err: b.SubscribeTags(c.as, tags)}
+		}
 	})
 }
 
@@ -90,7 +94,10 @@ func (m *Model) unfollowTagPane() tea.Cmd {
 		return nil
 	}
 	name := ch.Name // ch points into m.channels, which is edited below
-	if err := m.c.b.UnsubscribeTags(m.c.as, tagPaneSet(name)); err != nil {
+	b, cancel := m.c.acting()
+	err := b.UnsubscribeTags(m.c.as, tagPaneSet(name))
+	cancel()
+	if err != nil {
 		return m.showToast("unsubscribe: " + errText(err))
 	}
 	m.channels = slices.Delete(m.channels, m.sel, m.sel+1)

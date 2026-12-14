@@ -119,7 +119,7 @@ func (b *Bus) liveSessions(db dbOrTx) ([]Session, error) {
 // last_activity (ADR 0013) is computed only for a task channel, via
 // taskLastActivitySQL; NULL (so Channel.LastActivity's zero value, omitted
 // by omitempty) for every other channel.
-func (b *Bus) listChannels(db *sql.DB, hidePruned bool) ([]Channel, error) {
+func (b *Bus) listChannels(db querier, hidePruned bool) ([]Channel, error) {
 	countFilter := ""
 	if hidePruned {
 		countFilter = notPruned("m")

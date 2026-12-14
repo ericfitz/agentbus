@@ -108,7 +108,9 @@ func (m *Model) cycleTaskState() tea.Cmd {
 		return nil
 	}
 	if !drafted {
-		got, err := m.c.b.TaskGet(m.c.as, t.ID)
+		b, cancel := m.c.acting()
+		got, err := b.TaskGet(m.c.as, t.ID)
+		cancel()
 		if err != nil {
 			return m.showToast("task: " + errText(err))
 		}
@@ -156,7 +158,9 @@ func (m *Model) runTaskWrite(ch string, draftID int64, run func(b *bus.Bus, as s
 	m.taskBusy = true
 	c := m.c
 	return func() tea.Msg {
-		return taskWriteMsg{ch: ch, draftID: draftID, err: run(c.b, c.as)}
+		b, cancel := c.acting()
+		defer cancel()
+		return taskWriteMsg{ch: ch, draftID: draftID, err: run(b, c.as)}
 	}
 }
 

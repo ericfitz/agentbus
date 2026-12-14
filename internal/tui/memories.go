@@ -245,7 +245,9 @@ func (m *Model) updateConfirmMemory(msg tea.Msg) tea.Cmd {
 	m.memBusy = true
 	c := m.c
 	return func() tea.Msg {
-		return memActionMsg{id: id, ch: ch, action: action, err: run(c.b, c.as)}
+		b, cancel := c.acting()
+		defer cancel()
+		return memActionMsg{id: id, ch: ch, action: action, err: run(b, c.as)}
 	}
 }
 

@@ -57,7 +57,7 @@ func newClient(cfg config.Config, name string, log *slog.Logger) (*client, error
 		return nil, err
 	}
 	for _, ch := range chans {
-		if err := c.subscribe(ch, "now"); err != nil {
+		if err := c.subscribeOn(b, ch, "now"); err != nil {
 			_ = c.close()
 			return nil, err
 		}
@@ -65,14 +65,35 @@ func newClient(cfg config.Config, name string, log *slog.Logger) (*client, error
 	return c, nil
 }
 
-// subscribe is idempotent per channel name.
+// actionWait bounds how long one key-driven bus write waits on a held
+// database lock before giving up with a retryable error.
+var actionWait = 3 * time.Second
+
+// acting returns a view of the bus bound to one action's deadline, for one
+// bus call: the caller calls the cancel func when that call returns. A
+// multi-call action takes a fresh view per call so the first call's time
+// does not eat the second's.
+func (c *client) acting() (*bus.Bus, context.CancelFunc) {
+	ctx, cancel := context.WithTimeout(c.ctx, actionWait)
+	return c.b.WithContext(ctx), cancel
+}
+
+// subscribe is idempotent per channel name. It is key-driven, so its bus call
+// is bounded by actionWait.
 func (c *client) subscribe(ch bus.Channel, from string) error {
+	b, cancel := c.acting()
+	defer cancel()
+	return c.subscribeOn(b, ch, from)
+}
+
+// subscribeOn is subscribe on a caller-chosen bus (startup uses the base bus).
+func (c *client) subscribeOn(b *bus.Bus, ch bus.Channel, from string) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.subscribed[ch.Name] {
 		return nil
 	}
-	if err := c.b.Subscribe(c.as, ch.Name, from); err != nil {
+	if err := b.Subscribe(c.as, ch.Name, from); err != nil {
 		return err
 	}
 	c.subscribed[ch.Name] = true

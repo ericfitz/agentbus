@@ -1,0 +1,140 @@
+# Cancelable bus contexts: design
+
+Issue: #79. Status: design for Eric, 2026-12-14. No human decision is recorded here: every choice is an
+agent ruling (architect), listed at the end for Eric to confirm.
+
+## Why
+
+A caller that meets a held write lock waits about 15 s (three 5 s attempts at `Begin`). No `Bus` method
+takes a context, so a hook, a TUI key press or an abandoned MCP tool call cannot stop waiting.
+
+## Facts
+
+- `busyretry.go:18-26`: three attempts of `busyTimeoutMs` (5000) plus 50 and 150 ms pauses. `retry` (`:88`)
+  selects on `ctx.Done()` in a pause but returns the busy error, and no caller has a cancelable ctx: `b.db`
+  has 27 `Begin`, 19 `Query`, 28 `QueryRow` and 22 `Exec` sites. A lone `Exec` is not retried (`:134`): 5 s.
+- **modernc honors ctx inside the busy wait.** `modernc.org/sqlite` v1.63.0 (`go.mod:16`): `tx.exec`
+  (`tx.go:82-107`) calls `interruptOnDone` (`sqlite.go:83`), which installs `busyHandler` (`sqlite.go:110-111`,
+  `busy.go:34,52`); its sleep selects on `ctx.Done()` and gives up (`busy.go:83`). The call returns
+  `ctx.Err()` (`tx.go:104`), not SQLITE_BUSY, so `retry` stops at `!isBusy`. The wait ends through the busy
+  handler; `sqlite3_interrupt` (`sqlite.go:122`) only stops a running statement. Query, Exec and Prepare
+  do the same (`conn.go:1271-1295`); a ctx with no `Done` channel sleeps as before (`busy.go:76-78`). Added in
+  v1.61.0 (`CHANGELOG.md:29,38`), the new go.mod floor. So a ctx alone cuts all 15 s short.
+- `database/sql` binds `BeginTx`'s ctx to the whole transaction: `Tx.awaitDone` rolls back when it ends
+  and `Commit` returns `ctx.Err()` (Go 1.27.5 `sql.go:1874,2214,2292`).
+- Live probe (scratch build, temp data dir, `sqlite3` holding `BEGIN IMMEDIATE`): `agentbus stop-hook` took
+  0.017 s with the lock free and 5.09 s with it held, printing `schema: database is locked (5)
+  (SQLITE_BUSY)`. A hook blocks first in `bus.Open`, at `db.Exec(schema)` (`bus.go:352`).
+- Hooks have no deadline in code (`hookInputWait`, `park.go:109`, bounds stdin only): the brief's "existing
+  deadline" does not exist. MCP: 22 tool handlers get the request ctx (`server.go:442-735`), only `receive`
+  uses it, and the SDK cancels it on `notifications/cancelled` (go-sdk v1.8.0 `mcp/transport.go:260`). TUI:
+  four bus calls run on the UI goroutine (`tags.go:93`, `compose.go:124,151`, `tasks.go:111`), the rest in
+  `tea.Cmd` closures. The TUI calls about 35 `Bus` methods, MCP about 30.
+
+## Approaches
+
+1. **`...Context` variants plus `b.beginTx(ctx)`** (the brief's example). The callers use nearly every
+   public method: about 40 new exported methods, each threading ctx into its pre-transaction reads. That
+   is the refactor the issue rules out, and a subset leaves most calls uncovered.
+2. **A context-bound view (chosen).** `b.WithContext(ctx)` returns a second `*Bus` over the same state
+   whose `db` handle carries ctx: no method signature changes, and all 96 statement sites observe ctx
+   unedited. Cost: a ctx kept in a struct (as `http.Request.WithContext` does) and the traps in Task 1.
+3. **A shorter busy budget per process.** Enough for hooks, but the TUI and MCP server share one `Bus`
+   between background loops and requests, and nothing becomes cancelable. Rejected.
+
+## Design
+
+`Bus` becomes `struct { *core; db ctxDB }`: `core` is today's struct (mutexes by value, so not copyable; its
+field renamed `sqldb`), and `ctxDB` is `struct { db *sql.DB; ctx context.Context }` with `Begin`, `Query`,
+`QueryRow` and `Exec`, so every `b.db.X(...)` call compiles unchanged.
+
+1. **ctx bounds the wait for the write lock, not the transaction.** `ctxDB.Begin` calls `BeginTx` with a
+   lock ctx that `context.AfterFunc(d.ctx, cancel)` cancels, and calls `stop()` when `BeginTx` returns; if
+   `stop()` reports the cancel already ran, it rolls back and returns `d.ctx.Err()`. A begun transaction is
+   exactly today's: binding all of it (`sql.go:2214`) would let a 3 s timeout roll back a slow, healthy
+   write on every try and make each statement in it a new failure point.
+2. **Standalone statements run under ctx** (`QueryContext`, `QueryRowContext`, `ExecContext`): one
+   statement is atomic, and a canceled read reports through `rows.Err()`.
+3. **Background is unchanged:** `d.ctx.Done() == nil` takes `d.db.Begin()`, as today.
+4. **One error.** `retry` returns `ctx.Err()` when ctx ends in a pause. `internal()` and `OpenContext` map
+   `context.DeadlineExceeded` and `context.Canceled` to `&Error{Code: "internal", Retryable: true}`, as
+   SQLITE_BUSY is today, with the message `gave up waiting for the agentbus database (another process is
+   writing): <ctx error>; try again`.
+5. **Views are per call.** `embedSoon` (`maintenance.go:535`) switches to a Background view before its `go`.
+   `ReceiveContext` binds its ctx and still returns a bare `ctx.Err()`. `WithContext(nil)` panics.
+   `OpenContext` runs Open's statements under ctx and returns the Background view; `Open` delegates.
+
+Callers, and what the user sees when ctx fires:
+- **Hooks** (stop-hook, identity, park, unpark, subagent hook): one deadline, new `hookBusWait = 3 s`, from
+  `OpenContext` to the last call. A hook that prints errors today prints `agentbus stop-hook:
+  {"code":"internal","message":"gave up waiting ..."}` on stderr; all fail open, after 3 s, not 5 to 15.
+- **MCP**: every tool handler but `register` calls `b.WithContext(ctx)`. `register` runs several
+  transactions (`RegisterSession`, then default subscriptions, `server.go:213-275`); canceled between them
+  it would leave a session without subscriptions, so it and the middleware unpark keep Background.
+- **TUI**: `actionWait = 3 s` per key-driven action, derived from `c.ctx`: every write, and the UI-goroutine
+  read at `tasks.go:111`. The toast reads `delete: internal: gave up waiting for the agentbus database ...`
+  and the action is not applied. Periodic reads and `receiveLoop` are unchanged: in WAL mode
+  (`bus.go:250`) a writer does not block readers (sqlite.org/wal.html; not measured here).
+
+Residual waits, by ruling: `migrate` (stays on Background), MCP `register`, one-shot CLI commands,
+`Wait`/`WaitAbove`. State: nothing persistent is added; a `Begin` that ctx ends leaves no transaction.
+
+## Plan
+
+Tasks 2 and 3 need Task 1 and touch disjoint files. Each ends with `make verify`; Task 1 also runs `make
+test-race`. A test's lock holder is a second `*sql.DB` on the same file (`tasks_test.go:118`), never the
+bus's pool. Context tests keep `busyTimeoutMs` at 5000 and cancel 50 ms after the call starts (a ctx done
+beforehand never reaches the busy handler); a return takes about 50 ms and the tests assert under 500 ms.
+
+### Task 1: Context-bound view in internal/bus
+**Files:** new `internal/bus/ctxdb.go`, `ctxdb_test.go`; `bus.go`, `busyretry.go`, `errors.go`, `wake.go`,
+`tasks_reclaim.go`, `admin.go`, `maintenance.go`, `receive.go`, `busyretry_test.go`; 7 test sites (below).
+- `func (b *Bus) WithContext(ctx context.Context) *Bus`; `func OpenContext(ctx context.Context, cfg
+  config.Config, log *slog.Logger) (*Bus, error)`; `func (d ctxDB) Begin() (*sql.Tx, error)`.
+- Traps: `recordWake` and `noteClock` switch on `q.(*sql.DB)` (`wake.go:62,111`; make it `ctxDB`); the seams
+  `fixUpBegin` and `tickBegin` are `(*sql.DB).Begin` (`tasks_reclaim.go:140,171`); `listChannels` takes
+  `*sql.DB` (`admin.go:122`); 7 test sites call `b.db.Conn`, `.Close` or `.Ping` (use `b.sqldb`). Confirm
+  each of the 32 `for rows.Next()` loops checks `rows.Err()`. Rewrite the `busyretry.go:18-23` comment.
+- `TestViewBeginEndsWithContext`: lock held; `b.WithContext(ctx).Send(...)` returns in under 500 ms with
+  code `internal` and the "gave up waiting" message; no message row once the lock is freed.
+- `TestViewBackgroundStillRetries`: `busyTimeoutMs = 50`, lock held; `b.Send` fails with a message
+  containing `SQLITE_BUSY`, and `busyRetries` grows by `busyAttempts-1`.
+- `TestViewContextAfterBeginKeepsTx`: `Begin` on a view, cancel, then `Exec` and `Commit` succeed and the
+  row is there. `TestEmbedSoonDetachesFromView`: `embedSoon` on a canceled view still embeds the row.
+- `TestViewStandaloneExecEndsWithContext` (`PutHookHandoff` on a view) and `TestOpenContextEndsWithContext`
+  (an existing database): lock held, the mapped error in under 500 ms.
+- `TestInternalMapsContextErrors`: both ctx errors, bare and wrapped, map as in Design 4; an `*Error`
+  passes through. `TestBusyRetryStopsOnContext` now expects `context.Canceled`.
+
+### Task 2: Hooks and MCP handlers
+**Files:** `internal/cli/identity.go`, `stophook.go`, `park.go`, `subagenthook.go` and their tests;
+`internal/mcpserver/server.go`, `server_test.go` (not `wake_test.go`: it has uncommitted edits).
+- `var hookBusWait = 3 * time.Second`; `func hookBus(cfg config.Config) (b *bus.Bus, done func(), err
+  error)` opens through the `openHookBus` seam (now `bus.OpenContext`) and returns `b.WithContext(ctx)`;
+  `done` closes, then cancels. Every hook entry point uses it.
+- `TestStopHookGivesUpOnHeldLock`: `hookBusWait = 100ms`, lock held; `stopHook` returns in under 1 s,
+  writes nothing to `out`, and `warn` contains "gave up waiting for the agentbus database".
+  `TestUnparkHookGivesUpOnHeldLock`: same setup; `UnparkHook` returns in under 1 s and the park is kept.
+- `TestToolCallStopsWaitingWhenCanceled`: lock held (`server_test.go:189`); `send` with a ctx canceled
+  after 50 ms, lock freed 300 ms later: `History` shows no message; with an uncanceled ctx it shows one.
+
+### Task 3: TUI actions
+**Files:** `internal/tui/client.go`, `compose.go`, `tags.go`, `tasks.go`, `memories.go`, `upgrade.go`,
+`client_test.go`, `compose_test.go`.
+- `var actionWait = 3 * time.Second`; `func (c *client) acting() (*bus.Bus, context.CancelFunc)` returns
+  `c.b.WithContext(ctx)` under `context.WithTimeout(c.ctx, actionWait)`; every key-driven write and
+  `tasks.go:111` call it and `defer cancel()`.
+- `TestDeleteChannelGivesUpOnHeldLock` (UI goroutine): `actionWait = 100ms`, lock held; the confirm key
+  returns in under 1 s, the toast starts `delete: internal: gave up waiting for the agentbus database`,
+  and the channel is still listed and subscribed.
+- `TestSendToastOnHeldLock` (Cmd path): the toast starts `send: internal: gave up waiting`; once the lock
+  is freed the channel has no new message.
+
+## Agent rulings (architect, 2026-12-14; not human decisions; Eric to confirm)
+
+1. The view (approach 2), not the brief's `...Context` variants; a ctx is kept in a struct.
+2. ctx bounds lock waits and standalone statements, never a transaction that has begun.
+3. `hookBusWait` and `actionWait` are 3 s. A hook that gives up fails open: a stop-hook emits no wake
+   instruction, and an unpark leaves the park until the next tool call.
+4. A timeout keeps error code `internal`, retryable; the MCP contract gains no code.
+5. MCP `register`, `migrate` and the TUI's periodic reads are not wired.

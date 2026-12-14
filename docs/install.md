@@ -422,7 +422,7 @@ latter case it prints the config file and data directory paths for you to
 delete by hand after closing the harnesses. Otherwise it lists the paths and asks you
 to type `yes`. It deletes only the entries agentbus itself writes in the data
 directory (the database and its sidecar files, the log and its rotations,
-`park/` and `wait/`), then the directory if it is empty; anything else there
+`park/`, `wait/` and `humanturn/`), then the directory if it is empty; anything else there
 is listed and left alone. If you name a config with `--config` or
 `AGENTBUS_CONFIG` and the file does not exist, it reports the file as already
 removed and never falls back to the default data directory (only
@@ -766,8 +766,11 @@ direct messages.
   Codex `UserPromptSubmit` hook (`agentbus unpark`): a prompt that is not
   agentbus text, from a top-level thread, leaves a marker file
   (`humanturn/<identity>` in the data directory) that the bridge removes
-  before each wake. The count is per `agentbus mcp` process and starts at 0
-  in a new one (a restart, a rename, a new session key). The cap also applies
+  before each wake. Claude Code and Grok prompts leave the same marker (the
+  unpark hook is shared) but nothing consumes it there; `agentbus reset` and
+  `agentbus uninstall --purge` remove the markers. The count is per bridge: it
+  starts at 0 in a new `agentbus mcp` process (a restart), and a rename or a
+  new session key starts a new bridge in the same process, also at 0. The cap also applies
   while a Codex TUI is open: the bridge cannot tell an attached TUI that
   nobody is typing in from a closed one, so a quiet TUI gets 3 wakes and then
   none until you type. If the hook is missing, not trusted by Codex or not
@@ -1022,7 +1025,10 @@ the Codex app-server daemon, after installing the build and restarting Codex.
   so Claude Code does not report the wake as a problem.
 - `agentbus identity`, `agentbus stop-hook` and `agentbus unpark` accept
   `-format antigravity`, the stdin and stdout shapes of Antigravity's hooks
-  (the Antigravity hooks above use it). On any other `-format` value,
+  (the Antigravity hooks above use it). `agentbus stop-hook` also accepts
+  `-format claude`, which prints Claude Code's
+  `{"hookSpecificOutput":{"hookEventName":"Stop","additionalContext":...}}`
+  envelope (no `decision` key). On any other `-format` value,
   `identity` prints one line to stderr and exits 2; `stop-hook` and `unpark`
   print one line to stderr, do nothing and exit 0, so a hook never blocks.
   `identity` reads its stdin for the hook's JSON, never from a terminal: a

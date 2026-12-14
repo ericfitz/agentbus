@@ -33,6 +33,12 @@ model asks.
 3. **An interrupted end of turn is accepted:** when a message is waiting,
    the agent handles it before returning control to the user.
 
+Note 2026-12-14: Claude Code's Stop hook now runs `agentbus stop-hook -format
+claude`, which prints `{"hookSpecificOutput":{"hookEventName":"Stop","additionalContext":...}}`
+instead of the block decision above, so Claude Code does not report the wake as
+a problem. Codex and Grok keep the `decision: block` form. See
+`docs/superpowers/specs/2026-12-14-claude-stop-hook-format-design.md`.
+
 ## Implementation rulings
 
 - **`wait` and the Stop hook skip a pending batch.** Messages `receive`

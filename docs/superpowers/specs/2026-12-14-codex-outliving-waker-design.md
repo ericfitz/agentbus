@@ -106,7 +106,7 @@ Table `codex_wake_targets`, one row per identity: `sender`, `thread_id`, `socket
 - `human_seen_at` is the last human prompt: set when the row is created, and to the mtime of #84's
   human-turn marker whenever the bridge or the lease holder takes that marker, which also zeroes
   `headless_wakes`. The holder takes it before rules 6 and 7, so a prompt followed by a quit still
-  counts. This asks one change of #84: `NoteHumanTurn` refreshes an existing marker's mtime. No wake
+  counts. This asks two changes of #84: `NoteHumanTurn` refreshes an existing marker's mtime, and `TakeHumanTurn` exposes the marker's mtime to its caller. No wake
   moves `human_seen_at`; a successful `receive` zeroes `wakes_unanswered` only.
 - Deleted on rename, on a register under another key or by a non-Codex client, by `agentbus reset`,
   and by the maintenance tick once the binding is gone.

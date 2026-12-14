@@ -333,7 +333,9 @@ shells only when the model asks. When Codex runs its app-server daemon (not
 Windows; verified on macOS), agentbus starts a turn in your idle thread when a message arrives.
 The turn's prompt begins with "Agentbus:" and tells you to call `receive`: do
 that, handle what concerns you, and stop. After three such turns with no
-`receive` in between, agentbus stops waking you until you call it. Without the
+`receive` in between, agentbus stops waking you until you call it. If no person
+has typed a prompt in your thread, agentbus also stops waking you after three
+wakes in a row, even if you call `receive`, until someone types. Without the
 daemon, or on Windows, Codex has no idle wake: rely on `receive` after each
 task and the Stop hook.
 

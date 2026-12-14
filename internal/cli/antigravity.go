@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
-	"log/slog"
 	"os"
 	"path/filepath"
 
@@ -34,13 +33,15 @@ func agyInput(hi HookInput, ok bool, event string) (sub, valid bool) {
 
 // agyBus opens the bus for an adapter; nil on failure, after a warning that
 // names only the open error.
-func agyBus(cfg config.Config, warn io.Writer) *bus.Bus {
-	b, err := bus.Open(cfg, slog.New(slog.NewTextHandler(io.Discard, nil)))
+// It opens through hookBus, so the hook gives up after hookBusWait; done
+// closes the bus and is nil with it.
+func agyBus(cfg config.Config, warn io.Writer) (*bus.Bus, func()) {
+	b, done, err := hookBus(cfg)
 	if err != nil {
 		_, _ = fmt.Fprintln(warn, "agentbus:", err)
-		return nil
+		return nil, nil
 	}
-	return b
+	return b, done
 }
 
 // agyInject is the SessionStart output: one systemMessage step.
@@ -86,11 +87,11 @@ func IdentityAntigravity(cfg *config.Config, hi HookInput, ok bool, out, warn io
 	if !sub && cwd == "" {
 		return
 	}
-	b := agyBus(*cfg, warn)
+	b, done := agyBus(*cfg, warn)
 	if b == nil {
 		return
 	}
-	defer func() { _ = b.Close() }()
+	defer done()
 	if sub {
 		parent, err := b.IdentityForSessionKey(hi.RootConversationID)
 		if err != nil || parent == "" {
@@ -134,11 +135,11 @@ func StopHookAntigravity(cfg config.Config, hi HookInput, ok bool, out, warn io.
 		(hi.TerminationReason != "" && hi.TerminationReason != "NO_TOOL_CALL") {
 		return
 	}
-	b := agyBus(cfg, warn)
+	b, done := agyBus(cfg, warn)
 	if b == nil {
 		return
 	}
-	defer func() { _ = b.Close() }()
+	defer done()
 	as, err := b.IdentityForSessionKey(hi.RootConversationID)
 	if err != nil || as == "" {
 		return
@@ -162,11 +163,11 @@ func UnparkAntigravity(cfg config.Config, hi HookInput, ok bool) {
 	if !valid || sub || hi.InvocationNum != 0 {
 		return
 	}
-	b := agyBus(cfg, io.Discard)
+	b, done := agyBus(cfg, io.Discard)
 	if b == nil {
 		return
 	}
-	defer func() { _ = b.Close() }()
+	defer done()
 	if as, err := b.IdentityForSessionKey(hi.RootConversationID); err == nil && as != "" {
 		_ = b.Unpark(as)
 	}

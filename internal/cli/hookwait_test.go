@@ -2,6 +2,7 @@ package cli
 
 import (
 	"bytes"
+	"context"
 	"database/sql"
 	"encoding/json"
 	"io"
@@ -139,5 +140,72 @@ func TestIdentityHookGivesUpOnHeldLock(t *testing.T) {
 		t.Logf("handoff count unreadable: %v", err)
 	} else if n != 0 {
 		t.Fatalf("%d handoffs written by a hook that gave up", n)
+	}
+}
+
+func existingBus(t *testing.T) config.Config {
+	cfg := freshCfg(t)
+	b, err := bus.Open(cfg, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = b.Close()
+	return cfg
+}
+
+// The Antigravity adapters give up like the other hooks: nothing on stdout
+// (their fail-open output today) and the reason on stderr.
+func TestStopHookAntigravityGivesUpOnHeldLock(t *testing.T) {
+	cfg := existingBus(t)
+	heldLock(t, cfg)
+	var out, warn bytes.Buffer
+	start := time.Now()
+	StopHookAntigravity(cfg, HookInput{HookEventName: "Stop", ConversationID: "ROOT", RootConversationID: "ROOT", TerminationReason: "NO_TOOL_CALL"}, true, &out, &warn)
+	underASecond(t, "StopHookAntigravity", start)
+	if out.Len() != 0 || !strings.Contains(warn.String(), gaveUp) {
+		t.Fatalf("out %q warn %q; want no output and %q", out.String(), warn.String(), gaveUp)
+	}
+}
+
+func TestIdentityAntigravityGivesUpOnHeldLock(t *testing.T) {
+	setHarness(t, procRefNone, errGoneForTest)
+	cfg := existingBus(t)
+	cwd := t.TempDir()
+	heldLock(t, cfg)
+	var out, warn bytes.Buffer
+	start := time.Now()
+	IdentityAntigravity(&cfg, HookInput{HookEventName: "SessionStart", ConversationID: "ROOT", RootConversationID: "ROOT", Cwd: cwd}, true, &out, &warn)
+	underASecond(t, "IdentityAntigravity", start)
+	if out.Len() != 0 || !strings.Contains(warn.String(), gaveUp) {
+		t.Fatalf("out %q warn %q; want no output and %q", out.String(), warn.String(), gaveUp)
+	}
+}
+
+func TestUnparkAntigravityGivesUpOnHeldLock(t *testing.T) {
+	cfg := existingBus(t)
+	heldLock(t, cfg)
+	start := time.Now()
+	UnparkAntigravity(cfg, HookInput{HookEventName: "PreInvocation", ConversationID: "ROOT", RootConversationID: "ROOT"}, true)
+	underASecond(t, "UnparkAntigravity", start)
+}
+
+// done closes the base bus: a second Close reports the database already closed.
+func TestHookBusDoneClosesBaseBus(t *testing.T) {
+	cfg := existingBus(t)
+	var base *bus.Bus
+	prev := openHookBus
+	openHookBus = func(ctx context.Context, c config.Config, l *slog.Logger) (*bus.Bus, error) {
+		b, err := prev(ctx, c, l)
+		base = b
+		return b, err
+	}
+	t.Cleanup(func() { openHookBus = prev })
+	_, done, err := hookBus(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	done()
+	if err := base.Heartbeat(); err == nil {
+		t.Fatal("the base bus must be closed after done")
 	}
 }

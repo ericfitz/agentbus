@@ -358,3 +358,82 @@ func TestStopHookFailsOpenOnFloorGuard(t *testing.T) {
 		t.Fatalf("warn = %q, want the refusal", warn.String())
 	}
 }
+
+// claudeHookRun runs a Stop hook variant for cwd with the given stdin fields.
+func claudeHookRun(t *testing.T, hook func(config.Config, io.Reader, io.Writer, io.Writer), cfg config.Config, cwd string, input map[string]any) string {
+	t.Helper()
+	input["cwd"] = cwd
+	body, _ := json.Marshal(input)
+	var out bytes.Buffer
+	hook(cfg, bytes.NewReader(body), &out, io.Discard)
+	return out.String()
+}
+
+// registeredWithMessage registers me, makes its status idle (no nudge) and
+// leaves one unseen DM from Sam.
+func registeredWithMessage(t *testing.T, cfg config.Config, me string) {
+	t.Helper()
+	b, err := bus.Open(cfg, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = b.Close() }()
+	if _, err := b.Register(me, "", "", false); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := b.SetStatus(me, "idle", "waiting for work", ""); err != nil {
+		t.Fatal(err)
+	}
+	peerDM(t, cfg, me, "secret")
+}
+
+func TestStopHookClaudeUsesAdditionalContext(t *testing.T) {
+	cfg, cwd, me := stopHookDirs(t)
+	registeredWithMessage(t, cfg, me)
+	plain := claudeHookRun(t, StopHook, cfg, cwd, map[string]any{})
+	var p map[string]string
+	if err := json.Unmarshal([]byte(plain), &p); err != nil || p["reason"] == "" {
+		t.Fatalf("plain hook output: %q", plain)
+	}
+	got := claudeHookRun(t, StopHookClaude, cfg, cwd, map[string]any{})
+	var res map[string]any
+	if err := json.Unmarshal([]byte(got), &res); err != nil {
+		t.Fatalf("claude hook output not JSON: %q", got)
+	}
+	if _, has := res["decision"]; has || len(res) != 1 {
+		t.Fatalf("envelope must be only hookSpecificOutput: %q", got)
+	}
+	hso, ok := res["hookSpecificOutput"].(map[string]any)
+	if !ok || len(hso) != 2 || hso["hookEventName"] != "Stop" || hso["additionalContext"] != p["reason"] {
+		t.Fatalf("hookSpecificOutput = %v, want Stop and reason %q", res["hookSpecificOutput"], p["reason"])
+	}
+	if strings.Contains(got, "secret") {
+		t.Fatalf("output must not carry message content: %q", got)
+	}
+}
+
+func TestStopHookClaudeSilentWhenNothingNew(t *testing.T) {
+	cfg, cwd, me := stopHookDirs(t)
+	b, err := bus.Open(cfg, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = b.Close() }()
+	if _, err := b.Register(me, "", "", false); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := b.SetStatus(me, "idle", "waiting for work", ""); err != nil {
+		t.Fatal(err)
+	}
+	if got := claudeHookRun(t, StopHookClaude, cfg, cwd, map[string]any{}); got != "" {
+		t.Fatalf("nothing new must print nothing: %q", got)
+	}
+}
+
+func TestStopHookClaudeHonorsStopHookActive(t *testing.T) {
+	cfg, cwd, me := stopHookDirs(t)
+	registeredWithMessage(t, cfg, me)
+	if got := claudeHookRun(t, StopHookClaude, cfg, cwd, map[string]any{"stop_hook_active": true}); got != "" {
+		t.Fatalf("stop_hook_active must print nothing: %q", got)
+	}
+}

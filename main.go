@@ -490,7 +490,7 @@ func run(cmd string, args []string) int {
 		// broken bus never keeps a harness from stopping.
 		fs := flag.NewFlagSet("agentbus stop-hook", flag.ContinueOnError)
 		path := fs.String("config", "", "configuration file")
-		format := fs.String("format", "", "hook stdin/stdout format: antigravity")
+		format := fs.String("format", "", "hook stdin/stdout format: antigravity, claude")
 		if err := parseFlags(fs, args); err != nil {
 			return 0
 		}
@@ -502,6 +502,8 @@ func run(cmd string, args []string) int {
 		switch *format {
 		case "":
 			cli.StopHook(cfg, os.Stdin, os.Stdout, os.Stderr)
+		case "claude":
+			cli.StopHookClaude(cfg, os.Stdin, os.Stdout, os.Stderr)
 		case "antigravity":
 			hi, ok := cli.StdinHookInput(os.Stdin)
 			cli.StopHookAntigravity(cfg, hi, ok, os.Stdout, os.Stderr)

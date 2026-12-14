@@ -25,6 +25,27 @@ import (
 // blocks a stop the harness is already continuing because of a Stop hook,
 // so two agents cannot keep each other awake at turn end.
 func StopHook(cfg config.Config, in io.Reader, out, warn io.Writer) {
+	stopHook(cfg, in, out, warn, func(out io.Writer, reason string) {
+		_ = json.NewEncoder(out).Encode(map[string]string{"decision": "block", "reason": reason})
+	})
+}
+
+// StopHookClaude is StopHook for Claude Code with `-format claude`: the same
+// input handling, guards and reason text, but the wake goes out as
+// {"hookSpecificOutput":{"hookEventName":"Stop","additionalContext":...}}.
+// Claude Code continues the turn on it without labeling the stop "Stop hook
+// reported a problem", which it does for decision:block.
+func StopHookClaude(cfg config.Config, in io.Reader, out, warn io.Writer) {
+	stopHook(cfg, in, out, warn, func(out io.Writer, reason string) {
+		_ = json.NewEncoder(out).Encode(map[string]any{"hookSpecificOutput": map[string]string{
+			"hookEventName": "Stop", "additionalContext": reason,
+		}})
+	})
+}
+
+// stopHook is the logic both envelopes share; emit writes the envelope for a
+// non-empty reason.
+func stopHook(cfg config.Config, in io.Reader, out, warn io.Writer, emit func(out io.Writer, reason string)) {
 	hi, _ := ReadHookInput(in, hookInputWait) // missing or odd input: the zero value
 	if hi.StopHookActive || hi.StopHookActiveGrok {
 		return
@@ -43,7 +64,7 @@ func StopHook(cfg config.Config, in io.Reader, out, warn io.Writer) {
 		return // this session has not registered, and the cwd name is another's
 	}
 	if reason := stopReason(b, cfg, as, true); reason != "" {
-		_ = json.NewEncoder(out).Encode(map[string]string{"decision": "block", "reason": reason})
+		emit(out, reason)
 	}
 }
 

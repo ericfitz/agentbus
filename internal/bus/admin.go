@@ -252,6 +252,9 @@ func (b *Bus) Reset() error {
 	if err := b.clearParks(); err != nil {
 		b.log.Warn("reset: could not clear park files", "err", err)
 	}
+	if err := b.clearHumanTurns(); err != nil {
+		b.log.Warn("reset: could not clear human-turn markers", "err", err)
+	}
 	return nil
 }
 

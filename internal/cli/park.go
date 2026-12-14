@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"strings"
 	"time"
 
 	"github.com/ericfitz/agentbus/internal/bus"
@@ -75,7 +76,19 @@ func UnparkHook(cfg config.Config, as string, hi HookInput, cwd string, warn io.
 	}
 	if name != "" {
 		_ = b.Unpark(name)
+		if humanPrompt(hi) {
+			_ = b.NoteHumanTurn(name) // the Codex wake bridge's headless cap restarts (#84)
+		}
 	}
+}
+
+// humanPrompt reports whether hi is a person typing: a top-level turn (no
+// AgentType) whose non-empty prompt is not agentbus text (the "Agentbus: "
+// prefix, or a wake head anywhere in it).
+func humanPrompt(hi HookInput) bool {
+	p := strings.TrimSpace(hi.Prompt)
+	return hi.AgentType == "" && p != "" &&
+		!strings.HasPrefix(p, "Agentbus: ") && !strings.Contains(p, wakeHeadEnd)
 }
 
 // parkedMatch wraps match, the wake predicate, for a session that may be

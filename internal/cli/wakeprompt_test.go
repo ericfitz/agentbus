@@ -277,3 +277,46 @@ func TestUnparkHookIgnoresWakePrompt(t *testing.T) {
 		}
 	}
 }
+
+func TestUnparkHookNotesHumanTurn(t *testing.T) {
+	cfg, sam, _ := wakeTestBus(t)
+	UnparkHook(cfg, "Sam", HookInput{Prompt: "fix the build"}, t.TempDir(), io.Discard)
+	if !sam.TakeHumanTurn("Sam") {
+		t.Fatal("a typed prompt must note a human turn")
+	}
+}
+
+func TestUnparkHookAgentbusTextIsNotHuman(t *testing.T) {
+	cfg, sam, pat := wakeTestBus(t)
+	wakeSend(t, pat, "Pat", bus.DMChannel("Sam"))
+	plain := IdleWakePrompt(sam, cfg, "Sam")
+	cfg.StatusStaleMinutes = 30
+	nudged := IdleWakePrompt(sam, cfg, "Sam")
+	stop := stopReason(sam, cfg, "Sam", true)
+	cwd := t.TempDir()
+	notHuman := []HookInput{
+		{Prompt: plain},
+		{Prompt: nudged},
+		{Prompt: stop},
+		{Prompt: "Agentbus: you have no status; call set_status."},
+		{Prompt: ""},
+		{Prompt: "   \n"},
+		{Prompt: "see " + plain + " thanks"},
+		{Prompt: "fix the build", AgentType: "worker"},
+	}
+	for _, hi := range notHuman {
+		UnparkHook(cfg, "Sam", hi, cwd, io.Discard)
+		if sam.TakeHumanTurn("Sam") {
+			t.Errorf("not a human prompt: %+v", hi)
+		}
+	}
+	for _, hi := range []HookInput{{Prompt: stop}, {Prompt: "fix the build", AgentType: "worker"}} {
+		if err := sam.Park("Sam"); err != nil {
+			t.Fatal(err)
+		}
+		UnparkHook(cfg, "Sam", hi, cwd, io.Discard)
+		if sam.Parked("Sam") {
+			t.Errorf("must still unpark: %+v", hi)
+		}
+	}
+}

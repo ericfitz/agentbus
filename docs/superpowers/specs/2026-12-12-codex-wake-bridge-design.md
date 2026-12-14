@@ -233,7 +233,8 @@ replied ready, in phase final, or for a row older than `final_at`.
   is per process and resets on rename. *(My call.)*
 - Headless cap (decision 10, #84): after 3 wakes in a row with no human prompt
   between them, stop waking until the hook reports one, and log a warning.
-  A successful `receive` does not clear this count. It is checked after the
+  (The marker signal, the per-process count and capping an open TUI are agent
+  rulings pending Eric; see decision 10.) A successful `receive` does not clear this count. It is checked after the
   loop guard and before any daemon call; a process that does not own the
   identity never consumes the marker.
 

@@ -772,8 +772,9 @@ direct messages.
   none until you type. If the hook is missing, not trusted by Codex or not
   installed (an old binary, or `agentbus install` not run), no marker is ever
   written, so the agent is woken 3 times per `agentbus mcp` process and then
-  never until a new process starts. A prompt that arrives between the check
-  and the wake command can let one extra wake through.
+  never until a new process starts. A prompt typed after the bridge's check
+  but before its wake command is taken at the next check, which resets the
+  count; the wake already in flight can make it 4 in a row, once.
 - If you start a turn in the same moment the bridge fires, the wake runs as one
   extra turn after yours.
 - A command that times out (60 s) is not retried, because Codex may have stored
@@ -817,8 +818,10 @@ Codex TUI yet; these steps do that.
    `humanturn/` in the data directory.
 2. Send the agent a DM from another agent. After the wake turn ends the file
    is gone and stays gone.
-3. Without typing, send three more DMs, each after the previous turn ended.
-   Two more wakes run, the third runs nothing, and `agentbus.log` has one
+3. Without typing, send three more DMs, each after the previous turn ended,
+   and make sure each wake turn calls `receive` (the loop guard also stops
+   at 3 wakes and is checked first, so without `receive` no `cap reached`
+   line appears). Two more wakes run, the third runs nothing, and `agentbus.log` has one
    `cap reached` line. Type a prompt and send a DM: one wake, and one
    `cap cleared` line.
 4. Quit the TUI after a typed prompt and send four DMs 40 s apart: three

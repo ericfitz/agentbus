@@ -600,3 +600,22 @@ func TestUninstallRemovesOldClaudeStopHook(t *testing.T) {
 		t.Fatalf("old Stop hook survived uninstall: %v", got)
 	}
 }
+
+func TestUninstallRemovesClaudeStopWrappers(t *testing.T) {
+	for _, cmd := range []string{"agentbus stop-hook -config /x", "sh -c 'agentbus stop-hook'"} {
+		t.Run(cmd, func(t *testing.T) {
+			home := t.TempDir()
+			body := `{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"` + cmd + `"},{"type":"command","command":"my-hook"}]}]}}`
+			p := writeHookBody(t, home, harnessByName(t, "claude"), body)
+			uo := uninstallOpts(home, &fakeHarness{home: home})
+			uo.Harness = "claude"
+			var out bytes.Buffer
+			if err := Uninstall(uo, &out); err != nil {
+				t.Fatal(err, out.String())
+			}
+			if got := hookCommands(readJSON(t, p), "Stop"); len(got) != 1 || got[0] != "my-hook" {
+				t.Fatalf("Stop commands = %v, want only my-hook", got)
+			}
+		})
+	}
+}

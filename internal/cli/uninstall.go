@@ -8,6 +8,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 )
 
@@ -294,9 +295,10 @@ func stripHookCommands(entry any, specs []hookSpec) (kept any, removed, drop boo
 	for _, ih := range inner {
 		match := false
 		for _, s := range specs {
-			hm, _ := ih.(map[string]any)
-			c, _ := hm["command"].(string)
-			if hasHookCommand(map[string]any{"hooks": []any{ih}}, s.command) || isReplacedCommand(c, s) {
+			// Uninstall keeps its substring match, for the spec command and
+			// for every command it replaced; only install's rewrite is exact.
+			one := map[string]any{"hooks": []any{ih}}
+			if hasHookCommand(one, s.command) || slices.ContainsFunc(s.replaces, func(r string) bool { return hasHookCommand(one, r) }) {
 				match = true
 				break
 			}

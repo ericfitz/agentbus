@@ -249,3 +249,27 @@ func TestSendToastOnHeldLock(t *testing.T) {
 		t.Fatalf("dev has %d messages after a given-up send", n)
 	}
 }
+
+// An automatic subscribe (the expiry resubscribe, a channel a status refresh
+// found) is not key-driven, so it is not bounded by actionWait: a lock held
+// past actionWait but released inside the busy budget must not drop it.
+func TestAutomaticSubscribeOutlastsActionWait(t *testing.T) {
+	f := newFixture(t)
+	old := actionWait
+	actionWait = 100 * time.Millisecond
+	t.Cleanup(func() { actionWait = old })
+	f.c.forget("dev") // as the expiry path does before resubscribing
+	release := holdWriteLock(t, f.c.cfg)
+	time.AfterFunc(400*time.Millisecond, release)
+	msg := f.m.subscribeCmd(bus.Channel{Name: "dev"}, "now")()
+	sm, ok := msg.(subscribedMsg)
+	if !ok {
+		t.Fatalf("msg = %T", msg)
+	}
+	if sm.err != nil {
+		t.Fatalf("automatic subscribe gave up: %v", sm.err)
+	}
+	if !f.c.isSubscribed("dev") {
+		t.Fatal("dev is not subscribed after the resubscribe")
+	}
+}

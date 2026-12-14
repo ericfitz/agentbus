@@ -1549,9 +1549,13 @@ func (m *Model) setChannels(chans []bus.Channel, tags [][]string, from string) t
 	return tea.Batch(cmds...)
 }
 
+// subscribeCmd serves the automatic subscribes (expiry resubscribe, a channel a
+// status refresh found): no key press waits on them, so they run on the base
+// bus and keep its full retry budget rather than actionWait. Key-driven
+// subscribes (compose.go) use c.subscribe.
 func (m *Model) subscribeCmd(ch bus.Channel, from string) tea.Cmd {
 	c := m.c
-	return func() tea.Msg { return subscribedMsg{channel: ch.Name, err: c.subscribe(ch, from)} }
+	return func() tea.Msg { return subscribedMsg{channel: ch.Name, err: c.subscribeOn(c.b, ch, from)} }
 }
 
 func (m *Model) statusCmd() tea.Cmd {

@@ -162,8 +162,8 @@ closed. The builder may instead take the daemon's pid from the control socket's 
 The #84 draft (`2026-12-14-codex-headless-wake-cap-design.md`, commit af9c944) records Eric's
 decision of 2026-12-14: after 3 wake turns since the last turn that did not come from `codex queue`,
 stop until one happens; a marker file written by the UserPromptSubmit hook is the signal. This
-design uses both, with the mtime change above and the count per identity and durable (decision 7). A quit thread
-then gets at most 3 wakes, from either waker, until a human types again.
+design uses both, with the mtime change above and the count per identity and durable (decision 7).
+A quit thread then gets at most 3 wakes, from either waker, until a human types again.
 
 ### Upgrade drain
 

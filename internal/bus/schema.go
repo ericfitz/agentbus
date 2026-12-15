@@ -1,10 +1,12 @@
 package bus
 
-const schemaVersion = 17
+const schemaVersion = 18
 
 // minCompatibleSchema is the lowest schema version whose binaries may keep
-// using a schema 17 database. The drain tables raise it to 17: a schema 16
-// process knows nothing of a drain and must be restarted (ADR 0037).
+// using the database. The drain tables raised it to 17: a schema 16 process
+// knows nothing of a drain and must be restarted (ADR 0037). Schema 18 (the
+// codex_wake_targets table and the codex-wake lease row, ADR 0039) is
+// additive: a schema 17 build ignores both, so the floor stays 17.
 const minCompatibleSchema = 17
 
 // upgradeDDL holds the coordinated-upgrade drain state: one row for the drain
@@ -254,6 +256,7 @@ CREATE TABLE IF NOT EXISTS leases (
   last_tick_at INTEGER NOT NULL DEFAULT 0
 );
 INSERT OR IGNORE INTO leases(name, owner, expires_at) VALUES ('maintenance', '', 0);
+` + codexWakeDDL + `
 CREATE TABLE IF NOT EXISTS meta (
   key TEXT PRIMARY KEY,
   value INTEGER NOT NULL
@@ -275,4 +278,25 @@ CREATE TABLE IF NOT EXISTS statuses (
 );
 ` + memoryAccessDDL + `
 ` + sessionKeyDDL + upgradeDDL + `
+`
+
+// codexWakeDDL holds the schema 18 additions: one row per Codex identity for
+// the outliving waker (ADR 0039) and the second lease row it competes for.
+// Shared by schema and the 17 -> 18 migration; every statement is idempotent.
+// Times are Unix ms.
+const codexWakeDDL = `
+CREATE TABLE IF NOT EXISTS codex_wake_targets (
+  sender TEXT PRIMARY KEY,
+  thread_id TEXT NOT NULL,
+  socket_path TEXT NOT NULL,
+  harness_pid INTEGER NOT NULL DEFAULT 0,
+  harness_start INTEGER NOT NULL DEFAULT 0,
+  human_seen_at INTEGER NOT NULL DEFAULT 0,
+  headless_wakes INTEGER NOT NULL DEFAULT 0,
+  last_wake_at INTEGER NOT NULL DEFAULT 0,
+  wakes_unanswered INTEGER NOT NULL DEFAULT 0,
+  failed_wakes INTEGER NOT NULL DEFAULT 0,
+  off INTEGER NOT NULL DEFAULT 0 CHECK (off IN (0,1))
+);
+INSERT OR IGNORE INTO leases(name, owner, expires_at) VALUES ('codex-wake', '', 0);
 `

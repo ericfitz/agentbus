@@ -306,6 +306,19 @@ func (b *Bus) RegisterSession(o RegisterOptions) (Registration, error) {
 	if err != nil {
 		return Registration{}, err
 	}
+	// A Codex wake target (ADR 0039) names one thread: a rename drops its
+	// row, and so does a register of the name under another key (a keyless
+	// register has key ''). A subagent register touches nothing.
+	if parent == "" {
+		for _, d := range dropped {
+			if _, err := tx.Exec("DELETE FROM codex_wake_targets WHERE sender=?", d); err != nil {
+				return Registration{}, internal(err)
+			}
+		}
+		if _, err := tx.Exec("DELETE FROM codex_wake_targets WHERE sender=? AND thread_id<>?", display, o.SessionKey); err != nil {
+			return Registration{}, internal(err)
+		}
+	}
 	if !resume {
 		// resume=false means no backlog at all, inbox included (human
 		// decision, ADR 0004): drop every subscription, including the inbox

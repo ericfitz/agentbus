@@ -97,6 +97,15 @@ func (m *wakeManager) registered(name, parent, sessionKey, client string) {
 	if m == nil {
 		return
 	}
+	m.registerLocked(name, parent, sessionKey, client)
+	// A name freed by a Codex thread and taken by another client: its old
+	// target row must not outlive it. Outside m.mu, as it writes the bus.
+	if parent == "" && client != codexClientName && m.cfg.CodexWake && wakeGOOS != "windows" {
+		m.dropTarget(name)
+	}
+}
+
+func (m *wakeManager) registerLocked(name, parent, sessionKey, client string) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if m.stopped {
@@ -159,9 +168,22 @@ func (m *wakeManager) registered(name, parent, sessionKey, client string) {
 			return cli.IdleWakePrompt(m.b, m.cfg, name)
 		},
 		// Consumes the marker `agentbus unpark` writes for a typed prompt (#84).
-		HumanTurn: func() bool { return m.b.TakeHumanTurn(name) },
-		Log:       m.log,
-		Timing:    timing,
+		HumanTurn: func() bool { return m.b.TakeCodexHumanTurn(name) },
+		// #82: the target row carries the headless count, so the cap holds
+		// across processes and reloads.
+		Loaded: func() error { return m.b.ArmCodexWakeTarget(name, sessionKey, run.socket) },
+		Headless: func() (int, error) {
+			t, _, err := m.b.CodexWakeTargetFor(name)
+			return t.HeadlessWakes, err
+		},
+		Counted: func() error {
+			if err := m.b.ArmCodexWakeTarget(name, sessionKey, run.socket); err != nil {
+				return err
+			}
+			return m.b.CountCodexBridgeWake(name)
+		},
+		Log:    m.log,
+		Timing: timing,
 	})
 	m.wg.Add(1)
 	go func() {
@@ -190,11 +212,24 @@ func (m *wakeManager) registered(name, parent, sessionKey, client string) {
 	}()
 }
 
+// dropTarget deletes name's target row; a failure is logged once per cause.
+func (m *wakeManager) dropTarget(name string) {
+	if err := m.b.DropCodexWakeTarget(name); err != nil {
+		m.log.Warn("codex wake target not dropped", "as", name, "err", err)
+	}
+}
+
 // received is called after a successful receive as as. It clears the loop
-// guard when as is the running bridge's identity.
+// guard when as is the running bridge's identity, and the durable
+// unanswered count for any Codex identity (#82).
 func (m *wakeManager) received(as string) {
 	if m == nil {
 		return
+	}
+	if m.cfg.CodexWake && wakeGOOS != "windows" && !strings.Contains(as, "/") {
+		if err := m.b.NoteCodexWakeReceive(as); err != nil {
+			m.log.Debug("codex wake receive not recorded", "as", as, "err", err)
+		}
 	}
 	m.mu.Lock()
 	run := m.cur

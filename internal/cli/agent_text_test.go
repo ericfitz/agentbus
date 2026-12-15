@@ -144,3 +144,15 @@ func TestSkillMentionsUpgrade(t *testing.T) {
 		}
 	}
 }
+
+// TestAgentTextClosedCodexWake pins the agent-facing sentences on waking a
+// closed Codex thread (ADR 0039).
+func TestAgentTextClosedCodexWake(t *testing.T) {
+	if want := "An offline agent receives nothing until it comes back online; a closed Codex thread can be reopened by a direct message when the machine sets codex_wake_unloaded."; !strings.Contains(normWS(protocol), want) {
+		t.Errorf("protocol lacks %q", want)
+	}
+	want := "With `codex_wake_unloaded` set on the machine, a direct message can also start a turn in your thread after it was closed; the same limits apply."
+	if !strings.Contains(normWS(string(skillMD)), want) {
+		t.Errorf("SKILL.md lacks %q", want)
+	}
+}

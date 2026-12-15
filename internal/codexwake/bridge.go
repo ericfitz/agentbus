@@ -85,8 +85,19 @@ type Deps struct {
 	// (and consumes that signal). Nil means never. The bridge calls it only
 	// after Prompt returned text, so only the identity's owner consumes it.
 	HumanTurn func() bool
-	Log       *slog.Logger
-	Timing    Timing
+	// Loaded runs each time ready finds the thread listed and loaded (#82:
+	// records the wake target). Nil means nothing. An error is one warning
+	// per state change and does not stop the bridge.
+	Loaded func() error
+	// Headless returns the durable count of wakes since the last human
+	// prompt. Nil keeps the count in memory only. The cap compares
+	// max(in-memory count, Headless()); an error withholds the wake.
+	Headless func() (int, error)
+	// Counted runs once per counted wake, after the in-memory count. An
+	// error is one warning per state change.
+	Counted func() error
+	Log     *slog.Logger
+	Timing  Timing
 }
 
 // Bridge wakes an idle Codex thread with `codex queue`. Create it with New
@@ -262,6 +273,7 @@ func (b *Bridge) ready(ctx context.Context, c *Client) error {
 		}
 		if ok {
 			b.clear("notloaded")
+			b.noteLoaded()
 			return nil
 		}
 		if b.set("notloaded") {
@@ -469,14 +481,40 @@ func (b *Bridge) headlessCapped() bool {
 			b.l.Info("codex headless wake cap cleared", "as", b.d.As)
 		}
 	}
-	if b.headless < b.t.MaxHeadlessWakes {
+	wakes := b.headless
+	if b.d.Headless != nil {
+		n, err := b.d.Headless()
+		if err != nil {
+			if b.set("countread") {
+				b.l.Warn("codex wake count unreadable; not waking", "as", b.d.As, "err", err)
+			}
+			return true
+		}
+		b.clear("countread")
+		wakes = max(wakes, n)
+	}
+	if wakes < b.t.MaxHeadlessWakes {
 		return false
 	}
 	if b.set("cap") {
 		b.l.Warn("codex headless wake cap reached; not waking until a prompt is typed",
-			"as", b.d.As, "wakes", b.headless)
+			"as", b.d.As, "wakes", wakes)
 	}
 	return true
+}
+
+// noteLoaded records the wake target once the thread is loaded.
+func (b *Bridge) noteLoaded() {
+	if b.d.Loaded == nil {
+		return
+	}
+	if err := b.d.Loaded(); err != nil {
+		if b.set("targetrec") {
+			b.l.Warn("codex wake target not recorded", "as", b.d.As, "err", err)
+		}
+		return
+	}
+	b.clear("targetrec")
 }
 
 // fire runs the command and handles its result.
@@ -537,6 +575,15 @@ func (b *Bridge) failed(ctx context.Context, c *Client) (nextStep, error) {
 // the headless count.
 func (b *Bridge) counted() {
 	b.headless++
+	if b.d.Counted != nil {
+		if err := b.d.Counted(); err != nil {
+			if b.set("countwrite") {
+				b.l.Warn("codex wake count not recorded", "as", b.d.As, "err", err)
+			}
+		} else {
+			b.clear("countwrite")
+		}
+	}
 	if b.wakes.Add(1) >= int64(b.t.MaxWakes) && b.set("guard") {
 		b.l.Warn("codex wake loop guard tripped; waiting for the agent to receive",
 			"as", b.d.As, "wakes", b.t.MaxWakes)

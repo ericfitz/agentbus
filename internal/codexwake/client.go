@@ -137,7 +137,12 @@ func (c *Client) LoadedThreads(ctx context.Context) ([]string, error) {
 
 // ThreadStatus reads the status type of the thread named in DialOptions.
 func (c *Client) ThreadStatus(ctx context.Context) (Status, error) {
-	raw, err := c.call(ctx, methodThreadRead, threadReadParams{ThreadID: c.o.ThreadID})
+	return c.StatusOf(ctx, c.o.ThreadID)
+}
+
+// StatusOf reads the status type of any thread on this connection.
+func (c *Client) StatusOf(ctx context.Context, threadID string) (Status, error) {
+	raw, err := c.call(ctx, methodThreadRead, threadReadParams{ThreadID: threadID})
 	if err != nil {
 		return "", err
 	}

@@ -17,6 +17,12 @@ const (
 	embedBatchesPT = 4 // embedding batches per tick
 )
 
+// Lease names. Both rows rank holders the same way (ADR 0034, ADR 0039).
+const (
+	leaseMaintenance = "maintenance"
+	leaseCodexWake   = "codex-wake"
+)
+
 // LeaseKind says what kind of process holds the maintenance lease.
 type LeaseKind string
 
@@ -69,23 +75,33 @@ func outranks(aVer, aKind, bVer, bKind string) bool {
 // expires_at, which leaves holder_owner stale; a row whose holder_owner is
 // not its owner ranks as lowest, so any stamped process outranks it.
 func (b *Bus) takeLease() bool {
+	return b.takeNamedLease(leaseMaintenance, 2*int64(b.cfg.CleanupIntervalSeconds)*1000)
+}
+
+// takeNamedLease reads the row of lease name and applies claimLease with
+// time to live ttlMs.
+func (b *Bus) takeNamedLease(name string, ttlMs int64) bool {
 	now := b.nowMs()
 	var owner, hVer, hKind, hOwner string
 	var expires int64
-	if err := b.db.QueryRow("SELECT owner, expires_at, holder_version, holder_kind, holder_owner FROM leases WHERE name='maintenance'").
+	if err := b.db.QueryRow("SELECT owner, expires_at, holder_version, holder_kind, holder_owner FROM leases WHERE name=?", name).
 		Scan(&owner, &expires, &hVer, &hKind, &hOwner); err != nil {
 		return false
 	}
-	return b.claimLease(now, owner, expires, hVer, hKind, hOwner)
+	return b.claimNamedLease(name, ttlMs, now, owner, expires, hVer, hKind, hOwner)
 }
 
-// claimLease decides from a read of the lease row and, if this process may
-// take it, applies one conditional update. A take from another owner also
-// requires expires_at to be unchanged since the read, so a stale read of an
-// expired row cannot steal a lease its holder just renewed; our own renewal
-// needs only the owner check.
+// claimLease is claimNamedLease for the maintenance lease.
 func (b *Bus) claimLease(now int64, owner string, expires int64, hVer, hKind, hOwner string) bool {
-	interval := int64(b.cfg.CleanupIntervalSeconds) * 1000
+	return b.claimNamedLease(leaseMaintenance, 2*int64(b.cfg.CleanupIntervalSeconds)*1000, now, owner, expires, hVer, hKind, hOwner)
+}
+
+// claimNamedLease decides from a read of the row of lease name and, if this
+// process may take it, applies one conditional update that sets the expiry
+// ttlMs after now. A take from another owner also requires expires_at to be
+// unchanged since the read, so a stale read of an expired row cannot steal a
+// lease its holder just renewed; our own renewal needs only the owner check.
+func (b *Bus) claimNamedLease(name string, ttlMs, now int64, owner string, expires int64, hVer, hKind, hOwner string) bool {
 	// Only a row some other binary rewrote (holder_owner stale) ranks as
 	// unstamped. A dev build records an empty version under its own owner;
 	// it keeps its kind so two dev processes of one kind do not flap.
@@ -96,8 +112,8 @@ func (b *Bus) claimLease(now int64, owner string, expires int64, hVer, hKind, hO
 	if !own && leaseLive(expires, now) && !outranks(b.leaseVersion, string(b.leaseKind), hVer, hKind) {
 		return false
 	}
-	q := "UPDATE leases SET owner=?, expires_at=?, holder_version=?, holder_kind=?, holder_pid=?, holder_owner=? WHERE name='maintenance' AND owner=?"
-	args := []any{b.owner, now + 2*interval, b.leaseVersion, string(b.leaseKind), os.Getpid(), b.owner, owner}
+	q := "UPDATE leases SET owner=?, expires_at=?, holder_version=?, holder_kind=?, holder_pid=?, holder_owner=? WHERE name=? AND owner=?"
+	args := []any{b.owner, now + ttlMs, b.leaseVersion, string(b.leaseKind), os.Getpid(), b.owner, name, owner}
 	if !own {
 		q += " AND expires_at=?"
 		args = append(args, expires)
@@ -110,7 +126,11 @@ func (b *Bus) claimLease(now int64, owner string, expires int64, hVer, hKind, hO
 	if err != nil || n != 1 {
 		return false
 	}
-	b.leaseTaken.Store(true)
+	if name == leaseCodexWake {
+		b.codexLeaseTaken.Store(true)
+	} else {
+		b.leaseTaken.Store(true)
+	}
 	return true
 }
 
@@ -163,6 +183,16 @@ func (b *Bus) Tick(ctx context.Context) {
 				return b.deleteChunk("session_bindings",
 					"updated_at < ? AND NOT EXISTS (SELECT 1 FROM sessions s WHERE s.session_key = session_bindings.session_key)",
 					[]any{now - int64(b.cfg.CursorIdleHours)*3_600_000})
+			})
+		}},
+		// A wake target (ADR 0039) is valid only while a binding maps its
+		// thread to its sender; a build older than schema 18 renames and
+		// prunes without touching the table, so this makes such rows go.
+		{"codex wake targets", func() error {
+			return b.loopChunks(tickCtx, func() (int, error) {
+				return b.deleteChunk("codex_wake_targets",
+					"NOT EXISTS (SELECT 1 FROM session_bindings sb WHERE sb.session_key = codex_wake_targets.thread_id AND sb.sender = codex_wake_targets.sender)",
+					nil)
 			})
 		}},
 		// After "stale sessions" so an owner whose session just expired

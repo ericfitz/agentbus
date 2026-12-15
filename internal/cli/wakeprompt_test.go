@@ -58,6 +58,16 @@ func wakeTestBus(t *testing.T) (cfg config.Config, sam, pat *bus.Bus) {
 	return cfg, peerBus(t, cfg, "Sam"), peerBus(t, cfg, "Pat")
 }
 
+// smallCapBus is wakeTestBus with receive_max_count set before the buses open
+// (the peek limit comes from the bus's own config).
+func smallCapBus(t *testing.T, limit int) (cfg config.Config, sam, pat *bus.Bus) {
+	t.Helper()
+	cfg, _, _ = stopHookDirs(t)
+	cfg.StatusStaleMinutes = 0
+	cfg.ReceiveMaxCount = limit
+	return cfg, peerBus(t, cfg, "Sam"), peerBus(t, cfg, "Pat")
+}
+
 func wakeSend(t *testing.T, from *bus.Bus, as, channel string) {
 	t.Helper()
 	if _, err := from.Send(as, bus.SendInput{Channel: channel, Content: "x"}); err != nil {
@@ -336,5 +346,169 @@ func TestUnparkHookAgentbusTextIsNotHuman(t *testing.T) {
 		if sam.Parked("Sam") {
 			t.Errorf("must still unpark: %+v", hi)
 		}
+	}
+}
+
+const wantUnloadedWake = "Agentbus: 1 new message(s) for Sam. Call receive (ack the previous batch) and handle what concerns you."
+
+// TestUnloadedWakePromptText: the wake head only. Sam is live with no status
+// and nudging on, so IdleWakePrompt would prefix the nudge.
+func TestUnloadedWakePromptText(t *testing.T) {
+	cfg, _, _ := stopHookDirs(t)
+	cfg.StatusStaleMinutes = 30
+	sam := peerBus(t, cfg, "Sam")
+	kim := peerBus(t, cfg, "Kim")
+	wakeSend(t, kim, "Kim", bus.DMChannel("Sam"))
+	if idle := IdleWakePrompt(sam, cfg, "Sam"); idle != "Agentbus: you have no status; call set_status. "+wantUnloadedWake {
+		t.Fatalf("setup: IdleWakePrompt must nudge, got %q", idle)
+	}
+	got := UnloadedWakePrompt(sam, cfg, "Sam")
+	if got != wantUnloadedWake {
+		t.Fatalf("got %q want %q", got, wantUnloadedWake)
+	}
+	if !isWakePrompt(got) || humanPrompt(HookInput{Prompt: got}) || !strings.HasPrefix(got, "Agentbus: ") {
+		t.Fatalf("not recognized as a wake prompt: %q", got)
+	}
+	for _, r := range got {
+		if r < 0x20 || r == 0x7f {
+			t.Fatalf("control byte in %q", got)
+		}
+	}
+}
+
+// channelBacklog subscribes Sam to general and has Pat post n messages there,
+// then a DM to Sam: with a small ReceiveMaxCount the backlog fills a peek.
+func channelBacklog(t *testing.T, sam, pat *bus.Bus, n int) {
+	t.Helper()
+	if _, err := pat.CreateChannel("Pat", "general", "ordinary"); err != nil {
+		t.Fatal(err)
+	}
+	if err := sam.Subscribe("Sam", "general", "now"); err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < n; i++ {
+		wakeSend(t, pat, "Pat", "general")
+	}
+	wakeSend(t, pat, "Pat", bus.DMChannel("Sam"))
+}
+
+// A DM behind a full peek of channel backlog must still wake (the peek's
+// limit applies before the match).
+func TestUnloadedWakePromptBacklogDoesNotMaskDM(t *testing.T) {
+	cfg, sam, pat := smallCapBus(t, 3)
+	channelBacklog(t, sam, pat, 5)
+	if got := UnloadedWakePrompt(sam, cfg, "Sam"); got != wantUnloadedWake {
+		t.Fatalf("got %q want %q", got, wantUnloadedWake)
+	}
+}
+
+func TestWakeHeadParkedBacklogDoesNotMaskDM(t *testing.T) {
+	cfg, sam, pat := smallCapBus(t, 3)
+	channelBacklog(t, sam, pat, 5)
+	if err := sam.Park("Sam"); err != nil {
+		t.Fatal(err)
+	}
+	if got := wakeHead(sam, cfg, "Sam", false); got != wantUnloadedWake {
+		t.Fatalf("got %q want %q", got, wantUnloadedWake)
+	}
+}
+
+func TestUnloadedWakePromptParkedAgent(t *testing.T) {
+	cfg, sam, pat := wakeTestBus(t)
+	if err := sam.Park("Sam"); err != nil {
+		t.Fatal(err)
+	}
+	wakeSend(t, pat, "Pat", bus.DMChannel("Sam"))
+	if got := UnloadedWakePrompt(sam, cfg, "Sam"); got != wantUnloadedWake {
+		t.Fatalf("got %q", got)
+	}
+}
+
+func TestUnloadedWakePromptPlusAtCap(t *testing.T) {
+	cfg, sam, pat := smallCapBus(t, 2)
+	for i := 0; i < 3; i++ {
+		wakeSend(t, pat, "Pat", bus.DMChannel("Sam"))
+	}
+	want := "Agentbus: 2+ new message(s) for Sam. " + wakeHeadEnd
+	if got := UnloadedWakePrompt(sam, cfg, "Sam"); got != want {
+		t.Fatalf("got %q want %q", got, want)
+	}
+}
+
+func TestUnloadedWakePromptDMOnly(t *testing.T) {
+	cfg, sam, pat := wakeTestBus(t)
+	if _, err := pat.CreateChannel("Pat", "general", "ordinary"); err != nil {
+		t.Fatal(err)
+	}
+	if err := sam.Subscribe("Sam", "general", "now"); err != nil {
+		t.Fatal(err)
+	}
+	wakeSend(t, pat, "Pat", "general")
+	if got := wakeHead(sam, cfg, "Sam", false); got == "" {
+		t.Fatalf("setup: the channel message must wake an ordinary agent")
+	}
+	if got := UnloadedWakePrompt(sam, cfg, "Sam"); got != "" {
+		t.Fatalf("channel message alone: got %q", got)
+	}
+	wakeSend(t, pat, "Pat", bus.DMChannel("Sam"))
+	wakeSend(t, pat, "Pat", "general")
+	if got := UnloadedWakePrompt(sam, cfg, "Sam"); got != wantUnloadedWake {
+		t.Fatalf("with a DM the count is the DMs only: got %q", got)
+	}
+}
+
+func TestUnloadedWakePromptIgnoresCoordinator(t *testing.T) {
+	cfg, sam, pat := wakeTestBus(t)
+	if _, _, err := sam.StartDrain("1"); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := sam.CancelDrain(); err != nil {
+		t.Fatal(err)
+	}
+	if err := sam.EndSessions(); err != nil {
+		t.Fatal(err)
+	}
+	msgs, err := sam.Wait(context.Background(), "Sam", nil, false, nil, time.Nanosecond)
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := false
+	for _, m := range msgs {
+		if m.Channel == bus.DMChannel("Sam") && m.Sender == bus.CoordinatorName {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("setup: dm/Sam holds no coordinator message: %+v", msgs)
+	}
+	if got := UnloadedWakePrompt(sam, cfg, "Sam"); got != "" {
+		t.Fatalf("coordinator message alone: got %q", got)
+	}
+	wakeSend(t, pat, "Pat", bus.DMChannel("Sam"))
+	if got := UnloadedWakePrompt(sam, cfg, "Sam"); got != wantUnloadedWake {
+		t.Fatalf("with Pat's DM: got %q", got)
+	}
+}
+
+func TestUnloadedWakePromptOwnMessage(t *testing.T) {
+	cfg, sam, _ := wakeTestBus(t)
+	// The bus refuses a DM to oneself, and Sam's DM to Pat is not Sam's inbox.
+	if _, err := sam.Send("Sam", bus.SendInput{Channel: bus.DMChannel("Sam"), Content: "x"}); err == nil {
+		t.Fatal("setup: the bus accepted a DM to oneself")
+	}
+	wakeSend(t, sam, "Sam", bus.DMChannel("Pat"))
+	if got := UnloadedWakePrompt(sam, cfg, "Sam"); got != "" {
+		t.Fatalf("own message: got %q", got)
+	}
+}
+
+func TestUnloadedWakePromptPendingBatch(t *testing.T) {
+	cfg, sam, pat := wakeTestBus(t)
+	wakeSend(t, pat, "Pat", bus.DMChannel("Sam"))
+	if res, err := sam.Receive("Sam", bus.ReceiveInput{}); err != nil || len(res.Messages) != 1 {
+		t.Fatalf("%+v %v", res, err)
+	}
+	if got := UnloadedWakePrompt(sam, cfg, "Sam"); got != "" {
+		t.Fatalf("handed out and not acked: got %q", got)
 	}
 }

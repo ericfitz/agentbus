@@ -166,6 +166,10 @@ type rigOpts struct {
 	timing   Timing
 	// humanTurn is Deps.HumanTurn; nil leaves it unset.
 	humanTurn func() bool
+	// loaded, headless and counted are the #82 Deps; nil leaves them unset.
+	loaded   func() error
+	headless func() (int, error)
+	counted  func() error
 }
 
 func newRig(t *testing.T, o rigOpts) *rig {
@@ -237,6 +241,9 @@ func newRig(t *testing.T, o rigOpts) *rig {
 			return ""
 		},
 		HumanTurn: o.humanTurn,
+		Loaded:    o.loaded,
+		Headless:  o.headless,
+		Counted:   o.counted,
 		Log:       slog.New(r.log),
 		Timing:    o.timing,
 	})
@@ -1174,4 +1181,150 @@ func TestHeadlessCapNotConsumedWhenPromptEmpty(t *testing.T) {
 	if h.pending.Load() != 1 {
 		t.Fatal("the marker was consumed")
 	}
+}
+
+// ledger is the durable headless count the three #82 Deps share, as the
+// target row is in the real wiring.
+type ledger struct {
+	n         atomic.Int64
+	readErr   atomic.Bool // headless reads fail
+	countErr  atomic.Bool // counted fails
+	loadedErr atomic.Bool // loaded fails
+	reads     atomic.Int64
+	loads     atomic.Int64
+}
+
+func (l *ledger) opts(o rigOpts) rigOpts {
+	o.loaded = func() error {
+		l.loads.Add(1)
+		if l.loadedErr.Load() {
+			return errors.New("arm failed")
+		}
+		return nil
+	}
+	o.headless = func() (int, error) {
+		l.reads.Add(1)
+		if l.readErr.Load() {
+			return 0, errors.New("read failed")
+		}
+		return int(l.n.Load()), nil
+	}
+	o.counted = func() error {
+		if l.countErr.Load() {
+			return errors.New("write failed")
+		}
+		l.n.Add(1)
+		return nil
+	}
+	return o
+}
+
+// humanTurn reports one human turn and zeroes the ledger, as
+// TakeCodexHumanTurn does for the row.
+func (l *ledger) humanTurn(h *humanTurns) func() bool {
+	return func() bool {
+		if h.fn() {
+			l.n.Store(0)
+			return true
+		}
+		return false
+	}
+}
+
+func TestHeadlessCapUsesDurableCount(t *testing.T) {
+	l := &ledger{}
+	l.n.Store(2)
+	r := newRig(t, l.opts(rigOpts{timing: capTiming(3)}))
+	r.q.leave = true
+	r.start()
+	r.pending.Store(1)
+	wakeAndReceive(t, r, 1)
+	r.noMoreThan(t, 1)
+	if got := l.n.Load(); got != 3 {
+		t.Fatalf("ledger = %d, want 3", got)
+	}
+	if n := r.log.count(slog.LevelWarn, "headless wake cap reached"); n != 1 {
+		t.Fatalf("cap warnings = %d, want 1", n)
+	}
+}
+
+func TestHeadlessCapAcrossReload(t *testing.T) {
+	l := &ledger{}
+	h := &humanTurns{}
+	r1 := newRig(t, l.opts(rigOpts{timing: capTiming(3), humanTurn: l.humanTurn(h)}))
+	r1.q.leave = true
+	r1.start()
+	r1.pending.Store(1)
+	wakeAndReceive(t, r1, 1)
+	wakeAndReceive(t, r1, 2)
+	r1.stop() // the first process ends; only the ledger remains
+
+	r2 := newRig(t, l.opts(rigOpts{timing: capTiming(3), humanTurn: l.humanTurn(h)}))
+	r2.q.leave = true
+	r2.start()
+	r2.pending.Store(1)
+	wakeAndReceive(t, r2, 1)
+	r2.noMoreThan(t, 1) // 2 + 1 reaches the cap
+	if got := l.n.Load(); got != 3 {
+		t.Fatalf("ledger = %d, want 3", got)
+	}
+	h.take()
+	wakeAndReceive(t, r2, 2)
+	wakeAndReceive(t, r2, 3)
+	wakeAndReceive(t, r2, 4)
+	r2.noMoreThan(t, 4)
+}
+
+func TestHeadlessCapLedgerErrorWithholds(t *testing.T) {
+	l := &ledger{}
+	l.readErr.Store(true)
+	r := newRig(t, l.opts(rigOpts{timing: capTiming(3)}))
+	r.q.leave = true
+	r.start()
+	r.pending.Store(1)
+	r.noMoreThan(t, 0)
+	eventually(t, "the unreadable warning", func() bool {
+		return r.log.count(slog.LevelWarn, "codex wake count unreadable; not waking") == 1
+	})
+	time.Sleep(never)
+	if n := r.log.count(slog.LevelWarn, "codex wake count unreadable; not waking"); n != 1 {
+		t.Fatalf("unreadable warnings = %d, want 1 (one per state change)", n)
+	}
+	l.readErr.Store(false)
+	eventually(t, "a wake once the count reads", r.calls(1))
+}
+
+func TestCountedErrorStillCapsInMemory(t *testing.T) {
+	l := &ledger{}
+	l.countErr.Store(true)
+	r := newRig(t, l.opts(rigOpts{timing: capTiming(2)}))
+	r.q.leave = true
+	r.start()
+	r.pending.Store(1)
+	wakeAndReceive(t, r, 1)
+	wakeAndReceive(t, r, 2)
+	r.noMoreThan(t, 2)
+	if got := l.n.Load(); got != 0 {
+		t.Fatalf("ledger = %d, want 0 (writes fail)", got)
+	}
+	if n := r.log.count(slog.LevelWarn, "codex wake count not recorded"); n != 1 {
+		t.Fatalf("count write warnings = %d, want 1", n)
+	}
+}
+
+func TestLoadedCalledOnReady(t *testing.T) {
+	l := &ledger{}
+	l.loadedErr.Store(true)
+	r := newRig(t, l.opts(rigOpts{}))
+	r.start()
+	eventually(t, "loaded called", func() bool { return l.loads.Load() == 1 })
+	eventually(t, "armed", func() bool { return r.waitCall.Load() >= 1 }) // an error does not stop the bridge
+	if n := r.log.count(slog.LevelWarn, "codex wake target not recorded"); n != 1 {
+		t.Fatalf("not-recorded warnings = %d, want 1", n)
+	}
+	l.loadedErr.Store(false)
+	r.d.DropConnections()
+	eventually(t, "loaded again after a reconnect", func() bool { return l.loads.Load() == 2 })
+	r.pending.Store(1)
+	eventually(t, "a wake", r.calls(1))
 }

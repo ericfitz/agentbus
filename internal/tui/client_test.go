@@ -1,10 +1,13 @@
 package tui
 
 import (
+	"context"
 	"database/sql"
+	"fmt"
 	"io"
 	"log/slog"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -271,5 +274,97 @@ func TestAutomaticSubscribeOutlastsActionWait(t *testing.T) {
 	}
 	if !f.c.isSubscribed("dev") {
 		t.Fatal("dev is not subscribed after the resubscribe")
+	}
+}
+
+// capLog records every log line's message and attributes.
+type capLog struct {
+	mu    sync.Mutex
+	lines []string
+}
+
+func (l *capLog) Enabled(context.Context, slog.Level) bool { return true }
+func (l *capLog) Handle(_ context.Context, r slog.Record) error {
+	var sb strings.Builder
+	sb.WriteString(r.Message)
+	r.Attrs(func(a slog.Attr) bool {
+		fmt.Fprintf(&sb, " %s=%q", a.Key, a.Value.String())
+		return true
+	})
+	l.mu.Lock()
+	l.lines = append(l.lines, sb.String())
+	l.mu.Unlock()
+	return nil
+}
+func (l *capLog) WithAttrs([]slog.Attr) slog.Handler { return l }
+func (l *capLog) WithGroup(string) slog.Handler      { return l }
+func (l *capLog) has(sub string) bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	for _, s := range l.lines {
+		if strings.Contains(s, sub) {
+			return true
+		}
+	}
+	return false
+}
+func (l *capLog) all() string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return strings.Join(l.lines, "\n")
+}
+
+func waitLog(t *testing.T, l *capLog, sub string) {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for !l.has(sub) {
+		if time.Now().After(deadline) {
+			t.Fatalf("no log line containing %q:\n%s", sub, l.all())
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+}
+
+func TestTUIClientStartsAndStopsTheUnloadedWaker(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		ticking bool
+		mod     func(*config.Config)
+	}{
+		{"embedding off", true, func(*config.Config) {}},
+		{"endpoint without key", false, func(c *config.Config) {
+			c.EmbeddingEndpoint = "http://127.0.0.1:1/v1/embeddings"
+			c.EmbeddingModel = "m"
+			c.EmbeddingAPIKeyEnv = "AGENTBUS_TEST_NO_SUCH_KEY"
+			c.EmbeddingAPIKeyFile = ""
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("PATH", t.TempDir())
+			t.Setenv("CODEX_HOME", t.TempDir())
+			cfg := testConfig(t)
+			cfg.CodexWakeUnloaded = true
+			tc.mod(&cfg)
+			cl := &capLog{}
+			c, err := newClient(cfg, "eric", slog.New(cl))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if c.ticking != tc.ticking {
+				t.Fatalf("ticking = %v", c.ticking)
+			}
+			// The waker started (whatever ticking is) and its probe found no socket.
+			waitLog(t, cl, `codex unloaded wake off reason="no daemon socket"`)
+			if c.b.HoldsCodexWakeLease() {
+				t.Fatal("a TUI with nothing to probe holds the codex-wake lease")
+			}
+			if err := c.close(); err != nil {
+				t.Fatal(err)
+			}
+			// close stopped the waker (the line comes from the stop func).
+			if !cl.has("codex unloaded wake stopped") {
+				t.Fatalf("close did not stop the waker:\n%s", cl.all())
+			}
+		})
 	}
 }

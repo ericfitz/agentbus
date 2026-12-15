@@ -56,3 +56,12 @@ From the plan:
 - If a human prompt wins the race, the wake runs as one extra turn after theirs.
 - A message stored by a command that then failed or timed out may run later as a late wake turn.
 - Stopping the MCP server cancels a running `codex queue`, which kills it; the server may wait up to 2 s more for the command's output pipes if a child process holds them.
+
+## Amendment, 2026-12-15 ([ADR 0039](0039-codex-outliving-waker.md), issue #82)
+
+The original text above stays as decided. ADR 0039 changes the following.
+
+- **Human decision 5 (in-process bridge only) is amended.** With `codex_wake_unloaded` true, a live `agentbus mcp` or agentbus TUI process that holds the `codex-wake` lease can also wake a Codex identity whose own `agentbus mcp` has exited. Decision 2 (the bridge runs in each thread's own process) stands for the loaded case.
+- **Human decision 7 is amended.** A waker may fire at a thread the daemon reports `notLoaded` when agentbus sees no other host (ADR 0039, decision 3A), and at a loaded, idle thread whose agent holds no session row. Decision 7's anti-goal stays: no competing writer on a thread another host runs.
+- **The consequence "nothing ... for a thread the daemon has unloaded" holds only with `codex_wake_unloaded` false**, its default.
+- **The headless cap's count is per identity and durable** (a column of `codex_wake_targets`), kept across restarts and shared by both wakers. The ruling "the count is per `agentbus mcp` process" is superseded by ADR 0039, decision 7A.

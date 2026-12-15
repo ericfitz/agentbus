@@ -35,7 +35,7 @@ thread running. The bridge cannot see a TUI; this spec picks how it learns of a 
 2. **Prompt hook marker (chosen).** Only the prompt text says who started a turn. The hook records
    a marker for a prompt agentbus did not write; the bridge consumes it. Its errors (hook missing,
    untrusted, no identity) leave the counter alone, so the cap fails closed.
-   - **2A, counter in the bridge (chosen).** Smallest change; zero in a new process (see Restart).
+   - **2A, counter in the bridge (chosen).** Smallest change; zero in a new process (see Restart). **Superseded by #82 ([ADR 0039](../../adr/0039-codex-outliving-waker.md), decision 7A): the count moved to `codex_wake_targets`, per identity and durable.**
    - **2B, count in a file keyed by thread id,** added by the bridge and removed by the hook.
      Survives a reload, but the bridge gains a write-failure path and stale files per thread.
 3. **`thread/read` fields** (`readState.firstUnread`, `recencyAt`). No new call, but who sets them
@@ -65,7 +65,7 @@ thread running. The bridge cannot see a TUI; this spec picks how it learns of a 
 - **Logging.** Once per state change, with the existing `set`/`clear` flags (key `cap`): Warn
   `codex headless wake cap reached; not waking until a prompt is typed` (`as`, `wakes`) when a wake
   is first withheld, and Info `codex headless wake cap cleared` when a human turn ends it.
-- **Restart, rename, new key.** The counter is per `Bridge`: 0 in a new `agentbus mcp`, after a
+- **Restart, rename, new key.** *(Superseded 2026-12-15 by #82: the count is durable per identity and survives a restart; a rename or new key starts a new row.)* The counter is per `Bridge`: 0 in a new `agentbus mcp`, after a
   rename and after a new session key (`/new`, `/clear`). Under decision 5 the only known headless
   restart is the `--resume` race reload, which needs about 60 s of quiet first: a faster loop
   cannot hit it, and each hit costs one more run of 3. A stale marker at start changes nothing.
@@ -76,7 +76,7 @@ thread running. The bridge cannot see a TUI; this spec picks how it learns of a 
 
 Fail direction and accepted residuals:
 - No working hook (removed, untrusted after an install change, old binary): no marker is ever
-  written, so the bridge stops after 3 wakes per process, TUI open or not. install.md must say so.
+  written, so the bridge stops after 3 wakes per process, TUI open or not. install.md must say so. *(Superseded 2026-12-15 by #82: 3 wakes per identity for the life of its row.)*
 - An attended TUI where nobody types is capped too. That is the proxy Eric chose.
 - A human prompt landing between the consume and the command lets one wake through uncounted
   (4 in a row, once). A prompt that starts with `Agentbus: ` does not reset the cap.
@@ -160,7 +160,7 @@ follow-up issue).
 1. The cap also applies to an agent idling in an open Codex TUI: it follows the proxy rule Eric
    chose ("after 3 headless wakes in a row, stop waking until a non-wake turn happens"), which
    cannot tell an attached-but-idle TUI from a quit one. Cost if wrong: raise or drop the cap.
-2. Counter storage: 2A (in the bridge, per process). #82 is spec-only and undecided; 2B can follow
+2. Counter storage: 2A (in the bridge, per process; superseded 2026-12-15 by #82). #82 is spec-only and undecided; 2B can follow
    it. Cost if wrong: a restarted process gets one fresh run of 3.
 3. The marker directory amends the bridge spec's "no new long-lived file" constraint (a
    constraint, not a numbered human decision; park files are the precedent). Built on the branch,

@@ -35,7 +35,9 @@ daemon's control socket to decide when.
 
 - Putting message content into Codex. The agent still calls `receive`.
 - Waking Codex threads whose `agentbus mcp` process is not running. That
-  includes a thread the daemon has unloaded (decision 5).
+  includes a thread the daemon has unloaded (decision 5). Amended by
+  [ADR 0039](../../adr/0039-codex-outliving-waker.md): with
+  `codex_wake_unloaded` true, another live agentbus process can wake it.
 - Replacing the Stop hook. Messages that arrive during a turn stay its job.
 - Windows named-pipe support for the daemon (later, if Codex offers it).
 
@@ -69,7 +71,7 @@ daemon's control socket to decide when.
    re-runs the agentbus register hook. On a busy thread a queued message runs
    as its own turn after the current one (Finding 11). On an idle thread with
    a TUI open, the TUI shows and runs it (Finding 10).
-5. **Human decision (2026-12-13):** only the in-process bridge wakes a Codex
+5. **Human decision (2026-12-13), amended by [ADR 0039](../../adr/0039-codex-outliving-waker.md):** only the in-process bridge wakes a Codex
    thread (decision 2 stands). The bridge's `agentbus mcp` process does not
    outlive the loaded thread, so a Codex agent is woken while its thread is
    loaded: with a TUI open, or for about 60 s after the last client leaves.
@@ -113,7 +115,7 @@ daemon's control socket to decide when.
    Agent rulings under it, confirmed by Eric on 2026-12-14 (now human decisions):
    the signal is a marker file `humanturn/<identity>` that the Codex
    UserPromptSubmit hook writes for a prompt agentbus did not write; the
-   count is per `agentbus mcp` process; and the cap also applies to an agent
+   count is per `agentbus mcp` process *(superseded 2026-12-15 by #82, ADR 0039 decision 7A: per identity and durable)*; and the cap also applies to an agent
    idling in an open Codex TUI. Eric added a wake key in the agentbus TUI
    that writes the marker and wakes the agent (designed separately).
 

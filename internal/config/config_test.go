@@ -545,3 +545,26 @@ func TestCodexWake(t *testing.T) {
 		}
 	}
 }
+
+func TestCodexWakeUnloaded(t *testing.T) {
+	t.Setenv("AGENTBUS_CONFIG", filepath.Join(t.TempDir(), "missing.json"))
+	t.Setenv("AGENTBUS_DATA_DIR", "")
+	c, _, err := Load("")
+	if err != nil || c.CodexWakeUnloaded {
+		t.Fatalf("no file: CodexWakeUnloaded = %v, err = %v; want false", c.CodexWakeUnloaded, err)
+	}
+	c, _, err = Load(write(t, t.TempDir(), `{}`))
+	if err != nil || c.CodexWakeUnloaded {
+		t.Fatalf("{}: CodexWakeUnloaded = %v, err = %v; want false", c.CodexWakeUnloaded, err)
+	}
+	c, _, err = Load(write(t, t.TempDir(), `{"codex_wake_unloaded": true}`))
+	if err != nil || !c.CodexWakeUnloaded {
+		t.Fatalf("true: CodexWakeUnloaded = %v, err = %v; want true", c.CodexWakeUnloaded, err)
+	}
+	for _, body := range []string{`{"codex_wake_unloaded": null}`, `{"codex_wake_unloaded": "yes"}`, `{"codex_wake_unloaded": 1}`} {
+		_, _, err := Load(write(t, t.TempDir(), body))
+		if err == nil || !strings.Contains(err.Error(), "codex_wake_unloaded") {
+			t.Errorf("%s: want an error naming codex_wake_unloaded, got %v", body, err)
+		}
+	}
+}

@@ -152,7 +152,14 @@ const nudgeTextRunes = 80
 func wakeHead(b *bus.Bus, cfg config.Config, as string, withChannels bool) string {
 	// A nanosecond timeout makes Wait check once and return.
 	// A parked session keeps only its direct messages (ADR 0025 decision 3).
-	msgs, err := b.Wait(context.Background(), as, nil, false, WakeMatch(b, as), time.Nanosecond)
+	// A parked agent keeps only its DMs: restrict the peek to the inbox, because
+	// the peek's receive_max_count limit applies before the match and a channel
+	// backlog would otherwise hide a DM behind it.
+	var only []string
+	if b.Parked(as) {
+		only = []string{bus.DMChannel(as)}
+	}
+	msgs, err := b.Wait(context.Background(), as, only, false, WakeMatch(b, as), time.Nanosecond)
 	if err != nil || len(msgs) == 0 {
 		return ""
 	}
@@ -165,16 +172,43 @@ func wakeHead(b *bus.Bus, cfg config.Config, as string, withChannels bool) strin
 		}
 	}
 	sort.Strings(chans)
-	n := fmt.Sprint(len(msgs))
-	if len(msgs) >= cfg.ReceiveMaxCount {
-		n += "+"
-	}
 	where := ""
 	if withChannels {
 		where = " on " + strings.Join(chans, ", ")
 	}
-	return fmt.Sprintf("Agentbus: %s new message(s) for %s%s. Call receive "+
-		"(ack the previous batch) and handle what concerns you.", n, as, where)
+	return wakeSentence(cfg, as, len(msgs), where)
+}
+
+// wakeSentence is the head text for n unreceived messages; where is "" or
+// " on <channels>". A count at the receive cap carries a "+".
+func wakeSentence(cfg config.Config, as string, n int, where string) string {
+	count := fmt.Sprint(n)
+	if n >= cfg.ReceiveMaxCount {
+		count += "+"
+	}
+	return fmt.Sprintf("Agentbus: %s new message(s) for %s%s. %s", count, as, where, wakeHeadEnd)
+}
+
+// UnloadedWakePrompt is the text of the turn the outliving waker queues for
+// as: the wake head alone, no status nudge and no channel names (human
+// decision, 2026-12-15). It counts only unreceived direct messages on as's
+// inbox that as did not send and the upgrade coordinator did not send, and is
+// "" when there are none or on any error. It checks neither the upgrade drain
+// nor liveness; the waker does.
+func UnloadedWakePrompt(b *bus.Bus, cfg config.Config, as string) string {
+	inbox := bus.DMChannel(as)
+	match := func(m bus.Message) bool {
+		return m.Channel == inbox && m.Sender != as && m.Sender != bus.CoordinatorName
+	}
+	// Peek only the inbox: the peek's limit applies before the match, so a
+	// channel backlog would hide a DM. (A run of coordinator DMs as long as
+	// receive_max_count ahead of a peer DM could still mask it; drains send
+	// a handful.)
+	msgs, err := b.Wait(context.Background(), as, []string{inbox}, false, match, time.Nanosecond)
+	if err != nil || len(msgs) == 0 {
+		return ""
+	}
+	return wakeSentence(cfg, as, len(msgs), "")
 }
 
 // WakeMatch is the wake predicate of `agentbus wait -as as` with no filter.

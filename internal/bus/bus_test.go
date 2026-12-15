@@ -274,7 +274,7 @@ func TestOpenNewerSchemaByMinCompatible(t *testing.T) {
 	}{
 		{"floor 17", "UPDATE meta SET value=17 WHERE key='min_compatible_schema'", true},
 		{"floor 16", "UPDATE meta SET value=16 WHERE key='min_compatible_schema'", true},
-		{"floor 18", "UPDATE meta SET value=18 WHERE key='min_compatible_schema'", false},
+		{"floor above this build", fmt.Sprintf("UPDATE meta SET value=%d WHERE key='min_compatible_schema'", schemaVersion+1), false},
 		{"row missing", "DELETE FROM meta WHERE key='min_compatible_schema'", false},
 		{"table missing", "DROP TABLE meta", false},
 	}
@@ -285,7 +285,7 @@ func TestOpenNewerSchemaByMinCompatible(t *testing.T) {
 			if _, err := b.db.Exec(c.setup); err != nil {
 				t.Fatal(err)
 			}
-			for _, q := range []string{"PRAGMA user_version = 18", "DROP INDEX sessions_heartbeat"} {
+			for _, q := range []string{fmt.Sprintf("PRAGMA user_version = %d", schemaVersion+1), "DROP INDEX sessions_heartbeat"} {
 				if _, err := b.db.Exec(q); err != nil {
 					t.Fatal(err)
 				}
@@ -311,6 +311,10 @@ func TestOpenNewerSchemaByMinCompatible(t *testing.T) {
 			if c.ok {
 				if err != nil {
 					t.Fatalf("Open must accept: %v", err)
+				}
+				// The path a schema 17 build takes on a schema 18 file.
+				if err := b2.Heartbeat(); err != nil {
+					t.Errorf("Heartbeat on a newer schema: %v", err)
 				}
 				_ = b2.Close()
 			} else if err == nil {
@@ -483,12 +487,21 @@ func TestWritersRefuseWhenIncompatible(t *testing.T) {
 	}
 	before := count()
 	calls := map[string]func() error{
-		"EnsureChannel":     func() error { return b.EnsureChannel("fresh", "ordinary") },
-		"DeleteChannel":     func() error { _, err := b.DeleteChannel("dev", ""); return err },
-		"RenameChannel":     func() error { return b.RenameChannel("dev", "dev2") },
-		"SetStatusFor":      func() error { _, err := b.SetStatusFor("Sam", "t", "text", ""); return err },
-		"TouchMemoryAccess": func() error { return b.TouchMemoryAccess([]int64{1, 2}) },
-		"EndSessions":       func() error { return b.EndSessions() },
+		"EnsureChannel":        func() error { return b.EnsureChannel("fresh", "ordinary") },
+		"DeleteChannel":        func() error { _, err := b.DeleteChannel("dev", ""); return err },
+		"RenameChannel":        func() error { return b.RenameChannel("dev", "dev2") },
+		"SetStatusFor":         func() error { _, err := b.SetStatusFor("Sam", "t", "text", ""); return err },
+		"TouchMemoryAccess":    func() error { return b.TouchMemoryAccess([]int64{1, 2}) },
+		"EndSessions":          func() error { return b.EndSessions() },
+		"ArmCodexWakeTarget":   func() error { return b.ArmCodexWakeTarget("Sam", "K1", "/s") },
+		"CountCodexBridgeWake": func() error { return b.CountCodexBridgeWake("Sam") },
+		"NoteCodexWakeReceive": func() error { return b.NoteCodexWakeReceive("Sam") },
+		"DropCodexWakeTarget":  func() error { return b.DropCodexWakeTarget("Sam") },
+		"ClaimCodexWake": func() error {
+			_, err := b.ClaimCodexWake(CodexWakeTarget{Sender: "Sam", ThreadID: "K1"}, 3, 3)
+			return err
+		},
+		"NoteCodexWakeResult": func() error { _, err := b.NoteCodexWakeResult("Sam", "K1", true); return err },
 	}
 	for name, call := range calls {
 		if err := call(); !errors.Is(err, ErrRestartRequired) {

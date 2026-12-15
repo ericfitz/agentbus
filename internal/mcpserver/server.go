@@ -826,6 +826,8 @@ func Run(ctx context.Context, cfg config.Config) error {
 	// closes: this defer runs before the b.Close defer above.
 	wake := newWakeManager(ctx, b, cfg, log)
 	defer wake.stop()
+	// Off by default; its stop (and the lease release) runs before the bus closes.
+	defer StartUnloadedWaker(ctx, b, cfg, log)()
 	log.Info("agentbus mcp started", "version", Version, "config", cfg.Path, "data", cfg.DataDirectory)
 	err = newServer(ctx, b, cfg, log, wake).Run(ctx, &mcp.StdioTransport{})
 	if eerr := b.EndSessions(); eerr != nil {

@@ -234,7 +234,9 @@ func (b *Bus) Receive(as string, in ReceiveInput) (ReceiveResult, error) {
 // A cancelable ctx also binds the call's own waits (the auth read and each
 // poll's write lock), so a held lock does not keep a canceled receive inside
 // SQLite's busy handler. An error that arrives once ctx is done is ctx.Err(),
-// bare, whatever mapped error the interrupted statement produced.
+// bare, whatever mapped error the interrupted statement produced: a
+// validation or polling refusal included. The caller is a canceled MCP request
+// or a draining server (ruling 7), so nobody reads the replaced error.
 func (b *Bus) ReceiveContext(ctx context.Context, as string, in ReceiveInput) (ReceiveResult, error) {
 	if ctx.Done() != nil {
 		b = b.WithContext(ctx)

@@ -885,6 +885,26 @@ func TestInstallMigratesClaudeStopHook(t *testing.T) {
 	}
 }
 
+// A whitespace-padded old Stop command is still the old command: install
+// migrates it, and a second install changes nothing.
+func TestInstallMigratesPaddedClaudeStopHook(t *testing.T) {
+	home, settings := installClaudeSettings(t, `{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"  agentbus stop-hook \t"}]}]}}`)
+	if got := hookCommands(readJSON(t, settings), "Stop"); len(got) != 1 || got[0] != claudeStopCmd {
+		t.Fatalf("Stop commands = %q, want only %q", got, claudeStopCmd)
+	}
+	before, _ := os.ReadFile(settings)
+	o := initOpts(t, home, &fakeHarness{home: home})
+	o.Harness = "claude"
+	var out bytes.Buffer
+	if err := Install(o, &out); err != nil {
+		t.Fatal(err, out.String())
+	}
+	after, _ := os.ReadFile(settings)
+	if string(before) != string(after) {
+		t.Fatalf("second install changed the file:\n%s\n%s", before, after)
+	}
+}
+
 func TestInstallClaudeStopHookBothFormsKeepsNewOnly(t *testing.T) {
 	_, settings := installClaudeSettings(t, `{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"agentbus stop-hook"}]},{"hooks":[{"type":"command","command":"agentbus stop-hook -format claude"}]}]}}`)
 	got := hookCommands(readJSON(t, settings), "Stop")

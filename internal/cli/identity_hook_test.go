@@ -2,6 +2,8 @@ package cli
 
 import (
 	"bytes"
+	"context"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -118,5 +120,93 @@ func TestIdentityHookDrainUnknownHarnessFailsClosed(t *testing.T) {
 	}
 	if n := handoffCount(t, cfg); n != 0 {
 		t.Fatalf("%d handoffs written for a refused start", n)
+	}
+}
+
+// bogusDrainPhase sets the drain row's phase to one this build does not know,
+// on a pinned connection with check constraints off.
+func bogusDrainPhase(t *testing.T, cfg config.Config) {
+	t.Helper()
+	ctx := context.Background()
+	conn, err := openRaw(t, cfg).Conn(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = conn.Close() }()
+	for _, q := range []string{"PRAGMA ignore_check_constraints=1", "UPDATE upgrade_drain SET phase='bogus' WHERE id=1", "PRAGMA ignore_check_constraints=0"} {
+		if _, err := conn.ExecContext(ctx, q); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// Ruling 9 (#85): a drain check that fails does not admit. The hook writes no
+// handoff and prints the drain-unknown line, not a registration instruction,
+// whether or not a drain is running.
+func TestIdentityHookDrainCheckFailureDoesNotAdmit(t *testing.T) {
+	for _, drain := range []bool{true, false} {
+		for _, key := range []string{"K1", ""} {
+			t.Run(fmt.Sprintf("drain=%v key=%q", drain, key), func(t *testing.T) {
+				cfg, cwd, _, _, b := twoSessions(t)
+				if drain {
+					if _, _, err := b.StartDrain("1"); err != nil {
+						t.Fatal(err)
+					}
+				}
+				setHarness(t, procs.Ref{Pid: 300, Start: 3}, nil) // a stranger
+				spentHookDeadline(t)
+				var out, warn bytes.Buffer
+				if err := IdentityHook(&cfg, HookInput{Cwd: cwd, SessionID: key, Source: "startup"}, cwd, &out, &warn); err != nil {
+					t.Fatal(err)
+				}
+				if want := drainUnknownLine(IdentityName(cwd, io.Discard)); out.String() != want {
+					t.Fatalf("out %q; want %q", out.String(), want)
+				}
+				if !strings.Contains(warn.String(), gaveUp) {
+					t.Fatalf("warn %q must say it %q", warn.String(), gaveUp)
+				}
+				if n := handoffCount(t, cfg); n != 0 {
+					t.Fatalf("%d handoffs written by a hook whose drain check failed", n)
+				}
+			})
+		}
+	}
+}
+
+// An unknown phase in the drain row fails the check; the Open before it
+// succeeds, so only the check can refuse.
+func TestIdentityHookUnknownDrainPhaseDoesNotAdmit(t *testing.T) {
+	cfg, cwd, _, _, b := twoSessions(t)
+	if _, _, err := b.StartDrain("1"); err != nil {
+		t.Fatal(err)
+	}
+	bogusDrainPhase(t, cfg)
+	setHarness(t, procs.Ref{Pid: 300, Start: 3}, nil)
+	var out, warn bytes.Buffer
+	if err := IdentityHook(&cfg, HookInput{Cwd: cwd, SessionID: "K1", Source: "startup"}, cwd, &out, &warn); err != nil {
+		t.Fatal(err)
+	}
+	if want := drainUnknownLine(IdentityName(cwd, io.Discard)); out.String() != want {
+		t.Fatalf("out %q; want %q", out.String(), want)
+	}
+	if !strings.Contains(warn.String(), "unknown upgrade drain phase") {
+		t.Fatalf("warn %q must carry the unknown-phase error", warn.String())
+	}
+	if n := handoffCount(t, cfg); n != 0 {
+		t.Fatalf("%d handoffs", n)
+	}
+}
+
+// The line sends the agent to "agentbus upgrade --status" and names the one
+// output that lets it register.
+func TestDrainUnknownLineText(t *testing.T) {
+	got := drainUnknownLine("Pat")
+	for _, want := range []string{"agentbus upgrade --status", noDrainLine, "\"Pat\"", "do not register"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("line %q lacks %q", got, want)
+		}
+	}
+	if !strings.HasSuffix(got, identityTail) {
+		t.Errorf("line must end with the register tail")
 	}
 }

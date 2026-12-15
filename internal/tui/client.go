@@ -69,27 +69,44 @@ func newClient(cfg config.Config, name string, log *slog.Logger) (*client, error
 // database lock before giving up with a retryable error.
 var actionWait = 3 * time.Second
 
+// newActionContext makes an action's deadline context. A variable so a test
+// can observe when, and under which lock, the deadline starts.
+var newActionContext = context.WithTimeout
+
 // acting returns a view of the bus bound to one action's deadline, for one
 // bus call: the caller calls the cancel func when that call returns. A
 // multi-call action takes a fresh view per call so the first call's time
 // does not eat the second's.
 func (c *client) acting() (*bus.Bus, context.CancelFunc) {
-	ctx, cancel := context.WithTimeout(c.ctx, actionWait)
+	ctx, cancel := newActionContext(c.ctx, actionWait)
 	return c.b.WithContext(ctx), cancel
 }
 
 // subscribe is idempotent per channel name. It is key-driven, so its bus call
-// is bounded by actionWait.
+// is bounded by actionWait. The deadline starts after c.mu is held, so time
+// spent waiting for the lock does not eat the bus call's budget, and an
+// already-subscribed channel makes no bus call and creates none.
 func (c *client) subscribe(ch bus.Channel, from string) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.subscribed[ch.Name] {
+		return nil
+	}
 	b, cancel := c.acting()
 	defer cancel()
-	return c.subscribeOn(b, ch, from)
+	return c.subscribeLocked(b, ch, from)
 }
 
-// subscribeOn is subscribe on a caller-chosen bus (startup uses the base bus).
+// subscribeOn is subscribe on a caller-chosen bus (startup and the automatic
+// subscribes use the base bus, with no action deadline).
 func (c *client) subscribeOn(b *bus.Bus, ch bus.Channel, from string) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	return c.subscribeLocked(b, ch, from)
+}
+
+// subscribeLocked subscribes ch on b unless it already is; c.mu is held.
+func (c *client) subscribeLocked(b *bus.Bus, ch bus.Channel, from string) error {
 	if c.subscribed[ch.Name] {
 		return nil
 	}
@@ -127,7 +144,7 @@ func (c *client) known(name string) bool {
 
 // receiveLoop long-polls Receive, acking the previous batch each time, and
 // hands every non-empty batch to send. It returns once the context is
-// cancelled; a Receive in flight at that moment ends on its own when close()
+// canceled; a Receive in flight at that moment ends on its own when close()
 // shuts the database (the bus returns an error, which is ignored after
 // cancellation). Own messages are included so the human's sends arrive
 // through the same path as everyone else's.

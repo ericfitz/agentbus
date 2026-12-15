@@ -235,9 +235,10 @@ replied ready, in phase final, or for a row older than `final_at`.
 - Headless cap (decision 10, #84): after 3 wakes in a row with no human prompt
   between them, stop waking until the hook reports one, and log a warning.
   (The marker signal, the per-process count and capping an open TUI were agent
-  rulings that Eric confirmed on 2026-12-14; see decision 10.) A successful `receive` does not clear this count. It is checked after the
-  loop guard and before any daemon call; a process that does not own the
-  identity never consumes the marker.
+  rulings that Eric confirmed on 2026-12-14; see decision 10.) A successful
+  `receive` does not clear this count. It is checked after the loop guard and
+  before any daemon call; a process that does not own the identity never
+  consumes the marker.
 
 ### The wake command
 

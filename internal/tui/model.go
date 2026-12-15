@@ -410,6 +410,8 @@ func (m Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if msg.err != nil {
 			cmds = append(cmds, m.showToast("send: "+errText(msg.err)))
 		}
+	case createChannelFailedMsg:
+		cmds = append(cmds, m.showToast("create "+msg.name+": "+errText(msg.err)))
 	case searchMsg:
 		if msg.query != m.search.query {
 			break // stale: the overlay was reopened or a newer search is already in flight

@@ -291,8 +291,22 @@ func TestSetStatusNotifies(t *testing.T) {
 
 	setStatus(t, d, id, "idle")
 	m = recv(t, ws)
-	if want := map[string]any{"type": "idle"}; !reflect.DeepEqual(m["params"].(map[string]any)["status"], want) {
+	recIdle := recorded(t, 18)
+	if !reflect.DeepEqual(keys(m), keys(recIdle)) {
+		t.Errorf("idle keys %v, recorded %v", keys(m), keys(recIdle))
+	}
+	if m["method"] != "thread/status/changed" {
+		t.Errorf("idle method = %v", m["method"])
+	}
+	pi := m["params"].(map[string]any)
+	if pi["threadId"] != id {
+		t.Errorf("idle threadId = %v", pi["threadId"])
+	}
+	if want := map[string]any{"type": "idle"}; !reflect.DeepEqual(pi["status"], want) {
 		t.Errorf("idle notification = %v", m)
+	}
+	if recStatus := recIdle["params"].(map[string]any)["status"]; !reflect.DeepEqual(pi["status"], recStatus) {
+		t.Errorf("idle status %v, recorded %v", pi["status"], recStatus)
 	}
 
 	d.Notify(false)
@@ -739,5 +753,29 @@ func TestHandshakeFinishingAfterStopIsClosed(t *testing.T) {
 	}
 	if n := d.Open(); n != 0 {
 		t.Fatalf("Open() = %d after Stop", n)
+	}
+}
+
+// TestHandshakeFinishingAfterRestartIsClosed: a connection accepted by the
+// first server and held before registration must not join the restarted one.
+func TestHandshakeFinishingAfterRestartIsClosed(t *testing.T) {
+	d := Start(t)
+	reached, release := make(chan struct{}), make(chan struct{})
+	d.hookBeforeRegister = func() { close(reached); <-release }
+	ws := dial(t, d)
+	<-reached
+	d.Stop()
+	if err := d.Restart(); err != nil {
+		t.Fatal(err)
+	}
+	close(release)
+	ctx, cancel := context.WithTimeout(context.Background(), testTimeout)
+	defer cancel()
+	_, _, err := ws.Read(ctx)
+	if err == nil || ctx.Err() != nil {
+		t.Fatalf("a connection accepted before Restart stayed open (read err %v)", err)
+	}
+	if n := d.Open(); n != 0 {
+		t.Fatalf("Open() = %d, want 0", n)
 	}
 }

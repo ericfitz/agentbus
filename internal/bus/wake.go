@@ -47,7 +47,7 @@ func mergeWake(storedSlept, storedWoke, slept, woke int64) (int64, int64) {
 func readWake(q queryRower) (slept, woke int64, err error) {
 	err = q.QueryRow("SELECT coalesce((SELECT value FROM meta WHERE key='slept_at'),0), coalesce((SELECT value FROM meta WHERE key='woke_at'),0)").Scan(&slept, &woke)
 	if err != nil {
-		return 0, 0, internal(err)
+		return 0, 0, internal(waitErr(err)) // a spent ctx is a give-up, like Begin and Query
 	}
 	return slept, woke, nil
 }

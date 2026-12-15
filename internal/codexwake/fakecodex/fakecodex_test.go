@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -321,5 +322,46 @@ func TestFakeZeroDelayIsFastPath(t *testing.T) {
 	}
 	if n := len(f.Pids()); n != 1 || f.Running() != 0 {
 		t.Fatalf("pids %v running %d: a zero delay must leave no sleeper", f.Pids(), f.Running())
+	}
+}
+
+// TestAliveExcludesZombie: an exited child that nobody has waited on still
+// answers signal 0, but it is not alive.
+func TestAliveExcludesZombie(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("no zombies on Windows")
+	}
+	if _, err := exec.LookPath("ps"); err != nil {
+		t.Skip("ps is not installed")
+	}
+	cmd := exec.Command("sh", "-c", "exit 0")
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	waited := false
+	defer func() {
+		if !waited {
+			_ = cmd.Wait()
+		}
+	}()
+	pid := cmd.Process.Pid
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		out, err := exec.Command("ps", "-o", "stat=", "-p", fmt.Sprint(pid)).Output()
+		if err == nil && strings.HasPrefix(strings.TrimSpace(string(out)), "Z") {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("pid %d never became a zombie (last ps: %q, %v)", pid, out, err)
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	if alive(pid) {
+		t.Fatalf("alive(%d) = true for an unreaped zombie", pid)
+	}
+	waited = true
+	_ = cmd.Wait()
+	if alive(pid) {
+		t.Fatalf("alive(%d) = true after Wait", pid)
 	}
 }

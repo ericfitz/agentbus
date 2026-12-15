@@ -52,13 +52,14 @@ func stopHook(cfg config.Config, in io.Reader, out, warn io.Writer, emit func(ou
 	if hi.Cwd == "" {
 		hi.Cwd, _ = os.Getwd()
 	}
+	h, herr := findHarness() // before the bus opens: outside the hook's deadline
 	b, done, err := hookBus(cfg)
 	if err != nil {
 		_, _ = fmt.Fprintln(warn, "agentbus stop-hook:", err)
 		return
 	}
 	defer done()
-	as := hookSessionIdentity(b, hi, hi.Cwd, io.Discard)
+	as := hookSessionIdentity(b, hi, h, herr, hi.Cwd, io.Discard)
 	if as == "" {
 		return // this session has not registered, and the cwd name is another's
 	}

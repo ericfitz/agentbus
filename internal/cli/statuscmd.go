@@ -18,12 +18,13 @@ import (
 // the session this process runs for, or for as when given. The session must
 // be live.
 func SetStatusCmd(cfg config.Config, as, cwd, tag, text, problem string, out, warn io.Writer) error {
+	h, herr := harnessUnlessNamed(as)
 	b, err := bus.Open(cfg, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	if err != nil {
 		return err
 	}
 	defer func() { _ = b.Close() }()
-	name := parkIdentity(b, as, cwd, warn)
+	name := parkIdentity(b, as, h, herr, cwd, warn)
 	if name == "" {
 		return ErrNoIdentity
 	}

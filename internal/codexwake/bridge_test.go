@@ -141,17 +141,22 @@ type rig struct {
 	log      *logRec
 	pending  atomic.Int64
 	waitCall atomic.Int64
-	waitFail atomic.Bool   // Wait returns an error until cleared
-	waitRet  chan struct{} // a token each time Wait returned nil
-	dials    atomic.Int64
-	finds    atomic.Int64
-	mu       sync.Mutex
-	clients  []*Client
-	cancel   context.CancelFunc
-	done     chan string
-	result   string
-	stopped  bool
-	exited   bool // Run's result has been read from done
+	waitFail atomic.Bool // Wait returns an error until cleared
+	// promptOff makes Prompt return "" (this process does not own the
+	// identity); promptCalls counts every Prompt call, so a test can wait for
+	// an evaluation to have finished.
+	promptOff   atomic.Bool
+	promptCalls atomic.Int64
+	waitRet     chan struct{} // a token each time Wait returned nil
+	dials       atomic.Int64
+	finds       atomic.Int64
+	mu          sync.Mutex
+	clients     []*Client
+	cancel      context.CancelFunc
+	done        chan string
+	result      string
+	stopped     bool
+	exited      bool // Run's result has been read from done
 }
 
 type rigOpts struct {
@@ -222,6 +227,10 @@ func newRig(t *testing.T, o rigOpts) *rig {
 			}
 		},
 		Prompt: func() string {
+			r.promptCalls.Add(1)
+			if r.promptOff.Load() {
+				return ""
+			}
 			if n := r.pending.Load(); n > 0 {
 				return fmt.Sprintf("Agentbus: wake %d", n)
 			}
@@ -299,6 +308,14 @@ func (r *rig) noMoreThan(t *testing.T, n int) {
 	}
 }
 
+// evaluated waits until Prompt has been called twice more than it had been
+// at start: the first evaluation has then returned (an evaluation that finds
+// no prompt pauses and returns before the next one calls Prompt).
+func (r *rig) evaluated(t *testing.T, from int64) {
+	t.Helper()
+	eventually(t, "two evaluations", func() bool { return r.promptCalls.Load() >= from+2 })
+}
+
 func (r *rig) closed(i int) bool {
 	r.mu.Lock()
 	c := r.clients[i]
@@ -328,6 +345,12 @@ func TestSecondWakeNeedsActiveThenIdle(t *testing.T) {
 	r.start()
 	r.pending.Store(1)
 	eventually(t, "first wake", r.calls(1))
+	// calls(1) is true as soon as the call is recorded; the double then makes
+	// the thread active and stores readsAtActive. Wait for it to have returned.
+	eventually(t, "the Queue call to return", func() bool {
+		c := r.q.snapshot()
+		return len(c) > 0 && !c[0].end.IsZero()
+	})
 	r.noMoreThan(t, 1)
 	// The thread is active; wait for a read of it after that, then go idle.
 	eventually(t, "a read of the active thread", func() bool {
@@ -378,11 +401,14 @@ func TestNoFireWhenThreadTurnsActiveDuringSettle(t *testing.T) {
 func TestNoFireWhenPromptEmptyAfterSettle(t *testing.T) {
 	r := newRig(t, rigOpts{})
 	r.start()
+	r.promptOff.Store(true) // before the token, so no evaluation can see a prompt
 	r.pending.Store(1)
 	<-r.waitRet
-	r.pending.Store(0)
-	r.noMoreThan(t, 0)
-	r.pending.Store(1)
+	r.evaluated(t, 0)
+	if n := r.q.count(); n != 0 {
+		t.Fatalf("Queue called %d times with an empty prompt, want 0", n)
+	}
+	r.promptOff.Store(false)
 	eventually(t, "a wake", r.calls(1))
 }
 
@@ -414,7 +440,10 @@ func TestUnknownStatusLogsAgainAfterKnown(t *testing.T) {
 	r.pending.Store(1)
 	eventually(t, "the first log", func() bool { return r.log.count(-100, "unrecognized status") == 1 })
 	setStatus(r.t, r.d, tid, "active") // a known status clears the flag
-	time.Sleep(never)                  // several polls read the known status
+	// Two reads after the change: the bridge is sequential, so the first has
+	// been processed (and the flag cleared) when the second arrives.
+	base := len(r.d.Requests("thread/read"))
+	eventually(t, "two reads of the known status", func() bool { return len(r.d.Requests("thread/read")) >= base+2 })
 	if n := r.log.count(-100, "unrecognized status"); n != 1 {
 		t.Fatalf("logs while known = %d, want 1", n)
 	}
@@ -852,7 +881,7 @@ func TestRunStopsOnCancel(t *testing.T) {
 		eventually(t, "a call", r.calls(1))
 		within(t, r)
 		if !sawCancel.Load() {
-			t.Fatal("the blocked Queue call did not see its context cancelled")
+			t.Fatal("the blocked Queue call did not see its context canceled")
 		}
 	})
 }
@@ -1132,10 +1161,13 @@ func TestHeadlessCapNotConsumedWhenPromptEmpty(t *testing.T) {
 	h.take()
 	r := newRig(t, rigOpts{timing: capTiming(2), humanTurn: h.fn})
 	r.start()
+	r.promptOff.Store(true) // Prompt() is "": this process does not own the identity
 	r.pending.Store(1)
 	<-r.waitRet
-	r.pending.Store(0) // Prompt() is "": this process does not own the identity
-	r.noMoreThan(t, 0)
+	r.evaluated(t, 0) // the first evaluation has finished
+	if n := r.q.count(); n != 0 {
+		t.Fatalf("Queue called %d times with an empty prompt, want 0", n)
+	}
 	if n := h.calls.Load(); n != 0 {
 		t.Fatalf("HumanTurn called %d times with an empty prompt, want 0", n)
 	}

@@ -55,6 +55,12 @@ type (
 		channel string
 		err     error
 	}
+	// createChannelFailedMsg answers a CreateChannel that failed, so its
+	// toast says "create <name>", not "send".
+	createChannelFailedMsg struct {
+		name string
+		err  error
+	}
 	searchMsg struct {
 		query string // the query that produced res, so a stale response (search reopened, or a newer search in flight) is ignored
 		// noTerms marks a tags-only search: the embedding endpoint was never

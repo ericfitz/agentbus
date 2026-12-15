@@ -1,6 +1,8 @@
 package bus
 
 import (
+	"errors"
+	"io/fs"
 	"os"
 	"path/filepath"
 )
@@ -26,14 +28,36 @@ func (b *Bus) NoteHumanTurn(as string) error {
 	if err != nil {
 		return err
 	}
-	if err := os.MkdirAll(b.humanTurnDir(), 0o700); err != nil {
-		return internal(err)
+	if err := b.mkMarkerDir(b.humanTurnDir()); err != nil {
+		return err
 	}
 	f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY, 0o600)
+	if errors.Is(err, fs.ErrNotExist) {
+		// Reset removed the directory after MkdirAll: make it once more.
+		if err := b.mkMarkerDir(b.humanTurnDir()); err != nil {
+			return err
+		}
+		f, err = os.OpenFile(path, os.O_CREATE|os.O_WRONLY, 0o600)
+	}
 	if err != nil {
 		return internal(err)
 	}
-	return closeInternal(f)
+	if err := f.Close(); err != nil {
+		return internal(err)
+	}
+	return nil
+}
+
+// mkMarkerDir makes dir (and parents) for a marker file, then calls the
+// afterMarkerDir seam.
+func (b *Bus) mkMarkerDir(dir string) error {
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return internal(err)
+	}
+	if b.afterMarkerDir != nil {
+		b.afterMarkerDir()
+	}
+	return nil
 }
 
 // TakeHumanTurn consumes as's marker. It is true only for the caller whose
@@ -49,13 +73,6 @@ func (b *Bus) TakeHumanTurn(as string) bool {
 // clearHumanTurns removes every marker (Reset).
 func (b *Bus) clearHumanTurns() error {
 	if err := os.RemoveAll(b.humanTurnDir()); err != nil {
-		return internal(err)
-	}
-	return nil
-}
-
-func closeInternal(f *os.File) error {
-	if err := f.Close(); err != nil {
 		return internal(err)
 	}
 	return nil

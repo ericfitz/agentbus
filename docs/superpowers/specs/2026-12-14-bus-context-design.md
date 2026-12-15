@@ -60,7 +60,8 @@ field renamed `sqldb`), and `ctxDB` is `struct { db *sql.DB; ctx context.Context
    and `OpenContext` map a ctx error to `&Error{Code: "internal", Retryable: true}`, as SQLITE_BUSY is
    today, with the message `gave up waiting for the agentbus database: <ctx error>; try again`. The
    mapping is not in `internal()` (317 call sites), which would relabel an embedding HTTP timeout; a ctx
-   error from `QueryRow().Scan` or `rows.Err()` stays `internal: context deadline exceeded`.
+   error from `QueryRow().Scan` or `rows.Err()` stays `internal: context deadline exceeded`, except at the sites
+   that apply `waitErr` themselves: `auth`, `scanDrainRow` and `readWake` (rulings 6 and 12).
 5. **One view per bus call.** A deadline covers one call, never a sequence: an action that makes two calls
    (`compose.go:102-106`, create then subscribe) takes a fresh view for each, and a step that follows a
    committed write keeps Background (MCP `TouchMemoryAccess`, called after `search` and `get_memory`). A
@@ -82,7 +83,9 @@ field renamed `sqldb`), and `ctxDB` is `struct { db *sql.DB; ctx context.Context
 Callers, and what the user sees when ctx fires:
 - **Hooks** (stop-hook, identity, park, unpark, subagent hook): one deadline, new `hookBusWait = 3 s`, from
   `OpenContext` to the last call. A hook that prints errors today prints `agentbus stop-hook:
-  {"code":"internal","message":"gave up waiting ..."}` on stderr; all fail open, after 3 s, not 5 to 15.
+  {"code":"internal","message":"gave up waiting ..."}` on stderr; all fail open, after 3 s, not 5 to 15, except
+  the SessionStart drain check (ruling 9): a give-up after a successful `Open` registers nothing. The harness
+  lookup runs before the deadline starts (ruling 10).
 - **MCP**: 20 of the 22 tool handlers call `b.WithContext(ctx)`; `receive` binds its ctx through
   `ReceiveContext`; `register` stays on the base bus. `register` runs several
   transactions (`RegisterSession`, then default subscriptions, in the `register` handler); canceled between them
@@ -93,9 +96,10 @@ Callers, and what the user sees when ctx fires:
   delete) had committed stay, as today. Periodic reads and `receiveLoop` are unchanged: in WAL mode
   (`bus.go:250`) a writer does not block readers (sqlite.org/wal.html; not measured here).
 
-Residual waits, by ruling: `migrate` (stays on Background), MCP `register` and `TouchMemoryAccess`,
+Residual waits, by ruling: `migrate` (stays on Background; so does the one-time `auto_vacuum` conversion,
+which a deadline-bound `Open` skips, ruling 11), MCP `register` and `TouchMemoryAccess`,
 one-shot CLI commands, `Wait`/`WaitAbove`. Hooks are the exception to Design 5: one deadline spans their
-calls, and they fail open on any error, as they do when SQLITE_BUSY ends a call today. State: nothing
+calls, and they give up on any error without blocking, as they do when SQLITE_BUSY ends a call today (a failed SessionStart drain check does not admit: ruling 9 of the #85 plan, ADR 0037 ruling 18). State: nothing
 persistent is added; a `Begin` that ctx ends leaves no transaction.
 
 ## Plan
@@ -156,7 +160,9 @@ added `receive.go`, `sessions.go` and `upgrade.go` (rulings 6 to 8).
 1. The view (approach 2), not the brief's `...Context` variants; a ctx is kept in a struct.
 2. ctx bounds lock waits and standalone statements, never a transaction that has begun.
 3. `hookBusWait` and `actionWait` are 3 s. A hook that gives up fails open: a stop-hook emits no wake
-   instruction, and an unpark leaves the park until the next tool call.
+   instruction, and an unpark leaves the park until the next tool call. A SessionStart hook whose `Open`
+   gives up prints the keyless line (Eric kept this on 2026-12-15); one whose drain check gives up after a
+   successful `Open` does not admit: it prints the drain-unknown line (ruling 9).
 4. A timeout keeps error code `internal`, retryable; the MCP contract gains no code.
 5. MCP `register`, `migrate` and the TUI's periodic reads are not wired.
 
@@ -169,3 +175,27 @@ Rulings from the whole-branch review (controller, 2026-12-14; confirmed by Eric 
    and the MCP `receive` handler reports that as the retryable `internal` give-up, not `validation`.
 8. A drain wrapper whose commit succeeded does not report failure because its trailing `DrainStatus` read hit
    the deadline: that read runs on Background.
+
+## Rulings (architect, 2026-12-15; agent rulings until Eric confirms them)
+
+11. A deadline-bound `Open` (`ctx.Done() != nil`) does not convert `auto_vacuum`: `openBus` skips the PRAGMA
+    and the `VACUUM`, so a hook cannot run past its deadline on a large legacy database. The next Background
+    `Open` converts (`agentbus mcp`, the agentbus TUI, and the commands that call `bus.Open`, such as `status`,
+    `wait` and `upgrade`; not the hook commands or `park`, which open through `hookBus`). Only `PRAGMA
+    incremental_vacuum` in `maintenance.go` depends on the mode, and no hook runs maintenance. An interrupted
+    `VACUUM` leaves nothing (one transaction); a hook that overlaps a running `VACUUM` waits at the schema
+    statement and gives up after 3 s as before.
+9. A drain check that fails does not admit: `drainRefuses` returns the error, `identity` prints it on stderr
+   and `drainUnknownLine` (run `agentbus upgrade --status`, register only on "no upgrade drain in progress"),
+   and writes no handoff; the Antigravity adapter injects nothing. A give-up inside `Open` still prints the
+   keyless line (ruling 3).
+10. The harness lookup runs before the hook's deadline starts: each hook entry point calls `findHarness` once,
+    before `hookBus`, and passes the result to `hookSessionIdentity` and `parkIdentity`. `park` and `unpark`
+    with `-as` do not look it up.
+12. Design 4 is amended for two more sites: `scanDrainRow` and `readWake` map a ctx error with `waitErr`, as
+    `auth` does (ruling 6). They are the first statement of `DrainStatus`, `ForceDrain`, `StartDrain`,
+    `DrainAdmitsHook`, `SessionLive`, `HarnessSession` and `IdentityForHarness`. Other standalone
+    `QueryRow().Scan` sites keep the unmapped text when ctx ends between statements.
+14. No code change for `ReceiveContext`: once ctx is done the bare `ctx.Err()` replaces any error, a validation
+    or polling refusal included (ruling 7). Its only cancelable caller is a canceled MCP request or a
+    draining server, so nobody reads the replaced error. The comment on `ReceiveContext` says so.

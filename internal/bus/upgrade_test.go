@@ -9,6 +9,7 @@ import (
 	"reflect"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -2320,6 +2321,7 @@ type phaseFlipCtx struct {
 	from    string
 	open    chan struct{}
 	closedC chan struct{}
+	latched atomic.Bool // once true, Done and Err stay ended (a read error must not undo it)
 }
 
 func newPhaseFlipCtx(t *testing.T, b *Bus, from string) *phaseFlipCtx {
@@ -2339,11 +2341,18 @@ func newPhaseFlipCtx(t *testing.T, b *Bus, from string) *phaseFlipCtx {
 }
 
 func (c *phaseFlipCtx) flipped() bool {
+	if c.latched.Load() {
+		return true
+	}
 	var phase string
 	if err := c.db.QueryRow("SELECT phase FROM upgrade_drain WHERE id=1").Scan(&phase); err != nil {
 		return false
 	}
-	return phase != c.from
+	if phase != c.from {
+		c.latched.Store(true)
+		return true
+	}
+	return false
 }
 
 func (c *phaseFlipCtx) Done() <-chan struct{} {

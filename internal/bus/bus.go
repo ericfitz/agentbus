@@ -78,6 +78,11 @@ type core struct {
 	// afterDrainStatusRead is a test seam: readDrainStatus calls it after its
 	// third read, before the consistency check.
 	afterDrainStatusRead func()
+	// afterMarkerDir is a test seam: NoteHumanTurn and Park call it after each
+	// MkdirAll of their marker directory, so a test can play Reset's removal.
+	afterMarkerDir func()
+	// afterParkTemp is a test seam: Park calls it after closing its temp file.
+	afterParkTemp func()
 
 	// drainRowReads counts readDrainRow calls; a test reads its delta to pin
 	// how many drain-row reads one poll makes.
@@ -371,24 +376,30 @@ func openBus(ctx context.Context, cfg config.Config, log *slog.Logger) (*Bus, er
 	// auto_vacuum only takes effect via VACUUM; WAL mode above already wrote
 	// page 1, so a plain PRAGMA on a fresh file is silently ignored. Convert
 	// once (VACUUM is a no-op cost-wise on an empty/small database) and skip
-	// on later opens once the mode has stuck. The PRAGMA and VACUUM below rely
-	// on database/sql handing back the same pooled connection across these
+	// on later opens once the mode has stuck. A deadline-bound Open (a hook)
+	// skips the conversion: VACUUM rewrites the whole file and would let a hook
+	// run past its deadline on a large legacy database (ruling 11). The next
+	// Background Open converts; only incremental_vacuum in maintenance depends
+	// on the mode, and no hook runs maintenance. The PRAGMA and VACUUM below
+	// rely on database/sql handing back the same pooled connection across these
 	// sequential calls (true today: Open runs before any other goroutine
 	// touches db); pin an explicit *sql.Conn here if Open is ever made to run
 	// concurrently with other queries on this db.
-	var av int
-	if err := cdb.QueryRow("PRAGMA auto_vacuum").Scan(&av); err != nil {
-		_ = db.Close()
-		return nil, err
-	}
-	if av != 2 {
-		if _, err := cdb.Exec("PRAGMA auto_vacuum = INCREMENTAL"); err != nil {
+	if ctx.Done() == nil {
+		var av int
+		if err := cdb.QueryRow("PRAGMA auto_vacuum").Scan(&av); err != nil {
 			_ = db.Close()
 			return nil, err
 		}
-		if _, err := cdb.Exec("VACUUM"); err != nil {
-			_ = db.Close()
-			return nil, err
+		if av != 2 {
+			if _, err := cdb.Exec("PRAGMA auto_vacuum = INCREMENTAL"); err != nil {
+				_ = db.Close()
+				return nil, err
+			}
+			if _, err := cdb.Exec("VACUUM"); err != nil {
+				_ = db.Close()
+				return nil, err
+			}
 		}
 	}
 	// No DDL against a schema this binary does not know.

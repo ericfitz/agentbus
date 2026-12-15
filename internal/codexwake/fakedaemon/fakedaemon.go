@@ -58,6 +58,7 @@ type Daemon struct {
 	mu          sync.Mutex
 	ln          net.Listener
 	srv         *http.Server
+	gen         int // server generation: listen counts up; a connection belongs to the one that accepted it
 	wg          sync.WaitGroup
 	conns       map[*conn]struct{}
 	order       []string          // loaded threads in insertion order
@@ -132,8 +133,12 @@ func (d *Daemon) listen() error {
 	if ul, ok := ln.(*net.UnixListener); ok {
 		ul.SetUnlinkOnClose(false)
 	}
+	d.mu.Lock()
+	d.gen++
+	gen := d.gen
+	d.mu.Unlock()
 	srv := &http.Server{
-		Handler:           http.HandlerFunc(d.handle),
+		Handler:           http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { d.handle(w, r, gen) }),
 		ReadHeaderTimeout: 5 * time.Second,
 	}
 	d.mu.Lock()
@@ -343,7 +348,8 @@ func (c *conn) write(ctx context.Context, frame []byte) {
 	_ = c.ws.Write(ctx, websocket.MessageText, frame)
 }
 
-func (d *Daemon) handle(w http.ResponseWriter, r *http.Request) {
+// handle serves one connection for the server of generation gen.
+func (d *Daemon) handle(w http.ResponseWriter, r *http.Request, gen int) {
 	ws, err := websocket.Accept(w, r, nil)
 	if err != nil {
 		return
@@ -357,9 +363,10 @@ func (d *Daemon) handle(w http.ResponseWriter, r *http.Request) {
 		hook()
 	}
 	d.mu.Lock()
-	if d.srv == nil {
-		// Stop has begun: a handshake that finished after it must not Add
-		// to the WaitGroup while Stop waits on it.
+	if d.srv == nil || d.gen != gen {
+		// Stop has begun (or a Restart has started a newer server): a
+		// handshake that finished after it must not Add to the WaitGroup
+		// while Stop waits on it, and must not join the new server.
 		d.mu.Unlock()
 		_ = ws.CloseNow()
 		return

@@ -11,6 +11,7 @@ import (
 
 	"github.com/ericfitz/agentbus/internal/bus"
 	"github.com/ericfitz/agentbus/internal/config"
+	"github.com/ericfitz/agentbus/internal/procs"
 )
 
 func TestSubagentHook(t *testing.T) {
@@ -103,7 +104,7 @@ func TestSubagentHookEmptyParent(t *testing.T) {
 		calls++
 		return origLive(b, name)
 	}
-	subagentIdentity = func(*bus.Bus, HookInput, string, io.Writer) string { return "" }
+	subagentIdentity = func(*bus.Bus, HookInput, procs.Ref, error, string, io.Writer) string { return "" }
 	t.Cleanup(func() { subagentSessionLive, subagentIdentity = origLive, origID })
 	body, _ := json.Marshal(map[string]any{"cwd": t.TempDir(), "agent_type": "x"})
 	var out bytes.Buffer

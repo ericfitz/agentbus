@@ -200,21 +200,22 @@ to 1440). It is stored when the drain starts, so it passes even if no
 anyway.
 
 A newer build that would raise the database's compatibility floor does not
-open the database while a drain is `draining` and its deadline has not
-passed: that would stop agents before they pause. Its hooks fail open (a
-message on stderr, no block; the unpark hook prints nothing), and
-`agentbus wait` and `agentbus watch` keep retrying until the drain reaches its
-final phase (or the deadline passes), then deliver the final message;
-`agentbus wait`'s `-timeout` covers that time (`agentbus watch` has no
-`-timeout`). Other commands print the refusal and exit 1. From the new build,
-`agentbus upgrade --status` and `--force` still work without migrating the
-database (force brings the deadline forward to now, and the agentbus processes
-still running then send the restart message), and `agentbus upgrade --cancel`
-is refused (cancel from the attached `agentbus upgrade`'s build still works, but
-after an early install `agentbus` on the path is the new build, so in practice
-only a TUI that is still running can cancel, from its upgrade view, `U` then `C` then `y`). `agentbus tui` and plain `agentbus upgrade` are refused and
-point to `agentbus upgrade --status`. No release raises the floor past
-schema 17 yet.
+open the database while a drain is `draining` and its deadline has not passed:
+that would stop agents before they pause. Its hooks fail open (a message on
+stderr, no block; the unpark hook prints nothing; `identity` prints its
+keyless line), and `agentbus wait` and `agentbus watch` keep retrying until
+the drain reaches its final phase (or the deadline passes), then deliver the
+final message; `agentbus wait`'s `-timeout` covers that time (`agentbus watch`
+has no `-timeout`). Other commands print the refusal and exit 1. From the new
+build, `agentbus upgrade --status` and `--force` still work without migrating
+the database (force brings the deadline forward to now, and the agentbus
+processes still running then send the restart message), and `agentbus upgrade
+--cancel` is refused (cancel from the attached `agentbus upgrade`'s build
+still works, but after an early install `agentbus` on the path is the new
+build, so in practice only a TUI that is still running can cancel, from its
+upgrade view, `U` then `C` then `y`). `agentbus tui` and plain `agentbus
+upgrade` are refused and point to `agentbus upgrade --status`. No release
+raises the floor past schema 17 yet.
 
 **macOS and Linux.** The command prints the install command as soon as the
 drain starts (`brew upgrade agentbus`, or the `install.sh` one-liner; for an
@@ -605,7 +606,12 @@ second top-level name unless it passes `rename: true`, which ends the old
 one; a subagent passes `parent` instead. Its output is the session
 protocol every agent is told to follow: register, receive, keep a background
 `agentbus wait` running, post progress to the chat channel, search and post
-memories, discover.
+memories, discover. As a
+`SessionStart` hook, if the bus opens but the upgrade-state check then fails (a
+give-up, an unreadable row, an unknown phase), `identity` prints the error on
+stderr and a line telling the agent to run `agentbus upgrade --status` and
+register only when that prints "no upgrade drain in progress"; it writes no
+handoff (ADR 0037 ruling 18).
 
 Every bus has two channels from the start, `general` (ordinary) and
 `memory` (memory), recreated after `agentbus reset`.
@@ -833,9 +839,9 @@ TUI (they passed on 2026-12-15, #86).
 3. Without typing, send three more DMs, each after the previous turn ended,
    and make sure each wake turn calls `receive` (the loop guard also stops
    at 3 wakes and is checked first, so without `receive` no `cap reached`
-   line appears). Two more wakes run, the third runs nothing, and `agentbus.log` has one
-   `cap reached` line. Type a prompt and send a DM: one wake, and one
-   `cap cleared` line.
+   line appears). Two more wakes run, the third runs nothing, and
+   `agentbus.log` has one `cap reached` line. Type a prompt and send a DM: one
+   wake, and one `cap cleared` line.
 4. Quit the TUI after a typed prompt and send four DMs 40 s apart: three
    headless turns, then none, and the `agentbus mcp` exits about 60 s after
    the third.
@@ -1048,7 +1054,11 @@ the Codex app-server daemon, after installing the build and restarting Codex.
   open: the reason goes to stderr (`agentbus stop-hook:
   {"code":"internal","message":"gave up waiting ..."}`), `unpark` prints
   nothing, and `identity` falls back to the name derived from the working
-  directory.
+  directory. The one exception is the `SessionStart` upgrade-state check: if it
+  fails after the bus opened, `identity` prints the run-`agentbus upgrade
+  --status` line instead and the Antigravity adapter injects nothing, so the
+  hook never tells an agent to register into a drain it could not see. The
+  guarantee itself is `register`'s: its drain gate refuses a non-participant.
 - `agentbus park` / `agentbus unpark` (ADR 0025): `park` puts a session in a
   state where only its direct messages wake it (`wait`, `watch`, the Stop
   hook); `unpark` ends it and is the UserPromptSubmit hook `agentbus install`

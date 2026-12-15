@@ -13,6 +13,7 @@ import (
 
 	"github.com/ericfitz/agentbus/internal/bus"
 	"github.com/ericfitz/agentbus/internal/config"
+	"github.com/ericfitz/agentbus/internal/procs"
 )
 
 const gaveUp = "gave up waiting for the agentbus database"
@@ -207,5 +208,164 @@ func TestHookBusDoneClosesBaseBus(t *testing.T) {
 	done()
 	if err := base.Heartbeat(); err == nil {
 		t.Fatal("the base bus must be closed after done")
+	}
+}
+
+// spentHookDeadline makes every hook's deadline spent before its first bus
+// call, with no lock and no clock: hookBusWait is 0, and openHookBus opens on
+// context.Background(), so Open succeeds and the hook's first call gives up
+// (#85). No production seam is added; openHookBus and hookBusWait are the
+// seams a hook already has.
+func spentHookDeadline(t *testing.T) {
+	t.Helper()
+	prevWait, prevOpen := hookBusWait, openHookBus
+	hookBusWait = 0
+	openHookBus = func(_ context.Context, cfg config.Config, l *slog.Logger) (*bus.Bus, error) {
+		return bus.OpenContext(context.Background(), cfg, l)
+	}
+	t.Cleanup(func() { hookBusWait, openHookBus = prevWait, prevOpen })
+}
+
+// A hook that gives up after a successful Open fails open: nothing on stdout
+// for the hooks that print, an error and no park for park -as.
+func TestHooksGiveUpAfterOpen(t *testing.T) {
+	setHarness(t, procRefNone, errGoneForTest)
+	noOut := func(t *testing.T, run func(out, warn io.Writer)) {
+		t.Helper()
+		var out, warn bytes.Buffer
+		run(&out, &warn)
+		if out.Len() != 0 {
+			t.Fatalf("a hook that gave up must print nothing: %q", out.String())
+		}
+	}
+	t.Run("stopHook", func(t *testing.T) {
+		cfg, cwd, me := stopHookDirs(t)
+		registeredWithMessage(t, cfg, me) // without the give-up this hook would block with a reason
+		spentHookDeadline(t)
+		body, _ := json.Marshal(map[string]any{"cwd": cwd})
+		noOut(t, func(out, warn io.Writer) {
+			stopHook(cfg, bytes.NewReader(body), out, warn, func(out io.Writer, reason string) { _, _ = io.WriteString(out, reason) })
+		})
+	})
+	t.Run("SubagentHook", func(t *testing.T) {
+		cfg, cwd, me := stopHookDirs(t)
+		registeredWithMessage(t, cfg, me)
+		spentHookDeadline(t)
+		body, _ := json.Marshal(map[string]any{"cwd": cwd, "agent_type": "Explore"})
+		noOut(t, func(out, warn io.Writer) { SubagentHook(cfg, bytes.NewReader(body), out, warn) })
+	})
+	t.Run("StopHookAntigravity", func(t *testing.T) {
+		e := newAgyEnv(t) // keyed session bound to ROOT with an unread DM
+		spentHookDeadline(t)
+		hi := HookInput{HookEventName: "Stop", ConversationID: "ROOT", RootConversationID: "ROOT", TerminationReason: "NO_TOOL_CALL"}
+		noOut(t, func(out, warn io.Writer) { StopHookAntigravity(e.cfg, hi, true, out, warn) })
+	})
+	t.Run("Park -as", func(t *testing.T) {
+		cfg, b, _ := parkEnv(t)
+		spentHookDeadline(t)
+		err := Park(cfg, "Pat", t.TempDir(), io.Discard, io.Discard)
+		if err == nil || !strings.Contains(err.Error(), gaveUp) {
+			t.Fatalf("Park error %v; want %q", err, gaveUp)
+		}
+		if b.Parked("Pat") {
+			t.Fatal("a park that gave up must not park")
+		}
+	})
+}
+
+// Ruling 10: every hook entry point that may consult the harness looks it up
+// once, before the bus opens and so before the hook's deadline starts.
+func TestHooksLookUpHarnessBeforeOpen(t *testing.T) {
+	var opened bool
+	var finds, late int
+	prevOpen, prevFind := openHookBus, findHarness
+	openHookBus = func(ctx context.Context, c config.Config, l *slog.Logger) (*bus.Bus, error) {
+		opened = true
+		return prevOpen(ctx, c, l)
+	}
+	findHarness = func() (procs.Ref, error) {
+		finds++
+		if opened {
+			late++
+		}
+		return procs.Ref{Pid: 77, Start: 1}, nil
+	}
+	t.Cleanup(func() { openHookBus, findHarness = prevOpen, prevFind })
+	stopBody := func(cwd, key string) io.Reader {
+		b, _ := json.Marshal(map[string]any{"cwd": cwd, "session_id": key, "agent_type": "Explore"})
+		return bytes.NewReader(b)
+	}
+	cases := []struct {
+		name  string
+		finds int
+		run   func(t *testing.T)
+	}{
+		{"IdentityHook keyed", 1, func(t *testing.T) {
+			cfg, cwd, _ := stopHookDirs(t)
+			runIdentityHook(t, cfg, HookInput{Cwd: cwd, SessionID: "K1", Source: "startup"})
+		}},
+		{"IdentityHook keyless", 1, func(t *testing.T) {
+			cfg, cwd, _ := stopHookDirs(t)
+			runIdentityHook(t, cfg, HookInput{Cwd: cwd})
+		}},
+		{"IdentityHook nil config", 0, func(t *testing.T) {
+			_, cwd, _ := stopHookDirs(t)
+			if err := IdentityHook(nil, HookInput{Cwd: cwd}, cwd, io.Discard, io.Discard); err != nil {
+				t.Fatal(err)
+			}
+		}},
+		{"IdentityAntigravity", 1, func(t *testing.T) {
+			cfg, cwd, _ := stopHookDirs(t)
+			hi := HookInput{HookEventName: "SessionStart", ConversationID: "ROOT", RootConversationID: "ROOT", Cwd: cwd}
+			IdentityAntigravity(&cfg, hi, true, io.Discard, io.Discard)
+		}},
+		{"IdentityAntigravity subagent", 0, func(t *testing.T) {
+			cfg, cwd, _ := stopHookDirs(t)
+			hi := HookInput{HookEventName: "SessionStart", ConversationID: "SUB", RootConversationID: "ROOT", Cwd: cwd}
+			IdentityAntigravity(&cfg, hi, true, io.Discard, io.Discard)
+		}},
+		{"stopHook key with no row", 1, func(t *testing.T) {
+			cfg, cwd, _ := stopHookDirs(t)
+			stopHook(cfg, stopBody(cwd, "K1"), io.Discard, io.Discard, func(io.Writer, string) {})
+		}},
+		{"stopHook key with a row", 1, func(t *testing.T) {
+			cfg, cwd, me := stopHookDirs(t)
+			registeredWithMessage(t, cfg, me)
+			keyRow(t, cfg, me, "K1")
+			stopHook(cfg, stopBody(cwd, "K1"), io.Discard, io.Discard, func(io.Writer, string) {})
+		}},
+		{"stopHook no key", 1, func(t *testing.T) {
+			cfg, cwd, _ := stopHookDirs(t)
+			stopHook(cfg, stopBody(cwd, ""), io.Discard, io.Discard, func(io.Writer, string) {})
+		}},
+		{"SubagentHook", 1, func(t *testing.T) {
+			cfg, cwd, _ := stopHookDirs(t)
+			SubagentHook(cfg, stopBody(cwd, "K1"), io.Discard, io.Discard)
+		}},
+		{"UnparkHook", 1, func(t *testing.T) {
+			cfg, cwd, _ := stopHookDirs(t)
+			UnparkHook(cfg, "", HookInput{Cwd: cwd}, cwd, io.Discard)
+		}},
+		{"UnparkHook -as", 0, func(t *testing.T) {
+			cfg, cwd, _ := stopHookDirs(t)
+			UnparkHook(cfg, "Pat", HookInput{Cwd: cwd}, cwd, io.Discard)
+		}},
+		{"Park", 1, func(t *testing.T) {
+			cfg, cwd, _ := stopHookDirs(t)
+			_ = Park(cfg, "", cwd, io.Discard, io.Discard) // ErrNoIdentity or a park: only the lookup matters
+		}},
+		{"Park -as", 0, func(t *testing.T) {
+			cfg, _, _ := stopHookDirs(t)
+			_ = Park(cfg, "Pat", t.TempDir(), io.Discard, io.Discard)
+		}},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			opened, finds, late = false, 0, 0
+			c.run(t)
+			if finds != c.finds || late != 0 {
+				t.Errorf("%d harness lookups, %d after the bus opened; want %d and 0", finds, late, c.finds)
+			}
+		})
 	}
 }

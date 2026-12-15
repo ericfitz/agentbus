@@ -76,7 +76,9 @@ func (d ctxDB) Query(query string, args ...any) (*sql.Rows, error) {
 	return rows, waitErr(err)
 }
 
-// QueryRow reports a ctx error through Scan, unmapped (Design 4).
+// QueryRow reports a ctx error through Scan, unmapped (Design 4). A caller
+// whose statement can be the first one a spent ctx meets maps it with waitErr:
+// auth, scanDrainRow and readWake do (rulings 6 and 12).
 func (d ctxDB) QueryRow(query string, args ...any) *sql.Row {
 	return d.db.QueryRowContext(d.ctx, query, args...)
 }

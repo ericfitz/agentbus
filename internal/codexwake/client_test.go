@@ -117,7 +117,7 @@ func TestDialToleratesEarlyNotification(t *testing.T) {
 	}
 }
 
-// TestDialCtxCancelDuringDial pins the Dial doc comment: cancelling ctx while
+// TestDialCtxCancelDuringDial pins the Dial doc comment: canceling ctx while
 // Dial waits aborts it and leaves no connection open.
 func TestDialCtxCancelDuringDial(t *testing.T) {
 	sc := startScripted(t)
@@ -136,12 +136,12 @@ func TestDialCtxCancelDuringDial(t *testing.T) {
 			t.Fatalf("Dial err = %v, want context.Canceled", err)
 		}
 	case <-time.After(2 * time.Second):
-		t.Fatal("Dial ignored its cancelled ctx")
+		t.Fatal("Dial ignored its canceled ctx")
 	}
 	select {
 	case <-sc.closed:
 	case <-time.After(2 * time.Second):
-		t.Fatal("connection left open after a cancelled Dial")
+		t.Fatal("connection left open after a canceled Dial")
 	}
 }
 
@@ -158,7 +158,7 @@ func TestDialCtxCancelAfterDialLeavesConnection(t *testing.T) {
 	defer func() { _ = c.Close() }()
 	cancel()
 	if got, err := c.ThreadStatus(context.Background()); err != nil || got != "idle" {
-		t.Fatalf("ThreadStatus after the Dial ctx was cancelled = %q, %v", got, err)
+		t.Fatalf("ThreadStatus after the Dial ctx was canceled = %q, %v", got, err)
 	}
 }
 
@@ -575,11 +575,17 @@ func TestScriptedThreadReadUnblocksOnStop(t *testing.T) {
 	}
 }
 
-// TestScriptedListCallsReadableWhileServing reads the call count while the
-// handler is counting; under -race an unlocked read is reported.
+// TestScriptedListCallsReadableWhileServing reads the call count once, from
+// the test goroutine, while the handler is still counting (the list callback
+// signals at page 25 and 25 more pages follow); under -race an unlocked read
+// is reported, because the later handler writes are unordered with it.
 func TestScriptedListCallsReadableWhileServing(t *testing.T) {
 	s := startScripted(t)
+	midway := make(chan struct{})
 	s.list = func(n int) (any, bool) {
+		if n == 25 {
+			close(midway)
+		}
 		next := any(strconv.Itoa(n))
 		if n >= 50 {
 			next = nil
@@ -593,16 +599,21 @@ func TestScriptedListCallsReadableWhileServing(t *testing.T) {
 	defer func() { _ = c.Close() }()
 	done := make(chan error, 1)
 	go func() { _, err := c.LoadedThreads(context.Background()); done <- err }()
-	for polling := true; polling; {
-		_ = s.listCalls()
-		select {
-		case err := <-done:
-			if err != nil {
-				t.Fatal(err)
-			}
-			polling = false
-		default:
+	select {
+	case <-midway:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the list never reached page 25")
+	}
+	if n := s.listCalls(); n < 25 {
+		t.Fatalf("calls at page 25 = %d, want at least 25", n)
+	}
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatal(err)
 		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("LoadedThreads did not return")
 	}
 	if n := s.listCalls(); n != 50 {
 		t.Fatalf("calls = %d, want 50", n)

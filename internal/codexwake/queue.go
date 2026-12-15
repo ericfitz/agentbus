@@ -86,7 +86,7 @@ const (
 	OutcomeQueued   Outcome = iota + 1 // exit 0
 	OutcomeFailed                      // a non-zero exit other than 2, or the process could not start
 	OutcomeRejected                    // exit 2: the arguments were rejected
-	OutcomeUnknown                     // timed out, cancelled or killed: the message may be stored
+	OutcomeUnknown                     // timed out, canceled or killed: the message may be stored
 )
 
 func (o Outcome) String() string {
@@ -232,7 +232,7 @@ func (c *Codex) Queue(ctx context.Context, threadID, text string) (Result, error
 		return Result{}, ErrInvalidText
 	}
 	// The wait for the previous command honors ctx; nothing ran, so the
-	// result is the same as for a context cancelled before the start.
+	// result is the same as for a context canceled before the start.
 	select {
 	case c.sem <- struct{}{}:
 		defer func() { <-c.sem }()

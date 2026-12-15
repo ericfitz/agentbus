@@ -42,8 +42,9 @@ func identity(cfg *config.Config, cwd string, out, warn io.Writer) error {
 var openHookBus = bus.OpenContext
 
 // hookBusWait is the one deadline a hook has, from opening the bus to its last
-// call (#79). A hook that gives up fails open: it prints the error on stderr
-// as it does for any other bus error.
+// call (#79). A hook that gives up prints the error on stderr and does
+// not block; what it prints on stdout depends on where it gave up (a give-up
+// after Open in a SessionStart hook does not admit: ruling 9).
 var hookBusWait = 3 * time.Second
 
 // hookBus opens the bus for a hook and returns it bound to the hook's

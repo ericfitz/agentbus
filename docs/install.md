@@ -200,21 +200,22 @@ to 1440). It is stored when the drain starts, so it passes even if no
 anyway.
 
 A newer build that would raise the database's compatibility floor does not
-open the database while a drain is `draining` and its deadline has not
-passed: that would stop agents before they pause. Its hooks fail open (a
-message on stderr, no block; the unpark hook prints nothing; `identity` prints its keyless line), and
-`agentbus wait` and `agentbus watch` keep retrying until the drain reaches its
-final phase (or the deadline passes), then deliver the final message;
-`agentbus wait`'s `-timeout` covers that time (`agentbus watch` has no
-`-timeout`). Other commands print the refusal and exit 1. From the new build,
-`agentbus upgrade --status` and `--force` still work without migrating the
-database (force brings the deadline forward to now, and the agentbus processes
-still running then send the restart message), and `agentbus upgrade --cancel`
-is refused (cancel from the attached `agentbus upgrade`'s build still works, but
-after an early install `agentbus` on the path is the new build, so in practice
-only a TUI that is still running can cancel, from its upgrade view, `U` then `C` then `y`). `agentbus tui` and plain `agentbus upgrade` are refused and
-point to `agentbus upgrade --status`. No release raises the floor past
-schema 17 yet.
+open the database while a drain is `draining` and its deadline has not passed:
+that would stop agents before they pause. Its hooks fail open (a message on
+stderr, no block; the unpark hook prints nothing; `identity` prints its
+keyless line), and `agentbus wait` and `agentbus watch` keep retrying until
+the drain reaches its final phase (or the deadline passes), then deliver the
+final message; `agentbus wait`'s `-timeout` covers that time (`agentbus watch`
+has no `-timeout`). Other commands print the refusal and exit 1. From the new
+build, `agentbus upgrade --status` and `--force` still work without migrating
+the database (force brings the deadline forward to now, and the agentbus
+processes still running then send the restart message), and `agentbus upgrade
+--cancel` is refused (cancel from the attached `agentbus upgrade`'s build
+still works, but after an early install `agentbus` on the path is the new
+build, so in practice only a TUI that is still running can cancel, from its
+upgrade view, `U` then `C` then `y`). `agentbus tui` and plain `agentbus
+upgrade` are refused and point to `agentbus upgrade --status`. No release
+raises the floor past schema 17 yet.
 
 **macOS and Linux.** The command prints the install command as soon as the
 drain starts (`brew upgrade agentbus`, or the `install.sh` one-liner; for an
@@ -592,12 +593,7 @@ from inside a session by passing `persistent: true` to the `subscribe` or
 a live top-level session (for example after a rename, resume or compaction), it
 prints that session's name (ADR 0025 decision 10; opening the bus creates the
 data directory and database if absent, as `wait` does). If the bus cannot be
-opened or the harness holds none, it falls back to the name below. As a
-`SessionStart` hook, if the bus opens but the upgrade-state check then fails (a
-give-up, an unreadable row, an unknown phase), it prints the error on stderr
-and a line telling the agent to run `agentbus upgrade --status` and register
-only when that prints "no upgrade drain in progress"; it writes no handoff
-(ADR 0037 ruling 18). It looks
+opened or the harness holds none, it falls back to the name below. It looks
 for this file by walking up from the current directory, stopping at the nearest `.git`, so a nested repository reports its
 own name rather than an enclosing one. Without a matching file it suggests
 the repository directory's basename; when that directory is your home
@@ -610,7 +606,12 @@ second top-level name unless it passes `rename: true`, which ends the old
 one; a subagent passes `parent` instead. Its output is the session
 protocol every agent is told to follow: register, receive, keep a background
 `agentbus wait` running, post progress to the chat channel, search and post
-memories, discover.
+memories, discover. As a
+`SessionStart` hook, if the bus opens but the upgrade-state check then fails (a
+give-up, an unreadable row, an unknown phase), `identity` prints the error on
+stderr and a line telling the agent to run `agentbus upgrade --status` and
+register only when that prints "no upgrade drain in progress"; it writes no
+handoff (ADR 0037 ruling 18).
 
 Every bus has two channels from the start, `general` (ordinary) and
 `memory` (memory), recreated after `agentbus reset`.
@@ -1055,8 +1056,9 @@ the Codex app-server daemon, after installing the build and restarting Codex.
   nothing, and `identity` falls back to the name derived from the working
   directory. The one exception is the `SessionStart` upgrade-state check: if it
   fails after the bus opened, `identity` prints the run-`agentbus upgrade
-  --status` line instead and the Antigravity adapter injects nothing, so a
-  session is never registered into a drain the hook could not see.
+  --status` line instead and the Antigravity adapter injects nothing, so the
+  hook never tells an agent to register into a drain it could not see. The
+  guarantee itself is `register`'s: its drain gate refuses a non-participant.
 - `agentbus park` / `agentbus unpark` (ADR 0025): `park` puts a session in a
   state where only its direct messages wake it (`wait`, `watch`, the Stop
   hook); `unpark` ends it and is the UserPromptSubmit hook `agentbus install`

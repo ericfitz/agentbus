@@ -99,7 +99,7 @@ Callers, and what the user sees when ctx fires:
 Residual waits, by ruling: `migrate` (stays on Background; so does the one-time `auto_vacuum` conversion,
 which a deadline-bound `Open` skips, ruling 11), MCP `register` and `TouchMemoryAccess`,
 one-shot CLI commands, `Wait`/`WaitAbove`. Hooks are the exception to Design 5: one deadline spans their
-calls, and they fail open on any error, as they do when SQLITE_BUSY ends a call today. State: nothing
+calls, and they give up on any error without blocking, as they do when SQLITE_BUSY ends a call today (a failed SessionStart drain check does not admit: ruling 9 of the #85 plan, ADR 0037 ruling 18). State: nothing
 persistent is added; a `Begin` that ctx ends leaves no transaction.
 
 ## Plan

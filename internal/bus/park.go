@@ -54,14 +54,14 @@ func (b *Bus) Park(as string) error {
 		return err
 	}
 	b.sweepParkTemps()
-	err = b.writePark(as, path)
+	err = b.writePark(path)
 	if errors.Is(err, fs.ErrNotExist) {
 		// Reset removed the directory after MkdirAll or after the temp file
 		// was made: make it once more and redo the write.
 		if err := b.mkMarkerDir(b.parkDir()); err != nil {
 			return err
 		}
-		err = b.writePark(as, path)
+		err = b.writePark(path)
 	}
 	if err != nil {
 		return internal(fmt.Errorf("park %q: %w", as, err))
@@ -71,18 +71,18 @@ func (b *Bus) Park(as string) error {
 
 // writePark makes a temp file in park/ and renames it to path. The errors
 // are raw, so Park can tell a removed directory (fs.ErrNotExist) apart.
-func (b *Bus) writePark(as, path string) error {
+func (b *Bus) writePark(path string) error {
 	f, err := os.CreateTemp(b.parkDir(), parkTempPrefix)
 	if err != nil {
 		return err
 	}
 	tmp := f.Name()
-	if b.afterParkTemp != nil {
-		b.afterParkTemp()
-	}
 	if err := f.Close(); err != nil {
 		_ = os.Remove(tmp)
 		return err
+	}
+	if b.afterParkTemp != nil {
+		b.afterParkTemp()
 	}
 	if err := os.Rename(tmp, path); err != nil {
 		_ = os.Remove(tmp)

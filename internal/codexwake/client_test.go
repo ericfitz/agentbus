@@ -117,7 +117,7 @@ func TestDialToleratesEarlyNotification(t *testing.T) {
 	}
 }
 
-// TestDialCtxCancelDuringDial pins the Dial doc comment: cancelling ctx while
+// TestDialCtxCancelDuringDial pins the Dial doc comment: canceling ctx while
 // Dial waits aborts it and leaves no connection open.
 func TestDialCtxCancelDuringDial(t *testing.T) {
 	sc := startScripted(t)

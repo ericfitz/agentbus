@@ -111,7 +111,7 @@ func IdentityAntigravity(cfg *config.Config, hi HookInput, ok bool, out, warn io
 	refuse, derr := drainRefuses(b, hi.RootConversationID, h)
 	if derr != nil {
 		// The check failed: inject nothing, so the agent does not register
-		// into a drain it cannot see (the adapter's fail-open output).
+		// into a drain it cannot see (the Antigravity adapter's output for a failed drain check, ruling 9).
 		_, _ = fmt.Fprintln(warn, "agentbus:", derr)
 		return
 	}

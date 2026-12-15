@@ -37,7 +37,7 @@ Beyond these ten, Eric also decided (2026-12-09, recorded in the design) that re
 
 ### Human decisions (Eric, 2026-12-15)
 
-16. **#85: a drain check that fails does not admit.** During an upgrade drain a hook that gives up must not admit a non-participant. `DrainAdmitsHook` never admits on an error, and a `SessionStart` hook whose drain check errors registers nothing (ruling 18). This replaces the fail-open reading of the check in the rulings below; the floor guard still fails open (human decision 14).
+16. **#85: a drain check that fails does not admit.** During an upgrade drain a hook that gives up must not admit a non-participant. This replaces the fail-open reading of the check in the rulings below; the floor guard still fails open (human decision 14).
 17. **#85: a give-up inside `Open` still prints the keyless line.** Eric kept bus-context ruling 3 and ruling 16 "Callers" for a hook whose `Open` fails (a held lock, the floor guard, a bad key file): it prints the keyless line, and `drainGate` still refuses a non-participant at `register`. Only a give-up after a successful `Open` prints the drain-unknown line.
 
 ### Proposed implementation rulings

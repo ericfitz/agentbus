@@ -81,7 +81,7 @@ type core struct {
 	// afterMarkerDir is a test seam: NoteHumanTurn and Park call it after each
 	// MkdirAll of their marker directory, so a test can play Reset's removal.
 	afterMarkerDir func()
-	// afterParkTemp is a test seam: Park calls it after creating its temp file.
+	// afterParkTemp is a test seam: Park calls it after closing its temp file.
 	afterParkTemp func()
 
 	// drainRowReads counts readDrainRow calls; a test reads its delta to pin

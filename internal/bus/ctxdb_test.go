@@ -10,6 +10,9 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/ericfitz/agentbus/internal/config"
+	"github.com/ericfitz/agentbus/internal/procs"
 )
 
 // holdWriteLock takes the database's write lock on a second *sql.DB (never the
@@ -306,5 +309,140 @@ func TestReceiveContextHeldLockCancels(t *testing.T) {
 	}
 	if !errors.Is(err, context.Canceled) {
 		t.Fatalf("err = %v, want context.Canceled", err)
+	}
+}
+
+// TestFirstReadMapsGiveUp: a drain or liveness read whose first statement is a
+// standalone QueryRow reports a spent ctx as the retryable give-up, not as the
+// unmapped "internal: context deadline exceeded" (Design 4, ruling 12).
+// DrainAdmitsHook also never admits on an error (ruling 9), with a drain
+// running and without.
+func TestFirstReadMapsGiveUp(t *testing.T) {
+	ref := procs.Ref{Pid: 4242, Start: 7}
+	for _, drain := range []bool{false, true} {
+		t.Run(fmt.Sprintf("drain=%v", drain), func(t *testing.T) {
+			b := newTestBus(t)
+			if drain {
+				agentOn(t, b.cfg, "repo", "")
+				if _, _, err := b.StartDrain("1"); err != nil {
+					t.Fatal(err)
+				}
+			}
+			ctx, cancel := context.WithTimeout(context.Background(), 0)
+			t.Cleanup(cancel)
+			v := b.WithContext(ctx)
+			calls := map[string]func() error{
+				"DrainStatus": func() error { _, err := v.DrainStatus(); return err },
+				"ForceDrain":  func() error { _, err := v.ForceDrain(); return err },
+				"StartDrain":  func() error { _, _, err := v.StartDrain("1"); return err },
+				"CancelDrain": func() error { _, _, err := v.CancelDrain(); return err },
+				"SessionLive": func() error { _, err := v.SessionLive("x"); return err },
+				"HarnessSession": func() error {
+					_, _, err := v.HarnessSession(ref)
+					return err
+				},
+				"DrainAdmitsHook": func() error {
+					_, admit, err := v.DrainAdmitsHook("K", ref)
+					if admit {
+						t.Errorf("DrainAdmitsHook admitted with err = %v", err)
+					}
+					return err
+				},
+			}
+			for name, call := range calls {
+				t.Run(name, func(t *testing.T) { wantGaveUp(t, call()) })
+			}
+		})
+	}
+}
+
+// TestDrainAdmitsHookNeverAdmitsOnError: a read that fails for a reason other
+// than a give-up is an unknown answer too, never "no drain" (ruling 9).
+func TestDrainAdmitsHookNeverAdmitsOnError(t *testing.T) {
+	b := otherBus(t, newTestBus(t).cfg)
+	if err := b.Close(); err != nil {
+		t.Fatal(err)
+	}
+	_, admit, err := b.DrainAdmitsHook("K", procs.Ref{Pid: 4242, Start: 7})
+	if err == nil || admit {
+		t.Fatalf("admit=%v err=%v, want an error and no admit", admit, err)
+	}
+}
+
+// vacuumMode reads auto_vacuum on a new *sql.DB: a pooled connection opened
+// before a VACUUM reports the old mode.
+func vacuumMode(t *testing.T, cfg config.Config) int {
+	t.Helper()
+	dsn, err := SQLiteDSN(cfg.DataDirectory)
+	if err != nil {
+		t.Fatal(err)
+	}
+	db, err := sql.Open("sqlite", dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = db.Close() }()
+	var av int
+	if err := db.QueryRow("PRAGMA auto_vacuum").Scan(&av); err != nil {
+		t.Fatal(err)
+	}
+	return av
+}
+
+// TestOpenContextLeavesVacuumToBackgroundOpen: a deadline-bound Open does not
+// run the one-time auto_vacuum conversion (ruling 11); the next Background
+// Open does.
+func TestOpenContextLeavesVacuumToBackgroundOpen(t *testing.T) {
+	cfg := config.Default()
+	cfg.DataDirectory = t.TempDir()
+	cfg.Path = cfg.DataDirectory + "/config.json"
+	log := slog.New(slog.NewTextHandler(io.Discard, nil))
+	b, err := Open(cfg, log)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := b.Close(); err != nil {
+		t.Fatal(err)
+	}
+	dsn, err := SQLiteDSN(cfg.DataDirectory)
+	if err != nil {
+		t.Fatal(err)
+	}
+	db, err := sql.Open("sqlite", dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	conn, err := db.Conn(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, q := range []string{"PRAGMA auto_vacuum = 0", "VACUUM"} {
+		if _, err := conn.ExecContext(context.Background(), q); err != nil {
+			t.Fatalf("%s: %v", q, err)
+		}
+	}
+	_ = conn.Close()
+	_ = db.Close()
+	if got := vacuumMode(t, cfg); got != 0 {
+		t.Fatalf("setup: auto_vacuum = %d, want 0", got)
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	b, err = OpenContext(ctx, cfg, log)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = b.Close()
+	if got := vacuumMode(t, cfg); got != 0 {
+		t.Fatalf("after a deadline-bound Open auto_vacuum = %d, want 0", got)
+	}
+	b, err = Open(cfg, log)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = b.Close()
+	if got := vacuumMode(t, cfg); got != 2 {
+		t.Fatalf("after a Background Open auto_vacuum = %d, want 2", got)
 	}
 }

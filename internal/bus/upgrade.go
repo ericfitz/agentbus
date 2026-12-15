@@ -102,7 +102,7 @@ func scanDrainRow(q queryRower) (drainRow, error) {
 	err := q.QueryRow("SELECT drain_id, phase, started_at, deadline_at, final_at, ended_at, started_build FROM upgrade_drain WHERE id=1").
 		Scan(&r.id, &phase, &r.startedAt, &r.deadlineAt, &r.finalAt, &r.endedAt, &r.build)
 	if err != nil {
-		return drainRow{}, internal(err)
+		return drainRow{}, internal(waitErr(err)) // a spent ctx is a give-up, like Begin and Query
 	}
 	if r.phase, err = parseDrainPhase(phase); err != nil {
 		return drainRow{}, err
@@ -928,18 +928,19 @@ func (b *Bus) clearPredecessorIsParticipant(tx *sql.Tx, o RegisterOptions) (bool
 // DrainAdmitsHook reports whether a SessionStart hook for sessionKey and
 // harness h may hand a workspace to register: always when no drain runs, else
 // only for a participant (its key's live row or binding, or the live
-// top-level row of harness h, is in the participant set). The caller treats
-// an error as no drain.
+// top-level row of harness h, is in the participant set). An error means the
+// answer is unknown, never "no drain": every error return has admit == false
+// and the caller must not treat it as admission.
 func (b *Bus) DrainAdmitsHook(sessionKey string, h procs.Ref) (phase DrainPhase, admit bool, err error) {
 	r, err := b.advanceDrain()
 	if err != nil {
-		return DrainNone, true, err
+		return DrainNone, false, err
 	}
 	if r.phase == DrainNone {
 		return r.phase, true, nil
 	}
 	if sender, live, found, err := b.participantForKey(b.db, sessionKey); err != nil {
-		return r.phase, true, err
+		return r.phase, false, err
 	} else if found {
 		if live {
 			return r.phase, true, nil
@@ -950,10 +951,10 @@ func (b *Bus) DrainAdmitsHook(sessionKey string, h procs.Ref) (phase DrainPhase,
 		var n int
 		cutoff, err := b.liveCutoff(b.db)
 		if err != nil {
-			return r.phase, true, err
+			return r.phase, false, err
 		}
 		if err := b.db.QueryRow("SELECT count(*) FROM sessions WHERE sender=? AND heartbeat >= ?", sender, cutoff).Scan(&n); err != nil {
-			return r.phase, true, internal(err)
+			return r.phase, false, internal(err)
 		}
 		if n == 0 {
 			return r.phase, true, nil
@@ -961,12 +962,12 @@ func (b *Bus) DrainAdmitsHook(sessionKey string, h procs.Ref) (phase DrainPhase,
 	}
 	name, err := b.IdentityForHarness(h)
 	if err != nil {
-		return r.phase, true, err
+		return r.phase, false, err
 	}
 	if name != "" {
 		ok, err := isParticipant(b.db, name)
 		if err != nil {
-			return r.phase, true, err
+			return r.phase, false, err
 		}
 		return r.phase, ok, nil
 	}

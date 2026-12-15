@@ -35,7 +35,7 @@ thread running. The bridge cannot see a TUI; this spec picks how it learns of a 
 2. **Prompt hook marker (chosen).** Only the prompt text says who started a turn. The hook records
    a marker for a prompt agentbus did not write; the bridge consumes it. Its errors (hook missing,
    untrusted, no identity) leave the counter alone, so the cap fails closed.
-   - **2A, counter in the bridge (chosen).** Smallest change; zero in a new process (see Restart).
+   - **2A, counter in the bridge (chosen).** Smallest change; zero in a new process (see Restart). **Superseded by #82 ([ADR 0039](../../adr/0039-codex-outliving-waker.md), decision 7A): the count moved to `codex_wake_targets`, per identity and durable.**
    - **2B, count in a file keyed by thread id,** added by the bridge and removed by the hook.
      Survives a reload, but the bridge gains a write-failure path and stale files per thread.
 3. **`thread/read` fields** (`readState.firstUnread`, `recencyAt`). No new call, but who sets them

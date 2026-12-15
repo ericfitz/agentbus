@@ -64,6 +64,7 @@ that every allowed budget is appropriate for every host.
 | `log_level` | `info` | N/A | `debug`, `info`, `warn`, `error` | Diagnostic verbosity; no payload logging |
 | `upgrade_drain_minutes` | 30 | 1 | 1440 | How long `agentbus upgrade` waits for agents to reply before it sends the restart message on its own |
 | `codex_wake` | true | N/A | true / false | Start a turn in an idle Codex thread when a message arrives (macOS and Linux, Codex app-server daemon) |
+| `codex_wake_unloaded` | false | N/A | true / false | Also let a live agentbus process start an unattended turn in a closed Codex thread when a direct message arrives (needs `codex_wake`; macOS and Linux; see install.md for the `auto_review` exposure) |
 
 ## Accounting and interactions
 

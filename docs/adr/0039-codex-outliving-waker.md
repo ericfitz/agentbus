@@ -1,6 +1,6 @@
 # ADR 0039: outliving Codex waker
 
-Status: Accepted (design decided by Eric 2026-12-14; implementation approved and three rulings added 2026-12-15). Issue #82. Amends [ADR 0038](0038-codex-wake-bridge.md) (human decisions 5 and 7, and where the #84 headless count lives). Not yet built: the values under "Builder's calls" are planned and are replaced by the as-built values when the plan's last task lands.
+Status: Accepted (design decided by Eric 2026-12-14; implementation approved and three rulings added 2026-12-15). Issue #82. Amends [ADR 0038](0038-codex-wake-bridge.md) (human decisions 5 and 7, and where the #84 headless count lives). Built on branch `outliving-waker-82`; the values under "Builder's calls" are the as-built ones.
 
 ## Context
 
@@ -37,13 +37,17 @@ Decisions 1 to 7 were answered on 2026-12-14 (the spec's "Decisions for Eric"); 
 - A queued turn can be lost when a `codex exec` host exits, and items stored behind an interrupted turn all run after the next typed prompt.
 - A non-Codex shell resolves the same `codex` and the same daemon socket as a Codex-started `agentbus mcp`.
 
-### Builder's calls (not human decisions; planned values)
+### Builder's calls (not human decisions; as built)
 
-- Table `codex_wake_targets`, one row per identity: `sender`, `thread_id`, `socket_path`, `harness_pid`, `harness_start`, `human_seen_at`, `headless_wakes`, `last_wake_at`, `wakes_unanswered`, `failed_wakes`, `off`. Only the #77 bridge creates a row, in the process that owns the identity, once the daemon lists the thread as loaded.
+- Table `codex_wake_targets` (schema 18), one row per identity: `sender`, `thread_id`, `socket_path`, `harness_pid`, `harness_start`, `human_seen_at`, `headless_wakes`, `last_wake_at`, `wakes_unanswered`, `failed_wakes`, `off`. Only the #77 bridge creates a row, in the process that owns the identity, once the daemon lists the thread as loaded.
 - The lease is a second row, `codex-wake`, in `leases`, ranked and released as ADR 0034 describes; expiry 150 s. Processes compete only after the bridge's probes pass (a `codex` with `queue`, a daemon socket), never on Windows.
 - Poll 5 s; two status reads 2 s apart that must agree; 90 s between wakes of one thread (above the 60 s command timeout plus the reload).
 - Firing is one conditional update on `last_wake_at`; only the process whose update changed the row runs the command. Every fire counts, whatever the command then does.
-- Limits: 3 wakes without a `receive`; 3 without a human prompt (shared with the in-process bridge); 3 failed commands in a row set `off` until the thread's next bridge clears it; exit 2 turns that process's waker off.
+- Limits: 3 wakes without a `receive` (`wakes_unanswered`); 3 without a human prompt (`headless_wakes`, shared with the in-process bridge); 3 failed commands in a row (`codex queue` exit 1) set `off` until the thread's next bridge arms the row again; exit 2 turns that process's waker off and releases the lease (reason `codex queue rejected the arguments`). An unknown result leaves the failure streak alone. Every fire counts when its conditional update commits.
+- A process whose probes fail tries again every 60 s and does not compete for the lease meanwhile. The lease is renewed once less than half of its 150 s remains.
+- The claim's `WHERE` re-checks `off`, both caps and "no live session", so it is atomic against the in-process bridge. `NoteCodexWakeResult` applies only while the row is still bound to the thread that was fired at, so a late result cannot land on a row re-armed under another thread.
+- The bridge caps on the larger of its in-memory count and the durable count, and withholds the wake when the durable count cannot be read.
+- `UnloadedWakePrompt` counts only direct messages from peers (not its own, not the `agentbus-upgrade` coordinator's) and peeks only `dm/<name>`. Residual: `receive_max_count` or more unreceived coordinator DMs ahead of a peer DM can still mask it.
 - Loaded means listed and `idle`; not loaded means unlisted and `notLoaded`. Any other answer, an RPC error or an unknown status is no command.
 - A handoff row with an unknown harness pid counts as another host.
 - The row is deleted on a rename, a register under another key or by a non-Codex client, `agentbus reset`, and by the maintenance tick once the binding is gone. A schema-17 process does none of these; the binding check makes its leftovers inert.

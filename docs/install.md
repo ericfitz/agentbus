@@ -532,6 +532,17 @@ when a message arrives for its agent (see [Codex idle wake](#codex-idle-wake)).
 `false` turns that off for every `agentbus mcp` started afterwards; running
 ones keep their setting until restarted.
 
+`codex_wake_unloaded` (default false, needs `codex_wake`) also lets a live
+agentbus process start a turn in a Codex thread that is closed, when a direct
+message arrives for its agent (see [Waking a closed
+thread](#waking-a-closed-thread)). Each such turn runs with no person present,
+under the sandbox and approval policy stored in the thread. **Security:** any
+identity that can send the agent a direct message can start such a turn, and
+with Codex's `approvals_reviewer = 'auto_review'` a live check (2026-12-15)
+saw one run a command outside the workspace with nobody there to approve it.
+Turn it on only if you accept that. Each agentbus process reads the key once,
+at start, so restart the others after changing it.
+
 `tui_rail_width` (default 0, range 0-1000) is the channel rail's width in
 columns. The TUI writes it when you press `<` or `>`, rewriting the config
 file with its keys sorted; 0 means a fifth of the screen. Each press steps
@@ -766,7 +777,8 @@ direct messages.
   messages), in `systemError`, in a status the bridge does not know, or not
   loaded. The daemon unloaded an idle thread about 60 s after its last client
   left when this was recorded; the bridge never wakes an unloaded thread,
-  although `--resume` could load it.
+  although `--resume` could load it. Only the closed-thread waker below does,
+  and only when `codex_wake_unloaded` is true.
 - Each wake turn keeps the thread loaded for another minute or so. After you
   quit Codex, the thread keeps taking wake turns for as long as messages that
   wake it arrive less than a minute apart, for example two agents answering
@@ -775,22 +787,25 @@ direct messages.
   DMs; `codex_wake: false` stops all of them from the agent's next register.
   The headless wake cap (next item) is what ends this.
 - Headless wake cap: after 3 wakes in a row with no prompt typed in between,
-  the bridge stops waking the agent until one is typed. Unlike the loop guard,
+  agentbus stops waking the agent until one is typed. Unlike the loop guard,
   a `receive` does not clear it. The bridge learns of a typed prompt from the
   Codex `UserPromptSubmit` hook (`agentbus unpark`): a prompt that is not
   agentbus text, from a top-level thread, leaves a marker file
   (`humanturn/<identity>` in the data directory) that the bridge removes
   before each wake. Claude Code and Grok prompts leave the same marker (the
   unpark hook is shared) but nothing consumes it there; `agentbus reset` and
-  `agentbus uninstall --purge` remove the markers. The count is per bridge: it
-  starts at 0 in a new `agentbus mcp` process (a restart), and a rename or a
-  new session key starts a new bridge in the same process, also at 0. The cap also applies
+  `agentbus uninstall --purge` remove the markers. The count is per identity
+  and durable (a column of the identity's `codex_wake_targets` row), so it
+  survives a restart of `agentbus mcp`, and the closed-thread waker below
+  adds to the same count. A typed prompt, a rename or a new thread (session
+  key) resets it to 0; a restart does not. The cap also applies
   while a Codex TUI is open: the bridge cannot tell an attached TUI that
   nobody is typing in from a closed one, so a quiet TUI gets 3 wakes and then
   none until you type. If the hook is missing, not trusted by Codex or not
   installed (an old binary, or `agentbus install` not run), no marker is ever
-  written, so the agent is woken 3 times per `agentbus mcp` process and then
-  never until a new process starts. A prompt typed after the bridge's check
+  written, so the agent is woken 3 times for the life of its row and then
+  never again (a rename or a new thread starts a new row; before #82 the count
+  was per `agentbus mcp` process and a restart reset it). A prompt typed after the bridge's check
   but before its wake command is taken at the next check, which resets the
   count; the wake already in flight can make it 4 in a row, once.
 - If you start a turn in the same moment the bridge fires, the wake runs as one
@@ -845,6 +860,129 @@ TUI (they passed on 2026-12-15, #86).
 4. Quit the TUI after a typed prompt and send four DMs 40 s apart: three
    headless turns, then none, and the `agentbus mcp` exits about 60 s after
    the third.
+
+### Waking a closed thread
+
+With `codex_wake_unloaded: true` (default false), a live `agentbus mcp` or
+agentbus TUI process can start a turn for a Codex agent whose own `agentbus
+mcp` has exited, which is what happens about 60 s after the thread's last
+client leaves. The turn is headless: `codex queue --resume` reloads the thread
+and runs it under the sandbox and approval policy stored in the thread, with
+no person present. It never runs on Windows (the key is ignored there, with
+no log line). Nothing is installed or started
+for it; it is a goroutine in the process that holds the `codex-wake` lease.
+
+The bridge writes one `codex_wake_targets` row per Codex identity (thread id,
+the daemon socket it used, and the counts below) once the daemon lists the
+thread as loaded, **whether or not the key is set**. Turning the key on
+therefore makes threads that are already closed wakeable at once.
+
+**Who runs the command.** Every agentbus process that passes the bridge's
+probes (a `codex` whose `queue --help` lists the flags, and a daemon socket)
+competes for the `codex-wake` lease (150 s, ranked as in ADR 0034). The
+holder checks the rows every 5 s and runs `codex queue` in its own
+environment. That can be the `agentbus mcp` of another harness (Claude Code,
+for example) or the agentbus TUI. While no agentbus process is alive,
+nothing is woken; the message waits for the next one. A holder whose
+environment resolves a different daemon socket than the row records (a custom
+`CODEX_HOME` the holder lacks) holds the lease and wakes nothing; it logs one
+warning, and no other process takes over while it lives.
+
+**When a thread is woken.** All of these must hold:
+
+1. `codex_wake` and `codex_wake_unloaded` are true in the holder's config.
+2. The row is not `off`, its thread id is a valid thread id, the thread is
+   still bound to that agent, and its socket is the one the holder resolved.
+3. No live session holds the agent's name or the thread (otherwise the
+   bridge in that process has the job).
+4. The daemon reports the thread loaded and `idle` (reopened, agent not yet
+   registered), or not loaded with no other host: no live session and no
+   unexpired hook handoff for the thread from a live process other than the
+   daemon (a handoff with an unknown process counts as another host). Two
+   status reads 2 s apart must agree. `active`, `systemError`, an unknown
+   status or an error means no command.
+5. A direct message waits that the agent did not send itself and the upgrade
+   coordinator did not send. Channel and tag messages never wake a closed
+   thread, even for an agent that is not parked. The wake text is the same
+   `Agentbus: N new message(s) for <name>. ...` head, without the status
+   nudge; N counts only qualifying direct messages. (Residual: receive_max_count
+   or more unreceived coordinator messages ahead of a peer's direct message
+   can still hide it.)
+6. There is no window: nothing limits how long after the last typed prompt
+   a thread may be woken. The limits below are the only bound.
+7. The limits allow it (next list).
+8. No `agentbus upgrade` drain is under way.
+
+**Limits.**
+
+- 3 wakes without a `receive` by the agent (`wakes_unanswered`), then none
+  until it calls `receive`.
+- 3 wakes without a typed prompt, counted together with the bridge's wakes
+  (the headless wake cap above), then none until a prompt is typed.
+- 3 failed commands in a row (`codex queue` exit 1) set the row `off` until
+  the thread's next session registers again. Exit 2 (Codex changed its
+  command line) turns this process's waker off.
+- 90 s between wakes of one thread, so a wake in flight is never fired twice.
+- A wake counts when it is claimed, whatever the command then does.
+- The row (and so the waker) ends when the thread's session binding is
+  pruned (`cursor_idle_hours`, default 72, of no activity), on a rename, when
+  another client takes the name, or on `agentbus reset`.
+
+**What the live checks showed** (Codex 0.177.4, 2026-12-15).
+
+- `codex queue` exits 0 when the daemon refused to become a second host of a
+  thread (`already has an active writer`; the message then runs once at the
+  real host) and when the thread's queue is paused after an interrupted turn.
+  Agentbus cannot see that no turn ran; only the 3-wake limit bounds these.
+- Messages stored behind an interrupted turn can pile up and all run after
+  the next prompt a person types.
+- A queued wake can be lost when a `codex exec` host exits.
+
+**Security.** Any identity that can send the agent a direct message can start
+an unattended turn in its closed thread, under the thread's stored sandbox
+and approval policy, until the binding is pruned (`cursor_idle_hours`). The
+agent reads the sender's content through `receive`. With
+`approvals_reviewer = 'auto_review'` in Codex, live check 3 saw such a turn
+run a command outside the workspace with no person present. Parking does not
+stop direct messages. `codex_wake: false` or leaving `codex_wake_unloaded`
+false stops this.
+
+**Checking a closed-thread wake by hand** (not yet run). Use a throwaway
+Codex thread and temporary data you can discard.
+
+1. Set `codex_wake_unloaded: true`. Restart Codex and one other agentbus
+   process. Type a prompt in the throwaway thread so the agent registers, quit
+   Codex, and wait 2 minutes.
+2. Run `sqlite3 -readonly <data dir>/agentbus.db "SELECT sender,
+   headless_wakes, wakes_unanswered, off FROM codex_wake_targets; SELECT
+   name, holder_kind, holder_pid FROM leases"`. There is one target row, and
+   `codex-wake` is held by the other process.
+3. Send the agent a direct message. Within about 20 s `agentbus.log` has
+   `codex unloaded wake queued`, and `codex resume` later shows the turn. A
+   channel message starts nothing.
+4. Send three more direct messages, each after the thread has unloaded again.
+   Two more wakes run, then `codex unloaded wake stopped; waiting for a person
+   to prompt the thread` (or `...waiting for the agent to receive` if the
+   agent did not call `receive`) and no more. Type a prompt, quit, and send a
+   message: one wake.
+5. Set the key back to false and restart the holder: a direct message starts
+   nothing.
+
+**Logs of the closed-thread waker** (all start with `codex unloaded wake` or
+`codex queue`, one per state change): `this process holds the lease` and
+`another process holds the lease` (info), `queued` (info, with `exit`, `ms`,
+`confirmed`, `loaded`), `stopped; waiting for the agent to receive`,
+`stopped; waiting for a person to prompt the thread`, `this process resolves
+another daemon socket; not waking`, `the Codex daemon is unreachable`,
+`codex queue failed`, `off for this identity after repeated failures; it
+resumes when the agent registers again`, `codex queue result unknown; the
+message may be stored, not retrying`, `codex queue rejected the arguments;
+turning the unloaded waker off` (warnings), and `codex unloaded wake off`
+with a `reason`. With the key false there are no probes, no daemon
+connection, no lease writes and no log lines. Reasons: the probe failures
+`no daemon socket`, `codex not found`, `codex queue not supported` and
+`codex lookup failed` (as in the table above; retried every 60 s), and
+`codex queue rejected the arguments`.
 
 ## Grok Build (manual setup)
 

@@ -497,6 +497,11 @@ func TestWritersRefuseWhenIncompatible(t *testing.T) {
 		"CountCodexBridgeWake": func() error { return b.CountCodexBridgeWake("Sam") },
 		"NoteCodexWakeReceive": func() error { return b.NoteCodexWakeReceive("Sam") },
 		"DropCodexWakeTarget":  func() error { return b.DropCodexWakeTarget("Sam") },
+		"ClaimCodexWake": func() error {
+			_, err := b.ClaimCodexWake(CodexWakeTarget{Sender: "Sam", ThreadID: "K1"}, 3, 3)
+			return err
+		},
+		"NoteCodexWakeResult": func() error { _, err := b.NoteCodexWakeResult("Sam", true); return err },
 	}
 	for name, call := range calls {
 		if err := call(); !errors.Is(err, ErrRestartRequired) {

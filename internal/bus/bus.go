@@ -55,9 +55,11 @@ type core struct {
 
 	// leaseKind and leaseVersion identify this process in the maintenance
 	// lease (SetLeaseIdentity); the lease ranks them.
-	leaseKind    LeaseKind
-	leaseTaken   atomic.Bool // this process has held the lease; Close releases only then
-	leaseVersion string
+	leaseKind  LeaseKind
+	leaseTaken atomic.Bool // this process has held the lease; Close releases only then
+	// codexLeaseTaken is leaseTaken for the codex-wake lease.
+	codexLeaseTaken atomic.Bool
+	leaseVersion    string
 	// harness is the harness process SetHarness recorded, stamped on every
 	// session this process registers (ADR 0017); zero when unknown.
 	harness procs.Ref
@@ -476,6 +478,7 @@ func (b *Bus) Close() error {
 	if b.leaseTaken.Load() {
 		_, _ = b.db.Exec("UPDATE leases SET owner='', expires_at=0, holder_version='', holder_kind='', holder_pid=0, holder_owner='' WHERE name='maintenance' AND owner=?", b.owner)
 	}
+	b.ReleaseCodexWakeLease()
 	return b.sqldb.Close()
 }
 

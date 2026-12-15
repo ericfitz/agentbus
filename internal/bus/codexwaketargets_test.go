@@ -5,8 +5,12 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/ericfitz/agentbus/internal/procs"
 )
 
 const wakeSock = "/tmp/agentbus-test/codex.sock"
@@ -395,5 +399,298 @@ func TestTakeCodexHumanTurnRefusedWhenIncompatible(t *testing.T) {
 	}
 	if err := b.ArmCodexWakeTarget("Sam", "K1", wakeSock); !errors.Is(err, ErrRestartRequired) {
 		t.Fatalf("arm = %v", err)
+	}
+}
+
+// armedEnded arms name under key and then ends the session, the state an
+// outliving waker looks for.
+func armedEnded(t *testing.T, b *Bus, name, key string) {
+	t.Helper()
+	armed(t, b, name, key)
+	if err := b.EndSessions(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func fixedNow(b *Bus) time.Time {
+	now := time.Date(2026, 12, 15, 9, 0, 0, 0, time.UTC)
+	b.Now = func() time.Time { return now }
+	return now
+}
+
+func candidateNames(t *testing.T, b *Bus) []string {
+	t.Helper()
+	cs, err := b.CodexWakeCandidates()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var names []string
+	for _, c := range cs {
+		names = append(names, c.Sender)
+	}
+	return names
+}
+
+func TestCandidates(t *testing.T) {
+	cases := []struct {
+		name  string
+		setup func(t *testing.T, b *Bus)
+		want  []string
+	}{
+		{"session ended", func(t *testing.T, b *Bus) {}, []string{"Sam"}},
+		{"off", func(t *testing.T, b *Bus) { mustExec(t, b.sqldb, "UPDATE codex_wake_targets SET off=1") }, nil},
+		{"binding deleted", func(t *testing.T, b *Bus) { mustExec(t, b.sqldb, "DELETE FROM session_bindings") }, nil},
+		{"binding maps to another sender", func(t *testing.T, b *Bus) {
+			mustExec(t, b.sqldb, "UPDATE session_bindings SET sender='Other'")
+		}, nil},
+		{"live row holds the name", func(t *testing.T, b *Bus) {
+			mustExec(t, b.sqldb, "INSERT INTO sessions(sender,context,owner,heartbeat,registered_at,session_key) VALUES('Sam','x','o',?,1,'K9')", b.nowMs())
+		}, nil},
+		{"live row holds the key under another name", func(t *testing.T, b *Bus) {
+			mustExec(t, b.sqldb, "INSERT INTO sessions(sender,context,owner,heartbeat,registered_at,session_key) VALUES('Zed','x','o',?,1,'K1')", b.nowMs())
+		}, nil},
+		{"stale row for the key does not exclude", func(t *testing.T, b *Bus) {
+			mustExec(t, b.sqldb, "INSERT INTO sessions(sender,context,owner,heartbeat,registered_at,session_key) VALUES('Zed','x','o',1,1,'K1')")
+		}, []string{"Sam"}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			b := newTestBus(t)
+			fixedNow(b)
+			armedEnded(t, b, "Sam", "K1")
+			tc.setup(t, b)
+			got := candidateNames(t, b)
+			if len(got) != len(tc.want) || (len(got) == 1 && got[0] != tc.want[0]) {
+				t.Fatalf("candidates = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestCandidatesOrderedBySender(t *testing.T) {
+	b := newTestBus(t)
+	fixedNow(b)
+	armed(t, b, "Zoe", "K3")
+	armed(t, b, "Amy", "K1")
+	armed(t, b, "Max", "K2")
+	if err := b.EndSessions(); err != nil {
+		t.Fatal(err)
+	}
+	got := candidateNames(t, b)
+	if len(got) != 3 || got[0] != "Amy" || got[1] != "Max" || got[2] != "Zoe" {
+		t.Fatalf("candidates = %v", got)
+	}
+}
+
+func TestClaimCountsAndStamps(t *testing.T) {
+	b := newTestBus(t)
+	now := fixedNow(b)
+	armedEnded(t, b, "Sam", "K1")
+	tg, _ := target(t, b, "Sam")
+	ok, err := b.ClaimCodexWake(tg, 3, 3)
+	if err != nil || !ok {
+		t.Fatalf("claim = %v, %v", ok, err)
+	}
+	got, _ := target(t, b, "Sam")
+	if got.HeadlessWakes != 1 || got.WakesUnanswered != 1 || got.LastWakeAt != now.UnixMilli() {
+		t.Fatalf("row = %+v", got)
+	}
+}
+
+func TestClaimTwoHandlesOneWinner(t *testing.T) {
+	a, b := leasePair(t)
+	fixedNow(a)
+	fixedNow(b)
+	armedEnded(t, a, "Sam", "K1")
+	for round := 1; round <= 50; round++ {
+		mustExec(t, a.sqldb, "UPDATE codex_wake_targets SET last_wake_at=?", round)
+		ta, _ := target(t, a, "Sam")
+		tb, _ := target(t, b, "Sam")
+		var wins atomic.Int32
+		var wg sync.WaitGroup
+		for _, h := range []struct {
+			bus *Bus
+			tg  CodexWakeTarget
+		}{{a, ta}, {b, tb}} {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				ok, err := h.bus.ClaimCodexWake(h.tg, 1000, 1000)
+				if err != nil {
+					t.Error(err)
+				}
+				if ok {
+					wins.Add(1)
+				}
+			}()
+		}
+		wg.Wait()
+		if wins.Load() != 1 {
+			t.Fatalf("round %d: %d winners", round, wins.Load())
+		}
+	}
+}
+
+func TestClaimSameMillisecond(t *testing.T) {
+	b := newTestBus(t)
+	fixedNow(b)
+	armedEnded(t, b, "Sam", "K1")
+	tg, _ := target(t, b, "Sam")
+	if ok, err := b.ClaimCodexWake(tg, 1000, 1000); err != nil || !ok {
+		t.Fatalf("first claim = %v, %v", ok, err)
+	}
+	if ok, err := b.ClaimCodexWake(tg, 1000, 1000); err != nil || ok {
+		t.Fatalf("second claim from the pre-claim read = %v, %v; want false", ok, err)
+	}
+	// A fresh read still claims: last_wake_at moved past the millisecond.
+	fresh, _ := target(t, b, "Sam")
+	if ok, err := b.ClaimCodexWake(fresh, 1000, 1000); err != nil || !ok {
+		t.Fatalf("claim from a fresh read = %v, %v", ok, err)
+	}
+	if got, _ := target(t, b, "Sam"); got.LastWakeAt <= fresh.LastWakeAt {
+		t.Fatalf("last_wake_at %d did not advance past %d", got.LastWakeAt, fresh.LastWakeAt)
+	}
+}
+
+func TestClaimRefused(t *testing.T) {
+	cases := []struct {
+		name   string
+		mutate func(t *testing.T, b *Bus, tg *CodexWakeTarget)
+	}{
+		{"headless cap", func(t *testing.T, b *Bus, _ *CodexWakeTarget) { setCounts(t, b, "Sam", 3, 0, 0) }},
+		{"unanswered cap", func(t *testing.T, b *Bus, _ *CodexWakeTarget) { setCounts(t, b, "Sam", 0, 3, 0) }},
+		{"off", func(t *testing.T, b *Bus, _ *CodexWakeTarget) {
+			mustExec(t, b.sqldb, "UPDATE codex_wake_targets SET off=1")
+		}},
+		{"live session holds the name", func(t *testing.T, b *Bus, _ *CodexWakeTarget) {
+			mustExec(t, b.sqldb, "INSERT INTO sessions(sender,context,owner,heartbeat,registered_at,session_key) VALUES('Sam','x','o',?,1,'K9')", b.nowMs())
+		}},
+		{"live session holds the key", func(t *testing.T, b *Bus, _ *CodexWakeTarget) {
+			mustExec(t, b.sqldb, "INSERT INTO sessions(sender,context,owner,heartbeat,registered_at,session_key) VALUES('Zed','x','o',?,1,'K1')", b.nowMs())
+		}},
+		{"thread id changed", func(t *testing.T, b *Bus, tg *CodexWakeTarget) { tg.ThreadID = "K2" }},
+		{"row changed since the read", func(t *testing.T, b *Bus, tg *CodexWakeTarget) { tg.LastWakeAt-- }},
+		{"no row", func(t *testing.T, b *Bus, tg *CodexWakeTarget) { tg.Sender = "Nobody" }},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			b := newTestBus(t)
+			fixedNow(b)
+			armedEnded(t, b, "Sam", "K1")
+			setCounts(t, b, "Sam", 0, 0, 0)
+			tg, _ := target(t, b, "Sam")
+			tc.mutate(t, b, &tg)
+			before := rowDump(t, b)
+			ok, err := b.ClaimCodexWake(tg, 3, 3)
+			if err != nil || ok {
+				t.Fatalf("claim = %v, %v; want false, nil", ok, err)
+			}
+			if after := rowDump(t, b); after != before {
+				t.Fatalf("a refused claim wrote: %q -> %q", before, after)
+			}
+		})
+	}
+}
+
+func rowDump(t *testing.T, b *Bus) string {
+	t.Helper()
+	var s string
+	if err := b.db.QueryRow("SELECT coalesce(group_concat(sender||':'||headless_wakes||':'||wakes_unanswered||':'||last_wake_at||':'||failed_wakes||':'||off),'') FROM codex_wake_targets").Scan(&s); err != nil {
+		t.Fatal(err)
+	}
+	return s
+}
+
+func TestWakeResult(t *testing.T) {
+	b := newTestBus(t)
+	fixedNow(b)
+	armedEnded(t, b, "Sam", "K1")
+	step := func(failed, wantOff bool, wantFails int) {
+		t.Helper()
+		off, err := b.NoteCodexWakeResult("Sam", failed)
+		if err != nil || off != wantOff {
+			t.Fatalf("NoteCodexWakeResult(%v) = %v, %v; want %v", failed, off, err, wantOff)
+		}
+		if tg, _ := target(t, b, "Sam"); tg.FailedWakes != wantFails || tg.Off != wantOff {
+			t.Fatalf("row = %+v, want failed %d off %v", tg, wantFails, wantOff)
+		}
+	}
+	step(true, false, 1)
+	step(true, false, 2)
+	step(false, false, 0) // a success resets the streak
+	step(true, false, 1)
+	step(true, false, 2)
+	step(true, true, 3)
+	if err := b.ArmCodexWakeTarget("Sam", "K1", wakeSock); err == nil {
+		t.Fatal("arm needs a live session")
+	}
+	regKeyed(t, b, "Sam", "K1")
+	if err := b.ArmCodexWakeTarget("Sam", "K1", wakeSock); err != nil {
+		t.Fatal(err)
+	}
+	if tg, _ := target(t, b, "Sam"); tg.Off || tg.FailedWakes != 0 {
+		t.Fatalf("arm did not clear off: %+v", tg)
+	}
+}
+
+func TestWakeResultNoRow(t *testing.T) {
+	b := newTestBus(t)
+	off, err := b.NoteCodexWakeResult("Nobody", true)
+	if err != nil || off {
+		t.Fatalf("no row = %v, %v; want false, nil", off, err)
+	}
+}
+
+// hostTable is a procs.Table over pid -> start time; a missing pid is gone.
+type hostTable map[int]int64
+
+func (hostTable) Parent(int) (int, error)  { return 0, procs.ErrGone }
+func (hostTable) Comm(int) (string, error) { return "", procs.ErrGone }
+func (h hostTable) StartTime(pid int) (int64, error) {
+	s, ok := h[pid]
+	if !ok {
+		return 0, procs.ErrGone
+	}
+	return s, nil
+}
+
+func TestHosted(t *testing.T) {
+	daemon := procs.Ref{Pid: 500, Start: 50}
+	cases := []struct {
+		name    string
+		handoff *procs.Ref // nil: no handoff
+		advance time.Duration
+		rowPid  procs.Ref
+		table   hostTable
+		want    bool
+	}{
+		{"no handoff", nil, 0, daemon, hostTable{500: 50}, false},
+		{"handoff from the row's daemon", &daemon, 0, daemon, hostTable{500: 50}, false},
+		{"same pid, start unknown on the handoff", &procs.Ref{Pid: 500}, 0, daemon, hostTable{500: 50}, false},
+		{"another live process", &procs.Ref{Pid: 700, Start: 70}, 0, daemon, hostTable{500: 50, 700: 70}, true},
+		{"a dead process", &procs.Ref{Pid: 700, Start: 70}, 0, daemon, hostTable{500: 50}, false},
+		{"pid reused by another incarnation", &procs.Ref{Pid: 700, Start: 70}, 0, daemon, hostTable{700: 71}, false},
+		{"pid 0 fails closed", &procs.Ref{}, 0, daemon, hostTable{500: 50}, true},
+		{"expired handoff", &procs.Ref{Pid: 700, Start: 70}, 24*time.Hour + time.Second, daemon, hostTable{700: 70}, false},
+		{"stale daemon pid, handoff from the new live daemon", &procs.Ref{Pid: 800, Start: 80}, 0, daemon, hostTable{800: 80}, true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			b := newTestBus(t)
+			now := fixedNow(b)
+			armedEnded(t, b, "Sam", "K1")
+			if tc.handoff != nil {
+				if err := b.PutHookHandoff(HookHandoff{SessionKey: "K1", AuthorizedRoot: "/r", SuggestedName: "Sam", Harness: *tc.handoff}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			mustExec(t, b.sqldb, "UPDATE codex_wake_targets SET harness_pid=?, harness_start=?", tc.rowPid.Pid, tc.rowPid.Start)
+			tg, _ := target(t, b, "Sam")
+			b.Now = func() time.Time { return now.Add(tc.advance) }
+			got, err := b.CodexWakeHosted(tg, tc.table)
+			if err != nil || got != tc.want {
+				t.Fatalf("hosted = %v, %v; want %v", got, err, tc.want)
+			}
+		})
 	}
 }

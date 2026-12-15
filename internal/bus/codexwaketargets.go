@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"errors"
 	"path/filepath"
+	"time"
 
 	"github.com/ericfitz/agentbus/internal/procs"
 )
@@ -161,4 +162,167 @@ func (b *Bus) DropCodexWakeTarget(sender string) error {
 		return internal(err)
 	}
 	return nil
+}
+
+// codexWakeLeaseTTL is how long the codex-wake lease lasts after a take or
+// renewal; a holder renews once less than half remains.
+const codexWakeLeaseTTL = 150 * time.Second
+
+// failedWakesLimit is the exit-1 streak that sets off.
+const failedWakesLimit = 3
+
+// TakeCodexWakeLease takes or renews the codex-wake lease and reports whether
+// this process holds it. It ranks holders as the maintenance lease does. It
+// writes nothing while this process owns the row and more than half of the
+// time is left. A process that must refuse writes never takes it.
+func (b *Bus) TakeCodexWakeLease() bool {
+	if b.errRestartRequired() != nil {
+		return false
+	}
+	ttl := codexWakeLeaseTTL.Milliseconds()
+	now := b.nowMs()
+	var owner, hVer, hKind, hOwner string
+	var expires int64
+	if err := b.db.QueryRow("SELECT owner, expires_at, holder_version, holder_kind, holder_owner FROM leases WHERE name=?", leaseCodexWake).
+		Scan(&owner, &expires, &hVer, &hKind, &hOwner); err != nil {
+		return false
+	}
+	if owner == b.owner && expires-now > ttl/2 {
+		return true
+	}
+	return b.claimNamedLease(leaseCodexWake, ttl, now, owner, expires, hVer, hKind, hOwner)
+}
+
+// HoldsCodexWakeLease reports, read only, whether this process owns an
+// unexpired codex-wake lease.
+func (b *Bus) HoldsCodexWakeLease() bool {
+	var owner string
+	var expires int64
+	if err := b.db.QueryRow("SELECT owner, expires_at FROM leases WHERE name=?", leaseCodexWake).Scan(&owner, &expires); err != nil {
+		return false
+	}
+	return owner == b.owner && leaseLive(expires, b.nowMs())
+}
+
+// ReleaseCodexWakeLease clears the codex-wake row if this process owns it.
+// It never clears a row another owner holds, and a process that never took
+// the lease writes nothing.
+func (b *Bus) ReleaseCodexWakeLease() {
+	if !b.codexLeaseTaken.Load() {
+		return
+	}
+	_, _ = b.db.Exec("UPDATE leases SET owner='', expires_at=0, holder_version='', holder_kind='', holder_pid=0, holder_owner='' WHERE name=? AND owner=?", leaseCodexWake, b.owner)
+}
+
+// CodexWakeCandidates lists the rows a waker may consider, ordered by
+// sender: not off, still bound (a session_bindings row maps the thread to
+// this sender; a schema-17 process renames and resets without touching the
+// table, so a row whose binding is gone or moved is inert), and with no live
+// session row for the sender or the thread.
+func (b *Bus) CodexWakeCandidates() ([]CodexWakeTarget, error) {
+	cutoff, err := b.liveCutoff(b.db)
+	if err != nil {
+		return nil, err
+	}
+	rows, err := b.db.Query(`SELECT t.sender, t.thread_id, t.socket_path, t.harness_pid, t.harness_start,
+  t.human_seen_at, t.headless_wakes, t.last_wake_at, t.wakes_unanswered, t.failed_wakes, t.off
+  FROM codex_wake_targets t
+  WHERE t.off = 0
+    AND EXISTS (SELECT 1 FROM session_bindings sb WHERE sb.session_key = t.thread_id AND sb.sender = t.sender)
+    AND NOT EXISTS (SELECT 1 FROM sessions s WHERE s.heartbeat >= ? AND (s.sender = t.sender OR s.session_key = t.thread_id))
+  ORDER BY t.sender`, cutoff)
+	if err != nil {
+		return nil, internal(err)
+	}
+	defer func() { _ = rows.Close() }()
+	var out []CodexWakeTarget
+	for rows.Next() {
+		var t CodexWakeTarget
+		var off int
+		if err := rows.Scan(&t.Sender, &t.ThreadID, &t.SocketPath, &t.Daemon.Pid, &t.Daemon.Start, &t.HumanSeenAt,
+			&t.HeadlessWakes, &t.LastWakeAt, &t.WakesUnanswered, &t.FailedWakes, &off); err != nil {
+			return nil, internal(err)
+		}
+		t.Off = off != 0
+		out = append(out, t)
+	}
+	return out, internal(rows.Err())
+}
+
+// ClaimCodexWake is the fire's one conditional update. It succeeds, and
+// counts the wake, only if the row is still as t read it (thread_id and
+// last_wake_at), not off, under both caps, and no live session holds the
+// name or the thread. last_wake_at advances by at least 1 ms, so a second
+// claim from the same read always fails. True only when one row changed.
+func (b *Bus) ClaimCodexWake(t CodexWakeTarget, maxHeadless, maxUnanswered int) (bool, error) {
+	if err := b.errRestartRequired(); err != nil {
+		return false, err
+	}
+	cutoff, err := b.liveCutoff(b.db)
+	if err != nil {
+		return false, err
+	}
+	r, err := b.db.Exec(`UPDATE codex_wake_targets
+  SET last_wake_at = max(?, last_wake_at + 1),
+      wakes_unanswered = wakes_unanswered + 1,
+      headless_wakes = headless_wakes + 1
+  WHERE sender = ? AND thread_id = ? AND last_wake_at = ? AND off = 0
+    AND headless_wakes < ? AND wakes_unanswered < ?
+    AND NOT EXISTS (SELECT 1 FROM sessions s WHERE s.heartbeat >= ? AND (s.sender = ? OR s.session_key = ?))`,
+		b.nowMs(), t.Sender, t.ThreadID, t.LastWakeAt, maxHeadless, maxUnanswered, cutoff, t.Sender, t.ThreadID)
+	if err != nil {
+		return false, internal(err)
+	}
+	n, err := r.RowsAffected()
+	if err != nil {
+		return false, internal(err)
+	}
+	return n == 1, nil
+}
+
+// NoteCodexWakeResult records how a fire ended. failed (exit 1) adds to the
+// streak and sets off when it reaches failedWakesLimit; not failed resets the
+// streak. It returns the row's off; no row is not an error.
+func (b *Bus) NoteCodexWakeResult(sender string, failed bool) (off bool, err error) {
+	if err := b.errRestartRequired(); err != nil {
+		return false, err
+	}
+	q := "UPDATE codex_wake_targets SET failed_wakes=0 WHERE sender=? RETURNING off"
+	args := []any{sender}
+	if failed {
+		q = `UPDATE codex_wake_targets
+  SET failed_wakes = failed_wakes + 1, off = CASE WHEN failed_wakes + 1 >= ? THEN 1 ELSE off END
+  WHERE sender = ? RETURNING off`
+		args = []any{failedWakesLimit, sender}
+	}
+	var o int
+	err = b.db.QueryRow(q, args...).Scan(&o)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, internal(err)
+	}
+	return o != 0, nil
+}
+
+// CodexWakeHosted reports whether the thread of t is hosted by a process
+// other than the daemon behind its row (decision 3A), so a daemon-side wake
+// would resume a thread something else is running. It reads the unexpired
+// hook handoff for the thread: none means not hosted by another; a handoff
+// from the row's daemon is the daemon's own; an unknown (0) pid fails closed
+// as another host; anything else is hosted while that process is alive.
+func (b *Bus) CodexWakeHosted(t CodexWakeTarget, table procs.Table) (bool, error) {
+	h, ok, err := b.HookHandoffFor(t.ThreadID)
+	if err != nil || !ok {
+		return false, err
+	}
+	hp := h.Harness
+	if hp.Pid <= 0 {
+		return true, nil
+	}
+	if hp.Pid == t.Daemon.Pid && (hp.Start == t.Daemon.Start || hp.Start == 0 || t.Daemon.Start == 0) {
+		return false, nil
+	}
+	return procs.Alive(table, hp), nil
 }

@@ -1729,7 +1729,7 @@ func TestGetMemoryToolCarriesIncorrect(t *testing.T) {
 func leaseOwner(t *testing.T, db *sql.DB) string {
 	t.Helper()
 	var owner string
-	if err := db.QueryRow(`SELECT owner FROM leases`).Scan(&owner); err != nil {
+	if err := db.QueryRow(`SELECT owner FROM leases WHERE name='maintenance'`).Scan(&owner); err != nil {
 		t.Fatal(err)
 	}
 	return owner

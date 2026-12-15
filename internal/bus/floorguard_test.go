@@ -100,8 +100,8 @@ func TestFloorGuardAllowsFinalAndNone(t *testing.T) {
 			if err := openClose(t, cfg); err != nil {
 				t.Fatal(err)
 			}
-			if uv, floor := userVersionAndFloor(t, db); uv != 17 || floor != 17 {
-				t.Fatalf("user_version=%d floor=%d, want 17 and 17", uv, floor)
+			if uv, floor := userVersionAndFloor(t, db); uv != 18 || floor != 17 {
+				t.Fatalf("user_version=%d floor=%d, want 18 and 17", uv, floor)
 			}
 		})
 	}
@@ -114,8 +114,8 @@ func TestFloorGuardLiftsAtDeadline(t *testing.T) {
 	if err := openClose(t, cfg); err != nil {
 		t.Fatal(err)
 	}
-	if uv, floor := userVersionAndFloor(t, db); uv != 17 || floor != 17 {
-		t.Fatalf("user_version=%d floor=%d, want 17 and 17", uv, floor)
+	if uv, floor := userVersionAndFloor(t, db); uv != 18 || floor != 17 {
+		t.Fatalf("user_version=%d floor=%d, want 18 and 17", uv, floor)
 	}
 }
 
@@ -126,8 +126,8 @@ func TestFloorGuardIgnoresMigrationThatKeepsFloor(t *testing.T) {
 	if err := openClose(t, cfg); err != nil {
 		t.Fatal(err)
 	}
-	if uv, floor := userVersionAndFloor(t, db); uv != 17 || floor != 17 {
-		t.Fatalf("user_version=%d floor=%d, want 17 and 17", uv, floor)
+	if uv, floor := userVersionAndFloor(t, db); uv != 18 || floor != 17 {
+		t.Fatalf("user_version=%d floor=%d, want 18 and 17", uv, floor)
 	}
 }
 
@@ -207,7 +207,7 @@ func TestFloorGuardNoDrainTable(t *testing.T) {
 	if err := openClose(t, cfg); err != nil {
 		t.Fatal(err)
 	}
-	if uv, floor := userVersionAndFloor(t, db); uv != 17 || floor != 17 {
-		t.Fatalf("user_version=%d floor=%d, want 17 and 17", uv, floor)
+	if uv, floor := userVersionAndFloor(t, db); uv != 18 || floor != 17 {
+		t.Fatalf("user_version=%d floor=%d, want 18 and 17", uv, floor)
 	}
 }

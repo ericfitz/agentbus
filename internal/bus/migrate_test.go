@@ -1835,8 +1835,8 @@ func TestMigrate16To17KeepsRunningV16Sessions(t *testing.T) {
 	for pass := 1; pass <= 2; pass++ {
 		b := reopenQuiet(t, cfg)
 		var uv, gen, minc int
-		if err := b.db.QueryRow("PRAGMA user_version").Scan(&uv); err != nil || uv != 17 {
-			t.Fatalf("pass %d: user_version = %d, %v, want 17", pass, uv, err)
+		if err := b.db.QueryRow("PRAGMA user_version").Scan(&uv); err != nil || uv != 18 {
+			t.Fatalf("pass %d: user_version = %d, %v, want 18", pass, uv, err)
 		}
 		if sessionKeyColumns(t, b.sqldb) != 1 {
 			t.Fatalf("pass %d: want exactly one session_key column", pass)
@@ -1941,8 +1941,8 @@ func TestMigrate16To17TwoOpeners(t *testing.T) {
 		t.Fatalf("entered = %d, want 2", n)
 	}
 	var uv int
-	if err := buses[0].db.QueryRow("PRAGMA user_version").Scan(&uv); err != nil || uv != 17 {
-		t.Fatalf("user_version = %d, %v, want 17", uv, err)
+	if err := buses[0].db.QueryRow("PRAGMA user_version").Scan(&uv); err != nil || uv != 18 {
+		t.Fatalf("user_version = %d, %v, want 18", uv, err)
 	}
 	if n := sessionKeyColumns(t, buses[0].sqldb); n != 1 {
 		t.Fatalf("session_key columns = %d, want 1", n)
@@ -1953,8 +1953,8 @@ func TestMigrate16To17TwoOpeners(t *testing.T) {
 func checkDrainSchema(t *testing.T, label string, b *Bus, wantPhase string) {
 	t.Helper()
 	var uv, floor int
-	if err := b.db.QueryRow("PRAGMA user_version").Scan(&uv); err != nil || uv != 17 {
-		t.Fatalf("%s: user_version = %d, %v, want 17", label, uv, err)
+	if err := b.db.QueryRow("PRAGMA user_version").Scan(&uv); err != nil || uv != 18 {
+		t.Fatalf("%s: user_version = %d, %v, want 18", label, uv, err)
 	}
 	if err := b.db.QueryRow("SELECT value FROM meta WHERE key='min_compatible_schema'").Scan(&floor); err != nil || floor != 17 {
 		t.Fatalf("%s: floor = %d, %v, want 17", label, floor, err)
@@ -2068,8 +2068,8 @@ func TestMigrate16To17FailureRollsBack(t *testing.T) {
 	restore()
 	b := reopenQuiet(t, cfg)
 	defer func() { _ = b.Close() }()
-	if err := b.db.QueryRow("PRAGMA user_version").Scan(&uv); err != nil || uv != 17 {
-		t.Fatalf("user_version after retry = %d, %v, want 17", uv, err)
+	if err := b.db.QueryRow("PRAGMA user_version").Scan(&uv); err != nil || uv != 18 {
+		t.Fatalf("user_version after retry = %d, %v, want 18", uv, err)
 	}
 }
 
@@ -2120,7 +2120,281 @@ func TestMigrateIsAtomicAcrossSteps(t *testing.T) {
 	if err := db.QueryRow("SELECT count(*) FROM sqlite_master WHERE name='half_done'").Scan(&has); err != nil || has != 1 {
 		t.Fatalf("half_done after a successful migration: %d, %v", has, err)
 	}
-	if uv, _ := userVersionAndFloor(t, db); uv != 17 {
-		t.Fatalf("user_version = %d, want 17", uv)
+	if uv, _ := userVersionAndFloor(t, db); uv != 18 {
+		t.Fatalf("user_version = %d, want 18", uv)
+	}
+}
+
+// shapeV17 opens a fresh database, drops everything schema 18 added, applies
+// stmts, stamps it 17 and closes. The floor stays 17: schema 18 is additive.
+func shapeV17(t *testing.T, stmts ...string) config.Config {
+	t.Helper()
+	cfg := config.Default()
+	cfg.DataDirectory = t.TempDir()
+	cfg.Path = filepath.Join(cfg.DataDirectory, "config.json")
+	b, err := Open(cfg, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	pre := []string{"DROP TABLE codex_wake_targets", "DELETE FROM leases WHERE name='codex-wake'"}
+	for _, s := range append(append(pre, stmts...), "PRAGMA user_version = 17") {
+		if _, err := b.db.Exec(s); err != nil {
+			t.Fatalf("%s: %v", s, err)
+		}
+	}
+	if err := b.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return cfg
+}
+
+var codexWakeColumns = []string{"sender", "thread_id", "socket_path", "harness_pid", "harness_start", "human_seen_at", "headless_wakes", "last_wake_at", "wakes_unanswered", "failed_wakes", "off"}
+
+// checkSchema18 asserts the schema 18 end state: version, floor, the table's
+// exact columns and both lease rows (one each).
+func checkSchema18(t *testing.T, label string, db *sql.DB) {
+	t.Helper()
+	var uv, floor int
+	if err := db.QueryRow("PRAGMA user_version").Scan(&uv); err != nil || uv != 18 {
+		t.Fatalf("%s: user_version = %d, %v, want 18", label, uv, err)
+	}
+	if err := db.QueryRow("SELECT value FROM meta WHERE key='min_compatible_schema'").Scan(&floor); err != nil || floor != 17 {
+		t.Fatalf("%s: floor = %d, %v, want 17", label, floor, err)
+	}
+	rows, err := db.Query("SELECT name FROM pragma_table_info('codex_wake_targets') ORDER BY cid")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = rows.Close() }()
+	var cols []string
+	for rows.Next() {
+		var n string
+		if err := rows.Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		cols = append(cols, n)
+	}
+	if strings.Join(cols, ",") != strings.Join(codexWakeColumns, ",") {
+		t.Fatalf("%s: columns = %v, want %v", label, cols, codexWakeColumns)
+	}
+	for _, name := range []string{"maintenance", "codex-wake"} {
+		var n int
+		if err := db.QueryRow("SELECT count(*) FROM leases WHERE name=?", name).Scan(&n); err != nil || n != 1 {
+			t.Fatalf("%s: lease rows %q = %d, %v, want 1", label, name, n, err)
+		}
+	}
+}
+
+func TestSchema18Fresh(t *testing.T) {
+	b := newTestBus(t)
+	checkSchema18(t, "fresh", b.sqldb)
+}
+
+// snapshotSchema18 is the whole schema text plus the lease rows, for
+// comparing two passes.
+func snapshotSchema18(t *testing.T, db *sql.DB) string {
+	t.Helper()
+	var sb strings.Builder
+	for _, q := range []string{"SELECT type||'|'||name||'|'||coalesce(sql,'') FROM sqlite_master ORDER BY name", "SELECT name||'|'||owner||'|'||expires_at FROM leases ORDER BY name"} {
+		rows, err := db.Query(q)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for rows.Next() {
+			var s string
+			if err := rows.Scan(&s); err != nil {
+				t.Fatal(err)
+			}
+			sb.WriteString(s + "\n")
+		}
+		_ = rows.Close()
+	}
+	return sb.String()
+}
+
+// TestMigrate17To18: the step is additive and idempotent. The old rows are
+// untouched, and a second pass changes neither the schema, the lease rows nor
+// a target row written after the first pass.
+func TestMigrate17To18(t *testing.T) {
+	cfg := shapeV17(t,
+		"INSERT INTO sessions(sender,context,owner,heartbeat,registered_at,session_key) VALUES('Old','c','o',5,5,'K1')",
+		"INSERT INTO session_bindings(session_key,sender,owner,binding_epoch,updated_at) VALUES('K1','Old','o',1,7)",
+		"UPDATE leases SET owner='holder', expires_at=99999, holder_version='1.0', holder_kind='release', holder_pid=5, holder_owner='holder', last_tick_at=3 WHERE name='maintenance'")
+	var snap1 string
+	for pass := 1; pass <= 2; pass++ {
+		b := reopenQuiet(t, cfg)
+		label := "pass " + strconv.Itoa(pass)
+		checkSchema18(t, label, b.sqldb)
+		if n := countRows(t, b, "SELECT count(*) FROM sessions WHERE sender='Old' AND session_key='K1' AND heartbeat=5"); n != 1 {
+			t.Fatalf("%s: session row changed", label)
+		}
+		if n := countRows(t, b, "SELECT count(*) FROM session_bindings WHERE session_key='K1' AND sender='Old' AND updated_at=7"); n != 1 {
+			t.Fatalf("%s: binding changed", label)
+		}
+		if n := countRows(t, b, "SELECT count(*) FROM leases WHERE name='maintenance' AND owner='holder' AND expires_at=99999 AND holder_pid=5"); n != 1 {
+			t.Fatalf("%s: maintenance lease changed", label)
+		}
+		if pass == 1 {
+			mustExec(t, b.sqldb, "INSERT INTO codex_wake_targets(sender,thread_id,socket_path) VALUES('Cx','t1','/s')")
+			snap1 = snapshotSchema18(t, b.sqldb)
+		} else {
+			if n := countRows(t, b, "SELECT count(*) FROM codex_wake_targets WHERE sender='Cx' AND thread_id='t1'"); n != 1 {
+				t.Fatalf("%s: target row lost", label)
+			}
+			if snap2 := snapshotSchema18(t, b.sqldb); snap2 != snap1 {
+				t.Fatalf("second pass changed the schema or leases:\n%s\n---\n%s", snap1, snap2)
+			}
+		}
+		if err := b.Close(); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// TestMigrate17To18TwoOpeners: two processes opening one schema 17 file
+// together both succeed and end with one codex-wake lease row. The overlap is
+// forced as in TestMigrate16To17TwoOpeners.
+func TestMigrate17To18TwoOpeners(t *testing.T) {
+	cfg := shapeV17(t)
+	var mu sync.Mutex
+	var firstLocked, entered int
+	secondEntered := make(chan struct{})
+	holdFirst := make(chan struct{})
+	migrateHook = func(stage string) {
+		mu.Lock()
+		switch stage {
+		case "enter":
+			entered++
+			if entered == 2 {
+				close(secondEntered)
+			}
+			mu.Unlock()
+		case "locked":
+			firstLocked++
+			first := firstLocked == 1
+			mu.Unlock()
+			if first {
+				<-holdFirst
+			}
+		default:
+			mu.Unlock()
+		}
+	}
+	t.Cleanup(func() { migrateHook = func(string) {} })
+	var wg sync.WaitGroup
+	buses := make([]*Bus, 2)
+	errs := make([]error, 2)
+	for i := range buses {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			buses[i], errs[i] = Open(cfg, slog.New(slog.NewTextHandler(io.Discard, nil)))
+		}()
+	}
+	select {
+	case <-secondEntered:
+	case <-time.After(30 * time.Second):
+		close(holdFirst)
+		t.Fatal("second opener never entered the migration")
+	}
+	close(holdFirst)
+	wg.Wait()
+	for i := range buses {
+		if errs[i] != nil {
+			t.Fatalf("opener %d: %v", i, errs[i])
+		}
+		t.Cleanup(func() { _ = buses[i].Close() })
+	}
+	checkSchema18(t, "two openers", buses[0].sqldb)
+}
+
+// TestSchema18Leftovers: a failed run's leftovers do not stop an open.
+func TestSchema18Leftovers(t *testing.T) {
+	t.Run("version 18 without the table or lease row", func(t *testing.T) {
+		// A crash between the migration commit and the schema DDL.
+		cfg := shapeV17(t)
+		mustExec(t, rawDB(t, cfg), "PRAGMA user_version = 18")
+		b := reopenQuiet(t, cfg)
+		defer func() { _ = b.Close() }()
+		checkSchema18(t, "leftover a", b.sqldb)
+	})
+	t.Run("version 17 with the table already present", func(t *testing.T) {
+		cfg := shapeV17(t)
+		b := reopenQuiet(t, cfg) // creates the table again
+		mustExec(t, b.sqldb, "INSERT INTO codex_wake_targets(sender,thread_id,socket_path,headless_wakes) VALUES('Cx','t1','/s',2)")
+		mustExec(t, b.sqldb, "PRAGMA user_version = 17")
+		if err := b.Close(); err != nil {
+			t.Fatal(err)
+		}
+		b = reopenQuiet(t, cfg)
+		defer func() { _ = b.Close() }()
+		checkSchema18(t, "leftover b", b.sqldb)
+		if n := countRows(t, b, "SELECT count(*) FROM codex_wake_targets WHERE sender='Cx' AND headless_wakes=2"); n != 1 {
+			t.Fatal("existing target row lost")
+		}
+	})
+}
+
+// Statements a schema 17 build runs, copied from the code before schema 18
+// (sessions.go Heartbeat and DELETE FROM session_bindings, maintenance.go
+// claimLease, admin.go Reset).
+const (
+	v17HeartbeatSQL = "UPDATE sessions SET heartbeat=? WHERE owner=?"
+	v17BindingsSQL  = "DELETE FROM session_bindings"
+	v17LeaseTakeSQL = "UPDATE leases SET owner=?, expires_at=?, holder_version=?, holder_kind=?, holder_pid=?, holder_owner=? WHERE name='maintenance' AND owner=? AND expires_at=?"
+	v17ResetLease   = "UPDATE leases SET owner='', expires_at=0, holder_version='', holder_kind='', holder_pid=0, holder_owner='', last_tick_at=0"
+)
+
+// TestSchema17HandleOnSchema18: a schema 17 process opens a schema 18 file
+// (version 18, floor 17) and its statements keep working, leaving the target
+// row alone.
+func TestSchema17HandleOnSchema18(t *testing.T) {
+	b := newTestBus(t)
+	cfg := b.cfg
+	mustExec(t, b.sqldb, "INSERT INTO sessions(sender,context,owner,heartbeat,registered_at) VALUES('Old','c','oldowner',1,1)")
+	mustExec(t, b.sqldb, "INSERT INTO codex_wake_targets(sender,thread_id,socket_path,headless_wakes) VALUES('Cx','t1','/s',1)")
+	if err := b.Close(); err != nil {
+		t.Fatal(err)
+	}
+	old := rawDB(t, cfg)
+	var uv, floor int
+	if err := old.QueryRow("PRAGMA user_version").Scan(&uv); err != nil || uv != 18 {
+		t.Fatalf("user_version = %d, %v, want 18", uv, err)
+	}
+	// A schema 17 Open accepts a file whose floor is at most 17.
+	if err := old.QueryRow("SELECT value FROM meta WHERE key='min_compatible_schema'").Scan(&floor); err != nil || floor > 17 {
+		t.Fatalf("floor = %d, %v, want 17 (a schema 17 build refuses more)", floor, err)
+	}
+	if n := affected(t, old, v17HeartbeatSQL, 2000, "oldowner"); n != 1 {
+		t.Fatalf("heartbeat affected %d rows, want 1", n)
+	}
+	mustExec(t, old, v17BindingsSQL)
+	if n := affected(t, old, v17LeaseTakeSQL, "oldowner", 5000, "1.0", "release", 9, "oldowner", "", 0); n != 1 {
+		t.Fatalf("maintenance lease take affected %d rows, want 1", n)
+	}
+	mustExec(t, old, v17ResetLease)
+	var wakes, leaseRows int
+	if err := old.QueryRow("SELECT headless_wakes FROM codex_wake_targets WHERE sender='Cx'").Scan(&wakes); err != nil || wakes != 1 {
+		t.Fatalf("target row = %d, %v, want intact", wakes, err)
+	}
+	if err := old.QueryRow("SELECT count(*) FROM leases WHERE name='codex-wake'").Scan(&leaseRows); err != nil || leaseRows != 1 {
+		t.Fatalf("codex-wake lease rows = %d, %v, want 1", leaseRows, err)
+	}
+	b2 := reopenQuiet(t, cfg)
+	defer func() { _ = b2.Close() }()
+	checkSchema18(t, "reopen after schema 17 handle", b2.sqldb)
+}
+
+func TestResetClearsCodexWakeTargets(t *testing.T) {
+	b := newTestBus(t)
+	mustExec(t, b.sqldb, "INSERT INTO codex_wake_targets(sender,thread_id,socket_path) VALUES('Cx','t1','/s')")
+	if err := b.Reset(); err != nil {
+		t.Fatal(err)
+	}
+	if n := countRows(t, b, "SELECT count(*) FROM codex_wake_targets"); n != 0 {
+		t.Fatalf("targets after Reset = %d, want 0", n)
+	}
+	if n := countRows(t, b, "SELECT count(*) FROM leases WHERE name='codex-wake'"); n != 1 {
+		t.Fatalf("codex-wake lease row = %d, want 1 (cleared, not deleted)", n)
 	}
 }

@@ -274,7 +274,7 @@ func TestOpenNewerSchemaByMinCompatible(t *testing.T) {
 	}{
 		{"floor 17", "UPDATE meta SET value=17 WHERE key='min_compatible_schema'", true},
 		{"floor 16", "UPDATE meta SET value=16 WHERE key='min_compatible_schema'", true},
-		{"floor 18", "UPDATE meta SET value=18 WHERE key='min_compatible_schema'", false},
+		{"floor above this build", fmt.Sprintf("UPDATE meta SET value=%d WHERE key='min_compatible_schema'", schemaVersion+1), false},
 		{"row missing", "DELETE FROM meta WHERE key='min_compatible_schema'", false},
 		{"table missing", "DROP TABLE meta", false},
 	}
@@ -285,7 +285,7 @@ func TestOpenNewerSchemaByMinCompatible(t *testing.T) {
 			if _, err := b.db.Exec(c.setup); err != nil {
 				t.Fatal(err)
 			}
-			for _, q := range []string{"PRAGMA user_version = 18", "DROP INDEX sessions_heartbeat"} {
+			for _, q := range []string{fmt.Sprintf("PRAGMA user_version = %d", schemaVersion+1), "DROP INDEX sessions_heartbeat"} {
 				if _, err := b.db.Exec(q); err != nil {
 					t.Fatal(err)
 				}
@@ -311,6 +311,10 @@ func TestOpenNewerSchemaByMinCompatible(t *testing.T) {
 			if c.ok {
 				if err != nil {
 					t.Fatalf("Open must accept: %v", err)
+				}
+				// The path a schema 17 build takes on a schema 18 file.
+				if err := b2.Heartbeat(); err != nil {
+					t.Errorf("Heartbeat on a newer schema: %v", err)
 				}
 				_ = b2.Close()
 			} else if err == nil {

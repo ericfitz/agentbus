@@ -82,25 +82,25 @@ func TestArmTwiceKeepsCounts(t *testing.T) {
 	}
 }
 
+func wantNotRegistered(t *testing.T, err error, what string) {
+	t.Helper()
+	var e *Error
+	if !errors.As(err, &e) || e.Code != "not_registered" {
+		t.Fatalf("%s: err = %v, want not_registered", what, err)
+	}
+}
+
 func TestArmRefusedForNonOwner(t *testing.T) {
 	b := newTestBus(t)
 	regKeyed(t, b, "Sam", "K1")
 	other := otherBus(t, b.cfg)
-	if err := other.ArmCodexWakeTarget("Sam", "K1", wakeSock); err == nil {
-		t.Fatal("another handle must not arm")
-	}
-	if err := b.ArmCodexWakeTarget("Sam", "K2", wakeSock); err == nil {
-		t.Fatal("a session under another key must not arm")
-	}
-	if err := b.ArmCodexWakeTarget("Pat", "K1", wakeSock); err == nil {
-		t.Fatal("an unregistered name must not arm")
-	}
+	wantNotRegistered(t, other.ArmCodexWakeTarget("Sam", "K1", wakeSock), "another handle must not arm")
+	wantNotRegistered(t, b.ArmCodexWakeTarget("Sam", "K2", wakeSock), "a session under another key must not arm")
+	wantNotRegistered(t, b.ArmCodexWakeTarget("Pat", "K1", wakeSock), "an unregistered name must not arm")
 	if err := b.EndSessions(); err != nil {
 		t.Fatal(err)
 	}
-	if err := b.ArmCodexWakeTarget("Sam", "K1", wakeSock); err == nil {
-		t.Fatal("an ended session must not arm")
-	}
+	wantNotRegistered(t, b.ArmCodexWakeTarget("Sam", "K1", wakeSock), "an ended session must not arm")
 	if n := countRows(t, b, "SELECT count(*) FROM codex_wake_targets"); n != 0 {
 		t.Fatalf("%d rows written by refused arms", n)
 	}
@@ -332,23 +332,33 @@ func TestNoteCodexWakeReceive(t *testing.T) {
 	}
 }
 
-// With nothing to zero, a receive writes nothing (builder's call 14).
+// With nothing to zero, a receive writes nothing (builder's call 14). An
+// UPDATE that sets a column to its current value does not move data_version,
+// so writes are observed with a temp trigger on the target table.
 func TestNoteCodexWakeReceiveAddsNoWrite(t *testing.T) {
 	b := newTestBus(t)
 	armed(t, b, "Sam", "K1")
-	var before, after int64
-	if err := b.db.QueryRow("PRAGMA data_version").Scan(&before); err != nil {
+	for _, q := range []string{
+		"CREATE TABLE write_log(n INTEGER)",
+		"CREATE TRIGGER count_writes AFTER UPDATE ON codex_wake_targets BEGIN INSERT INTO write_log VALUES (1); END",
+	} {
+		if _, err := b.db.Exec(q); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := b.NoteCodexWakeReceive("Sam"); err != nil {
 		t.Fatal(err)
 	}
-	other := otherBus(t, b.cfg)
-	if err := other.NoteCodexWakeReceive("Sam"); err != nil {
+	if n := countRows(t, b, "SELECT count(*) FROM write_log"); n != 0 {
+		t.Fatalf("a receive with nothing to zero wrote %d time(s)", n)
+	}
+	setCounts(t, b, "Sam", 0, 2, 0)
+	base := countRows(t, b, "SELECT count(*) FROM write_log")
+	if err := b.NoteCodexWakeReceive("Sam"); err != nil {
 		t.Fatal(err)
 	}
-	if err := b.db.QueryRow("PRAGMA data_version").Scan(&after); err != nil {
-		t.Fatal(err)
-	}
-	if after != before {
-		t.Fatal("a receive with nothing to zero wrote to the database")
+	if n := countRows(t, b, "SELECT count(*) FROM write_log"); n != base+1 {
+		t.Fatalf("a receive with a count to zero wrote %d time(s), want 1", n-base)
 	}
 }
 

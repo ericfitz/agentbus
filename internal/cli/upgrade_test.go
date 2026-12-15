@@ -623,7 +623,7 @@ func TestUpgradeControlDrainMovedFallsBack(t *testing.T) {
 		t.Errorf("status output %q: want the ordinary final view that lists Sam", out.String())
 	}
 	if uv := scalarInt(t, cfg, "PRAGMA user_version"); uv != 18 {
-		t.Errorf("user_version = %d, want 17", uv)
+		t.Errorf("user_version = %d, want 18", uv)
 	}
 }
 
@@ -645,7 +645,7 @@ func TestUpgradeForceTwiceUnderFloorGuard(t *testing.T) {
 			t.Fatalf("second force: out %q err %v", out, err)
 		}
 		if uv := scalarInt(t, cfg, "PRAGMA user_version"); uv != 18 {
-			t.Errorf("user_version after the second force = %d, want 17", uv)
+			t.Errorf("user_version after the second force = %d, want 18", uv)
 		}
 	})
 	t.Run("no live participant", func(t *testing.T) {

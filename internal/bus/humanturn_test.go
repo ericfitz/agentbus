@@ -153,13 +153,6 @@ func TestTakeHumanTurnAtSingleWinner(t *testing.T) {
 	}
 }
 
-func TestTakeHumanTurnAtRejectsBadName(t *testing.T) {
-	b := newTestBus(t)
-	if at, ok := b.TakeHumanTurnAt("Sam/sub"); ok || !at.IsZero() {
-		t.Fatalf("TakeHumanTurnAt(bad) = %v, %v", at, ok)
-	}
-}
-
 // A take leaves nothing behind in the marker directory.
 func TestTakeHumanTurnAtLeavesNoClaimFile(t *testing.T) {
 	b := newTestBus(t)

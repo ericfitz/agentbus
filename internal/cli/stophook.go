@@ -152,7 +152,14 @@ const nudgeTextRunes = 80
 func wakeHead(b *bus.Bus, cfg config.Config, as string, withChannels bool) string {
 	// A nanosecond timeout makes Wait check once and return.
 	// A parked session keeps only its direct messages (ADR 0025 decision 3).
-	msgs, err := b.Wait(context.Background(), as, nil, false, WakeMatch(b, as), time.Nanosecond)
+	// A parked agent keeps only its DMs: restrict the peek to the inbox, because
+	// the peek's receive_max_count limit applies before the match and a channel
+	// backlog would otherwise hide a DM behind it.
+	var only []string
+	if b.Parked(as) {
+		only = []string{bus.DMChannel(as)}
+	}
+	msgs, err := b.Wait(context.Background(), as, only, false, WakeMatch(b, as), time.Nanosecond)
 	if err != nil || len(msgs) == 0 {
 		return ""
 	}
@@ -193,7 +200,11 @@ func UnloadedWakePrompt(b *bus.Bus, cfg config.Config, as string) string {
 	match := func(m bus.Message) bool {
 		return m.Channel == inbox && m.Sender != as && m.Sender != bus.CoordinatorName
 	}
-	msgs, err := b.Wait(context.Background(), as, nil, false, match, time.Nanosecond)
+	// Peek only the inbox: the peek's limit applies before the match, so a
+	// channel backlog would hide a DM. (A run of coordinator DMs as long as
+	// receive_max_count ahead of a peer DM could still mask it; drains send
+	// a handful.)
+	msgs, err := b.Wait(context.Background(), as, []string{inbox}, false, match, time.Nanosecond)
 	if err != nil || len(msgs) == 0 {
 		return ""
 	}

@@ -639,6 +639,13 @@ leaves your other hooks alone):
 } }
 ```
 
+`-format claude` was checked with Claude Code 2.1.346 in headless `claude -p`.
+It needs agentbus 1.26.0 or later: an older binary rejects it, prints one line
+to stderr and exits 0, so wakes stop. Re-running `agentbus install` with an
+older binary does not undo it (that binary counts the entry as present); edit
+the Stop command back to `agentbus stop-hook`, or run `agentbus uninstall` and
+then `agentbus install` with the older binary.
+
 Claude Code keeps one `agentbus mcp` connection per conversation and shares it
 with subagents. Tell a subagent its parent's display name in its prompt and
 have it call `register` with `parent` set, then pass its own returned `as` on

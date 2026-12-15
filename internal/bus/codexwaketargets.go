@@ -282,18 +282,20 @@ func (b *Bus) ClaimCodexWake(t CodexWakeTarget, maxHeadless, maxUnanswered int) 
 
 // NoteCodexWakeResult records how a fire ended. failed (exit 1) adds to the
 // streak and sets off when it reaches failedWakesLimit; not failed resets the
-// streak. It returns the row's off; no row is not an error.
-func (b *Bus) NoteCodexWakeResult(sender string, failed bool) (off bool, err error) {
+// streak. It applies only while the row is still bound to threadID, so a
+// result from a fire at an old thread cannot land on a row re-armed under a
+// new one. It returns the row's off; no matching row is not an error.
+func (b *Bus) NoteCodexWakeResult(sender, threadID string, failed bool) (off bool, err error) {
 	if err := b.errRestartRequired(); err != nil {
 		return false, err
 	}
-	q := "UPDATE codex_wake_targets SET failed_wakes=0 WHERE sender=? RETURNING off"
-	args := []any{sender}
+	q := "UPDATE codex_wake_targets SET failed_wakes=0 WHERE sender=? AND thread_id=? RETURNING off"
+	args := []any{sender, threadID}
 	if failed {
 		q = `UPDATE codex_wake_targets
   SET failed_wakes = failed_wakes + 1, off = CASE WHEN failed_wakes + 1 >= ? THEN 1 ELSE off END
-  WHERE sender = ? RETURNING off`
-		args = []any{failedWakesLimit, sender}
+  WHERE sender = ? AND thread_id = ? RETURNING off`
+		args = []any{failedWakesLimit, sender, threadID}
 	}
 	var o int
 	err = b.db.QueryRow(q, args...).Scan(&o)

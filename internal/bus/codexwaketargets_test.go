@@ -617,7 +617,7 @@ func TestWakeResult(t *testing.T) {
 	armedEnded(t, b, "Sam", "K1")
 	step := func(failed, wantOff bool, wantFails int) {
 		t.Helper()
-		off, err := b.NoteCodexWakeResult("Sam", failed)
+		off, err := b.NoteCodexWakeResult("Sam", "K1", failed)
 		if err != nil || off != wantOff {
 			t.Fatalf("NoteCodexWakeResult(%v) = %v, %v; want %v", failed, off, err, wantOff)
 		}
@@ -643,9 +643,32 @@ func TestWakeResult(t *testing.T) {
 	}
 }
 
+// A result from a fire at an old thread must not land on a row re-armed under
+// another thread.
+func TestWakeResultIgnoresAnotherThread(t *testing.T) {
+	b := newTestBus(t)
+	armed(t, b, "Sam", "K2")
+	for _, failed := range []bool{true, false} {
+		off, err := b.NoteCodexWakeResult("Sam", "K1", failed)
+		if err != nil || off {
+			t.Fatalf("failed=%v: %v, %v", failed, off, err)
+		}
+	}
+	if tg, _ := target(t, b, "Sam"); tg.FailedWakes != 0 || tg.Off {
+		t.Fatalf("a stale result landed: %+v", tg)
+	}
+	setCounts(t, b, "Sam", 0, 0, 2)
+	if _, err := b.NoteCodexWakeResult("Sam", "K1", false); err != nil {
+		t.Fatal(err)
+	}
+	if tg, _ := target(t, b, "Sam"); tg.FailedWakes != 2 {
+		t.Fatalf("a stale success reset the streak: %+v", tg)
+	}
+}
+
 func TestWakeResultNoRow(t *testing.T) {
 	b := newTestBus(t)
-	off, err := b.NoteCodexWakeResult("Nobody", true)
+	off, err := b.NoteCodexWakeResult("Nobody", "K1", true)
 	if err != nil || off {
 		t.Fatalf("no row = %v, %v; want false, nil", off, err)
 	}
@@ -680,6 +703,9 @@ func TestHosted(t *testing.T) {
 		{"another live process", &procs.Ref{Pid: 700, Start: 70}, 0, daemon, hostTable{500: 50, 700: 70}, true},
 		{"a dead process", &procs.Ref{Pid: 700, Start: 70}, 0, daemon, hostTable{500: 50}, false},
 		{"pid reused by another incarnation", &procs.Ref{Pid: 700, Start: 70}, 0, daemon, hostTable{700: 71}, false},
+		{"same pid, other non-zero start (daemon pid reuse), alive", &procs.Ref{Pid: 500, Start: 99}, 0, daemon, hostTable{500: 99}, true},
+		{"same pid, other non-zero start, not alive", &procs.Ref{Pid: 500, Start: 99}, 0, daemon, hostTable{500: 50}, false},
+		{"row start unknown, same pid", &procs.Ref{Pid: 500, Start: 50}, 0, procs.Ref{Pid: 500}, hostTable{500: 50}, false},
 		{"pid 0 fails closed", &procs.Ref{}, 0, daemon, hostTable{500: 50}, true},
 		{"expired handoff", &procs.Ref{Pid: 700, Start: 70}, 24*time.Hour + time.Second, daemon, hostTable{700: 70}, false},
 		{"stale daemon pid, handoff from the new live daemon", &procs.Ref{Pid: 800, Start: 80}, 0, daemon, hostTable{800: 80}, true},

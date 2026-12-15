@@ -2,6 +2,7 @@ package mcpserver
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"io"
 	"log/slog"
@@ -273,7 +274,7 @@ func TestUnloadedEachRuleFailingAloneGivesNoCommand(t *testing.T) {
 		// Rule 2.
 		{name: "rule 2: off", noConn: true, post: func(e *uEnv) {
 			for range 3 {
-				if _, err := e.holder.NoteCodexWakeResult("Sam", true); err != nil {
+				if _, err := e.holder.NoteCodexWakeResult("Sam", wakeKey1, true); err != nil {
 					e.t.Fatal(err)
 				}
 			}
@@ -827,20 +828,6 @@ func TestUnloadedResultIgnoredWhenRowRearmedUnderAnotherThread(t *testing.T) {
 	}
 }
 
-func TestUnloadedUnreadableDrainGivesNoCommand(t *testing.T) {
-	e := newUnloaded(t, nil)
-	e.ready()
-	// An unreadable drain is the same branch as an unknown phase (the read
-	// rejects it): close the holder's database so the read fails.
-	if err := e.holder.Close(); err != nil {
-		t.Fatal(err)
-	}
-	e.mustPass(0)
-	if e.q.count() != 0 || e.d.Connections() != 0 {
-		t.Fatalf("calls %d, conns %d", e.q.count(), e.d.Connections())
-	}
-}
-
 // ---- the loop, probes and lease (Task 7) ----
 
 // uSeams are the probe seams of one test: how often each ran, and what they
@@ -1286,4 +1273,154 @@ func TestUnloadedRejectedStopsCompeting(t *testing.T) {
 	if other := e.loopWaker(e.open()); e.tick(other) != "" || !other.b.HoldsCodexWakeLease() {
 		t.Fatal("another process must be able to take the lease")
 	}
+}
+
+// breakDrain makes only the drain read fail: it renames the upgrade_drain
+// table through a raw handle, so every other read the pass makes still works.
+func breakDrain(e *uEnv) {
+	e.t.Helper()
+	dsn, err := bus.SQLiteDSN(e.cfg.DataDirectory)
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	raw, err := sql.Open("sqlite", dsn)
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	defer func() { _ = raw.Close() }()
+	if _, err := raw.Exec("ALTER TABLE upgrade_drain RENAME TO upgrade_drain_gone"); err != nil {
+		e.t.Fatal(err)
+	}
+	if _, err := e.holder.DrainStatus(); err == nil {
+		e.t.Fatal("setup: the drain read still works")
+	}
+	if _, err := e.holder.CodexWakeCandidates(); err != nil {
+		e.t.Fatalf("setup: the candidate read broke too: %v", err)
+	}
+}
+
+// Rule 8: an unreadable drain (the branch an unknown phase takes) gives no
+// command, at the first read and at the one before the claim.
+func TestUnloadedUnreadableDrainGivesNoCommand(t *testing.T) {
+	for _, atRecheck := range []bool{false, true} {
+		name := "first read"
+		if atRecheck {
+			name = "read before the claim"
+		}
+		t.Run(name, func(t *testing.T) {
+			e := newUnloaded(t, nil)
+			e.ready()
+			if atRecheck {
+				e.onSleep = func() { breakDrain(e) }
+			} else {
+				breakDrain(e)
+			}
+			before := e.samRow()
+			e.mustPass(0)
+			if e.q.count() != 0 || e.samRow() != before {
+				t.Fatalf("calls %d, row %+v", e.q.count(), e.samRow())
+			}
+			if !atRecheck && e.d.Connections() != 0 {
+				t.Fatalf("connections = %d", e.d.Connections())
+			}
+		})
+	}
+}
+
+// Overlap: another process claims between the settle reads and our claim.
+func TestUnloadedLosingClaimFiresNothing(t *testing.T) {
+	e := newUnloaded(t, nil)
+	e.ready()
+	other := e.open()
+	e.onSleep = func() {
+		if ok, err := other.ClaimCodexWake(e.samRow(), 3, 3); err != nil || !ok {
+			e.t.Errorf("rival claim: %v %v", ok, err)
+		}
+	}
+	e.mustPass(0)
+	if e.q.count() != 0 {
+		t.Fatalf("a command ran after a lost claim: %+v", e.q.call(0))
+	}
+	if r := e.samRow(); r.HeadlessWakes != 1 || r.WakesUnanswered != 1 {
+		t.Fatalf("only the rival's claim may count: %+v", r)
+	}
+}
+
+// The row is re-armed under another thread between the candidate read and the
+// target's turn: the candidate is stale and nothing fires for either thread.
+func TestUnloadedCandidateRearmedBeforeItsTurn(t *testing.T) {
+	e := newUnloaded(t, nil)
+	e.ready()
+	e.d.AddThread(uKey2, "idle")
+	if err := e.d.RemoveThread(uKey2); err != nil {
+		t.Fatal(err)
+	}
+	hold := func() bool {
+		e.register(e.sam, uKey2)
+		if err := e.sam.b.ArmCodexWakeTarget("Sam", uKey2, e.d.SocketPath()); err != nil {
+			t.Error(err)
+		}
+		if err := e.sam.b.EndSessions(); err != nil {
+			t.Error(err)
+		}
+		return true
+	}
+	n, off := e.w.pass(context.Background(), hold)
+	if n != 0 || off != "" || e.q.count() != 0 {
+		t.Fatalf("fired %d (off %q), %d commands", n, off, e.q.count())
+	}
+}
+
+// An RPC error for one target (a thread the daemon does not know) skips that
+// target only.
+func TestUnloadedRPCErrorSkipsTargetNotPass(t *testing.T) {
+	e := newUnloaded(t, nil)
+	// Pat sorts before Sam; the daemon has never heard of Pat's thread.
+	pat := &uTarget{name: "Pat", key: uKey2, b: e.open()}
+	pat.b.SetHarness(procs.Ref{Pid: 500, Start: 50})
+	e.register(pat, uKey2)
+	if err := pat.b.ArmCodexWakeTarget("Pat", uKey2, e.d.SocketPath()); err != nil {
+		t.Fatal(err)
+	}
+	if err := pat.b.EndSessions(); err != nil {
+		t.Fatal(err)
+	}
+	e.quit()
+	e.dm("Pat")
+	e.dm("Sam")
+	e.mustPass(1)
+	if e.q.count() != 1 || e.q.call(0).thread != wakeKey1 {
+		t.Fatalf("calls: %d", e.q.count())
+	}
+}
+
+func TestUnloadedWarnsOncePerState(t *testing.T) {
+	t.Run("socket mismatch", func(t *testing.T) {
+		e := newUnloaded(t, nil)
+		if err := e.sam.b.ArmCodexWakeTarget("Sam", wakeKey1, filepath.Join(t.TempDir(), "other.sock")); err != nil {
+			t.Fatal(err)
+		}
+		e.ready()
+		for range 3 {
+			e.mustPass(0)
+		}
+		if n := e.logs.count("another daemon socket"); n != 1 {
+			t.Fatalf("logged %d times; logs:\n%s", n, e.logs.all())
+		}
+	})
+	t.Run("headless cap", func(t *testing.T) {
+		e := newUnloaded(t, nil)
+		e.ready()
+		for range 3 {
+			if err := e.holder.CountCodexBridgeWake("Sam"); err != nil {
+				t.Fatal(err)
+			}
+		}
+		for range 3 {
+			e.mustPass(0)
+		}
+		if n := e.logs.count("waiting for a person to prompt"); n != 1 {
+			t.Fatalf("logged %d times; logs:\n%s", n, e.logs.all())
+		}
+	})
 }

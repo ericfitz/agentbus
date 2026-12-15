@@ -455,15 +455,11 @@ func (p *unloadedPass) fire(ctx context.Context, row bus.CodexWakeTarget, text s
 	return ""
 }
 
-// record stores how a fire ended, unless the row has been re-armed under
-// another thread since the fire (the result belongs to the old one). It
-// reports whether the row is now off.
+// record stores how a fire ended. The bus applies it only while the row is
+// still bound to the thread fired at, so a result from an old thread cannot
+// land on a row re-armed under another. It reports whether the row is now off.
 func (w *unloadedWaker) record(fired bus.CodexWakeTarget, failed bool) (off bool) {
-	cur, ok, err := w.b.CodexWakeTargetFor(fired.Sender)
-	if err != nil || !ok || cur.ThreadID != fired.ThreadID {
-		return false
-	}
-	off, err = w.b.NoteCodexWakeResult(fired.Sender, failed)
+	off, err := w.b.NoteCodexWakeResult(fired.Sender, fired.ThreadID, failed)
 	if err != nil {
 		w.log.Warn("codex unloaded wake: recording the result failed", "as", fired.Sender, "err", err)
 		return false

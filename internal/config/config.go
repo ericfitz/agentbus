@@ -77,6 +77,13 @@ type Config struct {
 	// CodexWake lets `agentbus mcp` start a turn in an idle Codex thread when
 	// a message arrives for its agent. A process reads it once, at register.
 	CodexWake bool `json:"codex_wake"`
+	// CodexWakeUnloaded (default false) lets a live agentbus process start an
+	// unattended turn in a closed Codex thread when a direct message arrives
+	// for that thread's agent. The turn runs under the thread's stored sandbox
+	// and approval policy; with Codex's `approvals_reviewer = 'auto_review'`
+	// such a turn can run commands outside the sandbox with no person present.
+	// A process reads it once, at start.
+	CodexWakeUnloaded bool `json:"codex_wake_unloaded"`
 
 	// Path is the config file that was loaded (or would have been). Not a setting.
 	Path string `json:"-"`

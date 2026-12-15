@@ -678,3 +678,21 @@ func TestConnectionLossEndsDone(t *testing.T) {
 		t.Fatal("Done did not close after the daemon dropped us")
 	}
 }
+
+func TestStatusOfReadsNamedThread(t *testing.T) {
+	d := fakedaemon.Start(t)
+	d.AddThread(tid, "idle")
+	d.AddThread("other", "notLoaded")
+	c := dial(t, d)
+	for id, want := range map[string]Status{tid: "idle", "other": "notLoaded"} {
+		got, err := c.StatusOf(context.Background(), id)
+		if err != nil || got != want {
+			t.Fatalf("StatusOf(%q) = %q, %v; want %q", id, got, err, want)
+		}
+	}
+	_, err := c.StatusOf(context.Background(), "unknown")
+	var re *RPCError
+	if !errors.As(err, &re) {
+		t.Fatalf("unknown thread: err = %v, want an *RPCError", err)
+	}
+}

@@ -639,7 +639,8 @@ leaves your other hooks alone):
 } }
 ```
 
-`-format claude` was checked with Claude Code 2.1.346 in headless `claude -p`.
+`-format claude` was checked with Claude Code 2.1.346 (headless `claude -p`)
+and 2.1.347 (interactive: the transcript shows "Stop hook says: ...").
 It needs agentbus 1.26.0 or later: an older binary rejects it, prints one line
 to stderr and exits 0, so wakes stop. Re-running `agentbus install` with an
 older binary does not undo it (that binary counts the entry as present); edit

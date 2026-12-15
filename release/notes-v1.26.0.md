@@ -9,7 +9,8 @@ hook reported a problem". `agentbus upgrade` does not re-run install, so run
 your other hooks alone. Until you do, the old entry keeps working with the
 old label.
 
-Checked with Claude Code 2.1.346 in headless `claude -p`.
+Checked with Claude Code 2.1.346 (headless `claude -p`) and 2.1.347
+(interactive: the transcript shows "Stop hook says: Agentbus: ...").
 
 **Downgrading.** A binary older than 1.26.0 rejects `-format claude`: the hook
 prints one line to stderr, does nothing and exits 0, so Claude Code sessions

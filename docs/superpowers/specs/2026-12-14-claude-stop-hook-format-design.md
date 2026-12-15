@@ -20,6 +20,10 @@ A throwaway Stop hook returning only
 - the transcript recorded `hook_success` plus a `hook_additional_context` attachment rendered as
   "Stop hook additional context: ...", not a problem.
 
+Interactive check (Claude Code 2.1.347, 2026-12-15, #87): with a DM pending at the end of a
+turn, the transcript showed "Ran 4 stop hooks" then "Stop hook says: Agentbus: 1 new
+message(s) ...", no problem label, and the model received it as additional context.
+
 ## Goals, non-goals, anti-goals
 
 - Goal: Claude Code wakes carry the same text with no "problem" label.
@@ -60,9 +64,11 @@ A throwaway Stop hook returning only
 - Existing installs keep the label until `agentbus install` is run again; `agentbus upgrade`
   does not re-run install. Release notes say to re-run it.
 - An older binary given `-format claude` (downgrade) rejects the unknown format and prints
-  nothing, so Claude Code wakes stop until install is re-run with that binary.
+  nothing, so Claude Code wakes stop. Re-running install with that binary does not fix it (its
+  substring match counts the new entry as present): edit the entry back, or uninstall then
+  install with that binary.
 - An older Claude Code that ignores `additionalContext` on Stop would lose the wake silently;
-  the live check covers 2.1.346 only.
+  the live checks cover 2.1.346 and 2.1.347 only.
 
 ## Left to the builder
 

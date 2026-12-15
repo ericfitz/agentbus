@@ -8,7 +8,10 @@ import (
 )
 
 // ownProcessGroup starts cmd in a process group of its own, so killGroup
-// reaches everything it spawns without touching the test runner's group.
+// does not touch the test runner's group. It reaches cmd's descendants only
+// while they stay in that group: a child that makes its own group is missed
+// (on darwin, script starts its child in a group of its own, so killGroup
+// reaches script only and the child ends when its pty closes).
 func ownProcessGroup(cmd *exec.Cmd) {
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 }

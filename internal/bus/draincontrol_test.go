@@ -1,6 +1,7 @@
 package bus
 
 import (
+	"context"
 	"database/sql"
 	"errors"
 	"os"
@@ -201,17 +202,31 @@ func TestDrainControlForceMoved(t *testing.T) {
 func TestDrainControlRejectsUnknownPhase(t *testing.T) {
 	cfg := drainingAtFloor16(t)
 	db := rawDB(t, cfg)
-	mustExec(t, db, "PRAGMA ignore_check_constraints=1")
-	mustExec(t, db, "UPDATE upgrade_drain SET phase='bogus' WHERE id=1")
-	mustExec(t, db, "PRAGMA ignore_check_constraints=0")
+	// The PRAGMA is per connection: pin one so the UPDATE runs under it.
+	conn, err := db.Conn(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, q := range []string{
+		"PRAGMA ignore_check_constraints=1",
+		"UPDATE upgrade_drain SET phase='bogus' WHERE id=1",
+		"PRAGMA ignore_check_constraints=0",
+	} {
+		if _, err := conn.ExecContext(context.Background(), q); err != nil {
+			t.Fatalf("%s: %v", q, err)
+		}
+	}
+	if err := conn.Close(); err != nil {
+		t.Fatal(err)
+	}
 	c := openControl(t, cfg)
 	if _, err := c.Status(); err == nil || !strings.Contains(err.Error(), "unknown upgrade drain phase") {
 		t.Errorf("Status error = %v, want the unknown-phase error", err)
 	}
 	// Force has no read of its own to reject the phase: it must still refuse
 	// (a conditional update on phase='draining') and leave the row alone.
-	if err := c.Force(1); err == nil {
-		t.Error("Force accepted an unknown phase")
+	if err := c.Force(1); !errors.Is(err, ErrDrainMoved) {
+		t.Errorf("Force(1) on an unknown phase = %v, want ErrDrainMoved", err)
 	}
 	if got := drainRowOf(t, db).phase; got != "bogus" {
 		t.Errorf("Force changed the phase to %q", got)

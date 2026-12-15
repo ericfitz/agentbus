@@ -77,3 +77,32 @@ func TestResetClearsHumanTurns(t *testing.T) {
 		t.Fatal("Reset must clear human-turn markers")
 	}
 }
+
+// Reset removes humanturn/ between NoteHumanTurn's MkdirAll and its create:
+// the note makes the directory again once and still succeeds.
+func TestNoteHumanTurnSurvivesResetOfItsDirectory(t *testing.T) {
+	b := newTestBus(t)
+	calls := 0
+	b.afterMarkerDir = func() {
+		calls++
+		if calls == 1 {
+			if err := os.RemoveAll(b.humanTurnDir()); err != nil {
+				t.Error(err)
+			}
+		}
+	}
+	if err := b.NoteHumanTurn("Sam"); err != nil {
+		t.Fatalf("NoteHumanTurn after a racing Reset = %v, want nil", err)
+	}
+	if calls != 2 {
+		t.Errorf("marker directory made %d times, want 2 (one retry)", calls)
+	}
+	if !b.TakeHumanTurn("Sam") {
+		t.Error("the marker is missing")
+	}
+	// A directory removed on both attempts is still the internal error.
+	b.afterMarkerDir = func() { _ = os.RemoveAll(b.humanTurnDir()) }
+	if err := b.NoteHumanTurn("Sam"); err == nil {
+		t.Error("NoteHumanTurn succeeded with the directory removed twice")
+	}
+}

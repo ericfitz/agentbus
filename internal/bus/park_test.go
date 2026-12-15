@@ -234,3 +234,31 @@ func TestResetSurvivesParkClearFailure(t *testing.T) {
 		}
 	}
 }
+
+// Reset removes park/ between Park's MkdirAll and its CreateTemp: Park makes
+// the directory again once and still succeeds.
+func TestParkSurvivesResetOfItsDirectory(t *testing.T) {
+	b := newTestBus(t)
+	calls := 0
+	b.afterMarkerDir = func() {
+		calls++
+		if calls == 1 {
+			if err := os.RemoveAll(b.parkDir()); err != nil {
+				t.Error(err)
+			}
+		}
+	}
+	if err := b.Park("Sam"); err != nil {
+		t.Fatalf("Park after a racing Reset = %v, want nil", err)
+	}
+	if calls != 2 {
+		t.Errorf("park directory made %d times, want 2 (one retry)", calls)
+	}
+	if got := parkFiles(t, b); len(got) != 1 {
+		t.Errorf("park files = %v, want one", got)
+	}
+	b.afterMarkerDir = func() { _ = os.RemoveAll(b.parkDir()) }
+	if err := b.Park("Sam"); err == nil {
+		t.Error("Park succeeded with the directory removed twice")
+	}
+}

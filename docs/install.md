@@ -838,9 +838,9 @@ TUI (they passed on 2026-12-15, #86).
 3. Without typing, send three more DMs, each after the previous turn ended,
    and make sure each wake turn calls `receive` (the loop guard also stops
    at 3 wakes and is checked first, so without `receive` no `cap reached`
-   line appears). Two more wakes run, the third runs nothing, and `agentbus.log` has one
-   `cap reached` line. Type a prompt and send a DM: one wake, and one
-   `cap cleared` line.
+   line appears). Two more wakes run, the third runs nothing, and
+   `agentbus.log` has one `cap reached` line. Type a prompt and send a DM: one
+   wake, and one `cap cleared` line.
 4. Quit the TUI after a typed prompt and send four DMs 40 s apart: three
    headless turns, then none, and the `agentbus mcp` exits about 60 s after
    the third.

@@ -4,6 +4,7 @@ import (
 	"encoding/base32"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -49,11 +50,18 @@ func (b *Bus) Park(as string) error {
 	if err != nil {
 		return err
 	}
-	if err := os.MkdirAll(b.parkDir(), 0o700); err != nil {
-		return internal(err)
+	if err := b.mkMarkerDir(b.parkDir()); err != nil {
+		return err
 	}
 	b.sweepParkTemps()
 	f, err := os.CreateTemp(b.parkDir(), parkTempPrefix)
+	if errors.Is(err, fs.ErrNotExist) {
+		// Reset removed the directory after MkdirAll: make it once more.
+		if err := b.mkMarkerDir(b.parkDir()); err != nil {
+			return err
+		}
+		f, err = os.CreateTemp(b.parkDir(), parkTempPrefix)
+	}
 	if err != nil {
 		return internal(err)
 	}

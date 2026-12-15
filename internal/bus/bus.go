@@ -78,6 +78,9 @@ type core struct {
 	// afterDrainStatusRead is a test seam: readDrainStatus calls it after its
 	// third read, before the consistency check.
 	afterDrainStatusRead func()
+	// afterMarkerDir is a test seam: NoteHumanTurn and Park call it after each
+	// MkdirAll of their marker directory, so a test can play Reset's removal.
+	afterMarkerDir func()
 
 	// drainRowReads counts readDrainRow calls; a test reads its delta to pin
 	// how many drain-row reads one poll makes.

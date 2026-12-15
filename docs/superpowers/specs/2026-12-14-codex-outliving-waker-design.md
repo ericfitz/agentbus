@@ -1,6 +1,7 @@
 # Outliving Codex waker: design
 
-Issue: #82. Status: decided 2026-12-14, not yet planned. **Human decision (Eric, 2026-12-14):** #82 gets a
+Issue: #82. Status: decided 2026-12-14; implementation approved by Eric 2026-12-15 (he runs no
+live check himself: the agent drives live check 1 through tmux). **Human decision (Eric, 2026-12-14):** #82 gets a
 spec now; implementation waits for his approval. Eric answered the seven decisions on 2026-12-14:
 1A, 2A, 3A, 4A, 5C, 6A, 7A (see "Decisions for Eric"). Follows #77: ADR 0038, `2026-12-12-codex-wake-bridge-design.md` ("the bridge spec")
 and `2026-12-12-codex-wake-spike-findings.md` ("findings").
@@ -124,7 +125,8 @@ when all of these hold.
 3. No live session row holds the name or the key (if one does, the in-process bridge has the job).
 4. The daemon reports the thread loaded and `idle` (reloaded or reopened, agent not yet registered:
    the daemon is the host), or not loaded with decision 3's host check passing. Never `active`,
-   `systemError` or an unknown status. *(My call: say if the loaded case should stay out.)*
+   `systemError` or an unknown status. **Human decision (Eric, 2026-12-15): the loaded-and-idle
+   case stays in.**
 5. An unreceived DM for it exists (decision 4) that is not its own and not from the coordinator
    `agentbus-upgrade`: ADR 0037 ruling 6 leaves a final DM for participants that left, and it must
    not reload a thread.
@@ -153,7 +155,7 @@ closed. The builder may instead take the daemon's pid from the control socket's 
   changed the row runs the command.
 - Command, refusals, timeout and exit-code table are the bridge's: `codex queue --thread=<id>
   --message=<text> --resume`. The text is the wake head without the status nudge, which an offline
-  agent would always get *(my call)*; `agentbus unpark` and #84's `humanPrompt` both read it as a
+  agent would always get (**human decision, Eric, 2026-12-15**); `agentbus unpark` and #84's `humanPrompt` both read it as a
   wake.
 - The reload runs SessionStart, the agent registers with its key and a new in-process bridge starts;
   the live row fails rule 3 and the waker steps back. Three exit-1 results in a row (a deleted

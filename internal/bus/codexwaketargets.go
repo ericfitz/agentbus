@@ -168,7 +168,8 @@ func (b *Bus) DropCodexWakeTarget(sender string) error {
 // renewal; a holder renews once less than half remains.
 const codexWakeLeaseTTL = 150 * time.Second
 
-// failedWakesLimit is the exit-1 streak that sets off.
+// failedWakesLimit is the streak of failed commands (any non-zero exit other
+// than 2, or a codex that could not start) that sets off.
 const failedWakesLimit = 3
 
 // TakeCodexWakeLease takes or renews the codex-wake lease and reports whether
@@ -280,9 +281,9 @@ func (b *Bus) ClaimCodexWake(t CodexWakeTarget, maxHeadless, maxUnanswered int) 
 	return n == 1, nil
 }
 
-// NoteCodexWakeResult records how a fire ended. failed (exit 1) adds to the
-// streak and sets off when it reaches failedWakesLimit; not failed resets the
-// streak. It applies only while the row is still bound to threadID, so a
+// NoteCodexWakeResult records how a fire ended. failed (a non-zero exit other
+// than 2, or a codex that could not start) adds to the streak and sets off
+// when it reaches failedWakesLimit; not failed resets the streak. It applies only while the row is still bound to threadID, so a
 // result from a fire at an old thread cannot land on a row re-armed under a
 // new one. It returns the row's off; no matching row is not an error.
 func (b *Bus) NoteCodexWakeResult(sender, threadID string, failed bool) (off bool, err error) {

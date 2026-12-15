@@ -883,9 +883,11 @@ competes for the `codex-wake` lease (150 s, ranked as in ADR 0034). The
 holder checks the rows every 5 s and runs `codex queue` in its own
 environment. That can be the `agentbus mcp` of another harness (Claude Code,
 for example) or the agentbus TUI. While no agentbus process is alive,
-nothing is woken; the message waits until one starts. A holder whose
-environment resolves a different daemon socket than the row records (a custom
-`CODEX_HOME` the holder lacks) holds the lease and wakes nothing; it logs one
+nothing is woken; the message waits until one starts. The waker never
+starts the Codex daemon either: while the daemon is down, nothing is woken.
+A holder whose environment resolves a different daemon socket than the row
+records (a custom `CODEX_HOME` the holder lacks) holds the lease and wakes
+nothing; it logs one
 warning, and no other process takes over while it lives.
 
 **When a thread is woken.** All of these must hold:

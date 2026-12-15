@@ -108,3 +108,59 @@ name `codex`.
 
 Not live-checked yet. The steps to run are in docs/install.md, "Codex idle
 wake", under "Checking the cap by hand"; record the results here once run.
+
+## #82 live checks (2026-12-15)
+
+Run by the agent through tmux, not by Eric (his choice, 2026-12-15), on a throwaway thread
+(`01a2782d-...`) in a scratch directory. Codex CLI and daemon 0.177.4, agentbus 1.26.0. The
+recorder is `internal/codexwake/spike`. Times are UTC.
+
+**Check 1, a second host (decision 3).**
+- With a `codex --no-daemon` TUI open and idle on the thread, the daemon did not list it
+  (`thread/loaded/list` empty). So `notLoaded` does not prove a thread is unhosted (confirmed).
+- `codex queue --thread=<id> --message="reply ok2" --resume` exited **0**, printed `Queued
+  message ...` and `Warning: message was queued, but could not resume thread <id>: thread/resume
+  failed: thread <id> already has an active writer (code -32600)`. The daemon refuses to become a
+  second host. The queued message then ran once, as its own turn, **in the open TUI** (it reads the
+  queue store). Nothing ran in the daemon.
+- After a typed `reply ok3` and a quit, the rollout had three turns (ok, ok2, ok3): none lost,
+  duplicated or interleaved.
+- With `codex exec resume <id> "run sleep 30, then reply ok4"` running, the same `queue --resume`
+  got the same refusal (exit 0). When the exec turn finished, the exec host **started the queued
+  turn (`turn_trigger: queue`) and aborted it on exit** (`turn_aborted`): the item left the queue
+  store and never ran, so that wake was lost.
+- Step 7: the live session row's `harness_pid` was the `--no-daemon` TUI's pid (87570) for that
+  host, and the daemon's pid (44152) for a daemon-attached TUI and for a headless reload. No
+  `hook_handoffs` row remained once the agent had registered. Option 3A's host check holds.
+
+**Check 2, a stored item at the next load.** After the aborted turn, the thread's next host shows
+"Conversation interrupted", and **queued items stop running**: two `queue --resume` calls loaded
+the thread into the daemon (`idle`), exited 0 and printed no warning, but neither item ran in
+about 1 minute (`queued_items` kept both). A typed prompt in a `codex resume` TUI then ran, and the
+two stored items followed it as two turns, in order. With no interrupted turn, `queue --resume` on
+an unloaded thread reloaded it and ran the turn headless in 9 s (05:37:48 to 05:37:57), and the
+agent re-registered with the daemon's pid.
+
+**Check 3, a headless turn that needs approval.** This machine's config has `approval_policy =
+'on-request'`, `sandbox_mode = 'workspace-write'` and `approvals_reviewer = 'auto_review'`. A
+queued, headless request to `touch "$HOME/<probe>"` (outside the workspace) was escalated, **approved
+by Codex's guardian reviewer** (a `guardian_review` subagent thread, 3 s), and ran: the file was
+created with no human present. The turn completed in 19 s. A thread without `auto_review` was not
+tried.
+
+**Check 4, a non-Codex host.** From a Claude Code session's shell: `codex` is
+`/opt/homebrew/bin/codex`, `CODEX_HOME` is unset, and `codex app-server daemon version` reports
+`socketPath` `~/.codex/app-server-control/app-server-control.sock`, the same path a Codex-started
+`agentbus mcp` resolves. The agentbus TUI's shell was not checked separately (same login
+environment).
+
+**What this changes for #82.**
+- Firing at a hosted `notLoaded` thread is refused by the daemon and the item runs at the real
+  host: one extra turn, as #77 accepts. 3A's host check stays (Eric's decision) but is not the only
+  protection.
+- `codex queue` exits 0 for a refused resume and for a load whose queue is paused, so exit codes
+  cannot show that a wake did not run. Only `wakes_unanswered` (rule 7) bounds those: three
+  silent wakes, then none until a `receive`.
+- A wake can be lost when an `exec` host exits, and wakes pile up in the queue store behind an
+  interrupted turn, then all run after the next human prompt.
+- Security: with `auto_review`, an unattended wake can run commands outside the sandbox.

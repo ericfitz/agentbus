@@ -885,7 +885,7 @@ func TestUnloadedOffByDefault(t *testing.T) {
 		mod  func(*config.Config)
 		goos string
 	}{
-		{"default config", func(*config.Config) {}, "linux"},
+		{"default config", func(c *config.Config) { c.CodexWake, c.CodexWakeUnloaded = true, false }, "linux"},
 		{"codex_wake false", func(c *config.Config) { c.CodexWake = false; c.CodexWakeUnloaded = true }, "linux"},
 		{"windows", func(c *config.Config) { c.CodexWakeUnloaded = true }, "windows"},
 	} {
@@ -1068,7 +1068,12 @@ func TestUnloadedTakeoverAfterHolderDies(t *testing.T) {
 	if e.q.count() != 0 || b.b.HoldsCodexWakeLease() {
 		t.Fatalf("B acted while A's lease was live: %d commands", e.q.count())
 	}
-	e.advance(151 * time.Second)
+	e.advance(149 * time.Second)
+	e.tick(b)
+	if b.b.HoldsCodexWakeLease() || e.q.count() != 0 {
+		t.Fatalf("B acted at +149 s: holds %v, %d commands", b.b.HoldsCodexWakeLease(), e.q.count())
+	}
+	e.advance(2 * time.Second) // 151 s in all
 	e.tick(b)
 	if !b.b.HoldsCodexWakeLease() || e.q.count() != 1 {
 		t.Fatalf("B holds %v, commands %d; logs:\n%s", b.b.HoldsCodexWakeLease(), e.q.count(), e.logs.all())

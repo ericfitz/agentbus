@@ -111,6 +111,7 @@ func StartUnloadedWaker(ctx context.Context, b *bus.Bus, cfg config.Config, log 
 			cancel()
 			<-done
 			b.ReleaseCodexWakeLease()
+			log.Debug("codex unloaded wake stopped")
 		})
 	}
 }

@@ -105,7 +105,7 @@ func (m *Model) createChannelPrompt() tea.Cmd {
 			ch, err := b.CreateChannel(c.as, name, kind)
 			cancel()
 			if err != nil {
-				return sentMsg{channel: name, err: err}
+				return createChannelFailedMsg{name: name, err: err}
 			}
 			return subscribedMsg{channel: name, err: c.subscribe(ch, "oldest")}
 		}

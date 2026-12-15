@@ -816,3 +816,115 @@ func TestWakeSecondProcessLeavesMarker(t *testing.T) {
 		t.Fatal("the process that does not own Sam consumed the marker")
 	}
 }
+
+// targetRow reads Sam's wake target row from the env's peer handle.
+func (e *wakeEnv) targetRow(name string) (bus.CodexWakeTarget, bool) {
+	e.t.Helper()
+	row, ok, err := e.peer.CodexWakeTargetFor(name)
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	return row, ok
+}
+
+func TestWakeArmsTargetRow(t *testing.T) {
+	e := newWakeEnv(t, wakeOpts{})
+	cs := e.connect("codex-mcp-client")
+	e.register(cs, "Sam", wakeKey1)
+	eventually(t, "the target row", func() bool { _, ok := e.targetRow("Sam"); return ok })
+	row, _ := e.targetRow("Sam")
+	if row.ThreadID != wakeKey1 || row.SocketPath != e.d.SocketPath() {
+		t.Fatalf("row = %+v, want thread %s socket %s", row, wakeKey1, e.d.SocketPath())
+	}
+	if h := e.b.Harness(); row.Daemon != h {
+		t.Fatalf("harness = %+v, want %+v", row.Daemon, h)
+	}
+}
+
+func TestWakeCapSurvivesNewProcess(t *testing.T) {
+	e := newWakeEnv(t, wakeOpts{timing: func(tm *codexwake.Timing) { tm.MaxHeadlessWakes = 3 }})
+	cs := e.connect("codex-mcp-client")
+	e.register(cs, "Sam", wakeKey1)
+	for i := 1; i <= 3; i++ {
+		e.dm("Sam", "hello")
+		eventually(t, "a wake", func() bool { return e.q.count() == i })
+		if out, res := call(t, cs, "receive", map[string]any{"as": "Sam"}); res.IsError {
+			t.Fatalf("receive: %v", out)
+		}
+		setStatus(e.t, e.d, wakeKey1, "idle")
+	}
+	e.mgr.stop()
+	if err := e.b.EndSessions(); err != nil {
+		t.Fatal(err)
+	}
+	if row, ok := e.targetRow("Sam"); !ok || row.HeadlessWakes != 3 {
+		t.Fatalf("row after three wakes = %+v ok=%v, want headless 3", row, ok)
+	}
+
+	// A second process: its own handle and manager, the same identity.
+	b2 := openWakeBus(t, e.cfg)
+	ctx, cancel := context.WithCancel(context.Background())
+	mgr2 := newWakeManager(ctx, b2, e.cfg, slog.New(e.logs))
+	t.Cleanup(func() { mgr2.stop(); cancel() })
+	cs2 := connectWake(t, b2, e.cfg, mgr2, slog.New(e.logs), "codex-mcp-client")
+	e.register(cs2, "Sam", wakeKey1)
+	eventually(t, "the new bridge", func() bool { return e.d.Open() == 1 })
+	e.dm("Sam", "again")
+	steady(t, "no command from the new process", func() bool { return e.q.count() == 3 })
+	eventually(t, "the cap line", func() bool { return e.logs.count("codex headless wake cap reached") >= 1 })
+
+	cli.UnparkHook(e.cfg, "Sam", cli.HookInput{Prompt: "go on"}, "", io.Discard)
+	eventually(t, "one command after a typed prompt", func() bool { return e.q.count() == 4 })
+	setStatus(e.t, e.d, wakeKey1, "idle")
+	if out, res := call(t, cs2, "receive", map[string]any{"as": "Sam"}); res.IsError {
+		t.Fatalf("receive: %v", out)
+	}
+}
+
+func TestWakeReceiveZeroesUnanswered(t *testing.T) {
+	e := newWakeEnv(t, wakeOpts{})
+	cs := e.connect("codex-mcp-client")
+	e.register(cs, "Sam", wakeKey1)
+	eventually(t, "the target row", func() bool { _, ok := e.targetRow("Sam"); return ok })
+	if err := e.b.EndSessions(); err != nil {
+		t.Fatal(err)
+	}
+	row, _ := e.targetRow("Sam")
+	if ok, err := e.peer.ClaimCodexWake(row, 3, 3); err != nil || !ok {
+		t.Fatalf("claim = %v, %v", ok, err)
+	}
+	if row, _ = e.targetRow("Sam"); row.WakesUnanswered != 1 {
+		t.Fatalf("wakes_unanswered = %d, want 1", row.WakesUnanswered)
+	}
+	e.register(cs, "Sam", wakeKey1)
+	if out, res := call(t, cs, "receive", map[string]any{"as": "Sam"}); res.IsError {
+		t.Fatalf("receive: %v", out)
+	}
+	if row, _ = e.targetRow("Sam"); row.WakesUnanswered != 0 {
+		t.Fatalf("wakes_unanswered after receive = %d, want 0", row.WakesUnanswered)
+	}
+}
+
+func TestWakeNonCodexRegisterDropsTarget(t *testing.T) {
+	e := newWakeEnv(t, wakeOpts{})
+	cs := e.connect("codex-mcp-client")
+	e.register(cs, "Sam", wakeKey1)
+	eventually(t, "the target row", func() bool { _, ok := e.targetRow("Sam"); return ok })
+	if err := e.b.EndSessions(); err != nil {
+		t.Fatal(err)
+	}
+	e.mgr.stop() // the old bridge must not re-arm the row
+	if _, ok := e.targetRow("Sam"); !ok {
+		t.Fatal("setup: the row must outlive the session")
+	}
+	// A Claude client takes the freed name in a process with its own manager.
+	b2 := openWakeBus(t, e.cfg)
+	ctx, cancel := context.WithCancel(context.Background())
+	mgr2 := newWakeManager(ctx, b2, e.cfg, slog.New(e.logs))
+	t.Cleanup(func() { mgr2.stop(); cancel() })
+	cs2 := connectWake(t, b2, e.cfg, mgr2, slog.New(e.logs), "claude-code")
+	e.register(cs2, "Sam", "")
+	if _, ok := e.targetRow("Sam"); ok {
+		t.Fatal("the row survived a register by a client that is not Codex")
+	}
+}

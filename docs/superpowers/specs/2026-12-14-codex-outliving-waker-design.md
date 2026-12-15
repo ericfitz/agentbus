@@ -205,7 +205,16 @@ A quit thread then gets at most 3 wakes, from either waker, until a human types 
   comes from the bridge's lookup, never from the database. Whatever can write the database can
   already run `codex queue`.
 
-## Live checks (Eric; none run yet)
+## Live-check results and the auto_review ruling (2026-12-15)
+
+Checks 1 to 4 ran on 2026-12-15 (findings note, "#82 live checks"). The daemon refuses a second
+host and the item runs at the real host; `codex queue` exits 0 even when nothing ran; an
+interrupted turn pauses the queue; Codex's guardian (`approvals_reviewer = 'auto_review'`)
+approved an out-of-workspace command in a headless wake. **Human decision (Eric, 2026-12-15):**
+build as specced; document the `auto_review` exposure in install.md, the ADR and the
+`codex_wake_unloaded` key's description; no code change for it.
+
+## Live checks (run 2026-12-15; results in the findings note)
 
 Use a throwaway directory and thread; `<id>` is its thread id.
 

@@ -1,0 +1,334 @@
+package mcpserver
+
+import (
+	"context"
+	"errors"
+	"log/slog"
+	"slices"
+	"time"
+
+	"github.com/ericfitz/agentbus/internal/bus"
+	"github.com/ericfitz/agentbus/internal/cli"
+	"github.com/ericfitz/agentbus/internal/codexwake"
+	"github.com/ericfitz/agentbus/internal/config"
+	"github.com/ericfitz/agentbus/internal/procs"
+)
+
+// unloadedTiming holds the outliving waker's delays and caps (ADR 0039).
+// Tests shorten the delays and raise the caps.
+type unloadedTiming struct {
+	Poll, Settle, Grace        time.Duration // 5 s, 2 s, 90 s
+	MaxHeadless, MaxUnanswered int           // 3, 3
+}
+
+func defaultUnloadedTiming() unloadedTiming {
+	return unloadedTiming{
+		Poll: 5 * time.Second, Settle: 2 * time.Second, Grace: 90 * time.Second,
+		MaxHeadless: 3, MaxUnanswered: 3,
+	}
+}
+
+// offRejectedUnloaded is the reason the waker turns itself off on exit 2.
+const offRejectedUnloaded = "codex queue rejected the arguments"
+
+// unloadedWaker wakes Codex threads whose own agentbus mcp has exited. One
+// pass checks every candidate row once; the loop, probes and lease around it
+// belong to the caller.
+type unloadedWaker struct {
+	b      *bus.Bus
+	cfg    config.Config
+	log    *slog.Logger
+	q      codexwake.Queuer
+	socket string // the daemon socket this process resolved
+	t      unloadedTiming
+	table  procs.Table
+	sleep  func(context.Context, time.Duration) error
+	// flags marks log keys already logged, so a state logs once until it
+	// changes (the bridge's set/clear pattern).
+	flags map[string]bool
+}
+
+func (w *unloadedWaker) set(k string) bool {
+	if w.flags == nil {
+		w.flags = map[string]bool{}
+	}
+	if w.flags[k] {
+		return false
+	}
+	w.flags[k] = true
+	return true
+}
+
+func (w *unloadedWaker) clear(k string) { delete(w.flags, k) }
+
+// Reads the daemon can give for one thread (builder's call 7).
+const (
+	readLoaded   = "loaded"   // listed and idle
+	readUnloaded = "unloaded" // not listed and notLoaded
+	readOther    = ""         // anything else: no command
+)
+
+// pass checks every candidate once. hold is asked before each candidate; false
+// ends the pass. off is non-empty when this process's waker must stop (exit 2).
+// Any failed step skips the target; a failed drain read, a failed candidate
+// read and a lost daemon connection end the pass.
+func (w *unloadedWaker) pass(ctx context.Context, hold func() bool) (fired int, off string) {
+	if !w.drainNone() {
+		return 0, ""
+	}
+	cands, err := w.b.CodexWakeCandidates()
+	if err != nil {
+		if w.set("candidates") {
+			w.log.Warn("codex unloaded wake: reading the targets failed", "err", err)
+		}
+		return 0, ""
+	}
+	w.clear("candidates")
+	p := &unloadedPass{w: w}
+	defer p.close()
+	for _, t := range cands {
+		if ctx.Err() != nil || !hold() {
+			break
+		}
+		n, o, end := p.target(ctx, t)
+		fired += n
+		if o != "" {
+			return fired, o
+		}
+		if end {
+			break
+		}
+	}
+	return fired, ""
+}
+
+// drainNone is rule 8: the upgrade drain is readable and in phase none. An
+// unknown phase is a read error and gives false.
+func (w *unloadedWaker) drainNone() bool {
+	st, err := w.b.DrainStatus()
+	if err != nil {
+		if w.set("drain") {
+			w.log.Warn("codex unloaded wake: reading the upgrade drain failed", "err", err)
+		}
+		return false
+	}
+	w.clear("drain")
+	return st.Phase == bus.DrainNone
+}
+
+// unloadedPass is the state of one pass: the daemon connection, dialed once
+// and only for a target that already has a qualifying message.
+type unloadedPass struct {
+	w *unloadedWaker
+	c *codexwake.Client
+}
+
+func (p *unloadedPass) close() {
+	if p.c != nil {
+		_ = p.c.Close()
+		p.c = nil
+	}
+}
+
+// conn returns the connection, dialing it on first use. A dial failure logs
+// once and ends the pass.
+func (p *unloadedPass) conn(ctx context.Context) (*codexwake.Client, bool) {
+	if p.c != nil {
+		return p.c, true
+	}
+	c, err := codexwake.Dial(ctx, codexwake.DialOptions{SocketPath: p.w.socket, Version: Version, Log: p.w.log})
+	if err != nil {
+		if ctx.Err() == nil && p.w.set("daemon") {
+			p.w.log.Warn("codex unloaded wake: the Codex daemon is unreachable", "err", err)
+		}
+		return nil, false
+	}
+	p.w.clear("daemon")
+	p.c = c
+	return c, true
+}
+
+// read is one look at the thread: loaded and idle, not loaded, or anything
+// else. An RPC error (a thread the daemon does not know) is readOther with a
+// nil error; any other error means the connection is gone.
+func (p *unloadedPass) read(ctx context.Context, c *codexwake.Client, threadID string) (string, error) {
+	ids, err := c.LoadedThreads(ctx)
+	if err != nil {
+		return p.rpc(err)
+	}
+	st, err := c.StatusOf(ctx, threadID)
+	if err != nil {
+		return p.rpc(err)
+	}
+	listed := slices.Contains(ids, threadID)
+	switch {
+	case listed && st == codexwake.StatusIdle:
+		return readLoaded, nil
+	case !listed && st == codexwake.StatusNotLoaded:
+		return readUnloaded, nil
+	}
+	switch st {
+	case codexwake.StatusIdle, codexwake.StatusActive, codexwake.StatusNotLoaded, codexwake.StatusSystemError:
+	default:
+		if p.w.set("unknown:" + string(st)) {
+			p.w.log.Warn("codex unloaded wake: unknown thread status; no command", "status", string(st))
+		}
+	}
+	return readOther, nil
+}
+
+func (p *unloadedPass) rpc(err error) (string, error) {
+	var re *codexwake.RPCError
+	if errors.As(err, &re) {
+		return readOther, nil
+	}
+	return readOther, err
+}
+
+// target runs rules 2 to 8 for one candidate. end is true when the pass must
+// stop (a lost connection, a canceled context).
+func (p *unloadedPass) target(ctx context.Context, t bus.CodexWakeTarget) (fired int, off string, end bool) {
+	w := p.w
+	as := t.Sender
+	// Rule 2.
+	if !codexwake.ValidThreadID(t.ThreadID) {
+		return 0, "", false
+	}
+	if t.SocketPath != w.socket {
+		if w.set("socket:" + as) {
+			w.log.Warn("codex unloaded wake: this process resolves another daemon socket; not waking", "as", as)
+		}
+		return 0, "", false
+	}
+	w.clear("socket:" + as)
+	// Rule 5. No daemon connection exists before this passes.
+	text := cli.UnloadedWakePrompt(w.b, w.cfg, as)
+	if text == "" {
+		return 0, "", false
+	}
+	// A human prompt in the thread since the last read zeroes the headless
+	// count; read the row after taking it.
+	w.b.TakeCodexHumanTurn(as)
+	row, ok, err := w.b.CodexWakeTargetFor(as)
+	if err != nil || !ok || row.ThreadID != t.ThreadID || row.Off {
+		return 0, "", false
+	}
+	// Rule 7.
+	switch {
+	case row.WakesUnanswered >= w.t.MaxUnanswered:
+		if w.set("loop:" + as) {
+			w.log.Warn("codex unloaded wake stopped; waiting for the agent to receive", "as", as)
+		}
+		return 0, "", false
+	case row.HeadlessWakes >= w.t.MaxHeadless:
+		if w.set("cap:" + as) {
+			w.log.Warn("codex unloaded wake stopped; waiting for a person to prompt the thread", "as", as)
+		}
+		return 0, "", false
+	}
+	w.clear("loop:" + as)
+	w.clear("cap:" + as)
+	if row.LastWakeAt != 0 && w.b.Now().UnixMilli()-row.LastWakeAt < w.t.Grace.Milliseconds() {
+		return 0, "", false
+	}
+	// Rule 4.
+	c, ok := p.conn(ctx)
+	if !ok {
+		return 0, "", true
+	}
+	first, err := p.read(ctx, c, row.ThreadID)
+	if err != nil {
+		return 0, "", true
+	}
+	if first == readOther {
+		return 0, "", false
+	}
+	if err := w.sleep(ctx, w.t.Settle); err != nil {
+		return 0, "", true
+	}
+	second, err := p.read(ctx, c, row.ThreadID)
+	if err != nil {
+		return 0, "", true
+	}
+	if second != first {
+		return 0, "", false
+	}
+	if first == readUnloaded {
+		hosted, err := w.b.CodexWakeHosted(row, w.table)
+		if err != nil || hosted {
+			return 0, "", false
+		}
+	}
+	// Rule 8 again: the last read before the claim.
+	if !w.drainNone() {
+		return 0, "", false
+	}
+	claimed, err := w.b.ClaimCodexWake(row, w.t.MaxHeadless, w.t.MaxUnanswered)
+	if err != nil {
+		if w.set("claim:" + as) {
+			w.log.Warn("codex unloaded wake: claiming the wake failed", "as", as, "err", err)
+		}
+		return 0, "", false
+	}
+	w.clear("claim:" + as)
+	if !claimed {
+		return 0, "", false
+	}
+	off = p.fire(ctx, row, text, first == readLoaded)
+	return 1, off, ctx.Err() != nil
+}
+
+// fire runs the command for a claimed row and records how it ended.
+func (p *unloadedPass) fire(ctx context.Context, row bus.CodexWakeTarget, text string, loaded bool) (off string) {
+	w := p.w
+	as := row.Sender
+	res, err := w.q.Queue(ctx, row.ThreadID, text)
+	if ctx.Err() != nil {
+		return ""
+	}
+	if err != nil {
+		if w.set("refused:" + as) {
+			w.log.Warn("codex queue refused its input", "as", as, "err", err)
+		}
+		return ""
+	}
+	w.clear("refused:" + as)
+	switch res.Outcome {
+	case codexwake.OutcomeQueued:
+		w.log.Info("codex unloaded wake queued", "as", as, "exit", res.ExitCode,
+			"ms", res.Duration.Milliseconds(), "confirmed", res.Confirmed, "loaded", loaded)
+		w.clear("queuefail:" + as) // a queued run ends a failure streak
+		w.record(row, false)
+	case codexwake.OutcomeFailed:
+		if w.set("queuefail:" + as) {
+			w.log.Warn("codex unloaded wake: codex queue failed", "as", as, "exit", res.ExitCode, "stderr", res.Stderr)
+		}
+		if w.record(row, true) {
+			w.log.Warn("codex unloaded wake off for this identity after repeated failures; it resumes when the agent registers again", "as", as)
+		}
+	case codexwake.OutcomeRejected:
+		w.log.Warn("codex queue rejected the arguments; turning the unloaded waker off", "as", as,
+			"exit", res.ExitCode, "stderr", res.Stderr)
+		return offRejectedUnloaded
+	default: // OutcomeUnknown and any value this code does not know
+		w.log.Warn("codex queue result unknown; the message may be stored, not retrying",
+			"as", as, "outcome", res.Outcome.String(), "exit", res.ExitCode, "stderr", res.Stderr)
+	}
+	return ""
+}
+
+// record stores how a fire ended, unless the row has been re-armed under
+// another thread since the fire (the result belongs to the old one). It
+// reports whether the row is now off.
+func (w *unloadedWaker) record(fired bus.CodexWakeTarget, failed bool) (off bool) {
+	cur, ok, err := w.b.CodexWakeTargetFor(fired.Sender)
+	if err != nil || !ok || cur.ThreadID != fired.ThreadID {
+		return false
+	}
+	off, err = w.b.NoteCodexWakeResult(fired.Sender, failed)
+	if err != nil {
+		w.log.Warn("codex unloaded wake: recording the result failed", "as", fired.Sender, "err", err)
+		return false
+	}
+	return off
+}

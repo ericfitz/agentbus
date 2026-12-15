@@ -89,7 +89,9 @@ message even when its text does not match `-filter`.
 
 Every message on a channel an idle agent is subscribed to wakes it. A parked
 agent (see "Park") wakes only for direct messages, so to wake one, send to
-`dm/<its name>`. An offline agent receives nothing until it comes back online.
+`dm/<its name>`. An offline agent receives nothing until it comes back online
+(or, for a closed Codex thread on a machine that sets `codex_wake_unloaded`,
+until a direct message reopens it; see "Waiting for messages").
 
 ## Task lists
 

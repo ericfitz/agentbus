@@ -115,7 +115,7 @@ daemon's control socket to decide when.
    Agent rulings under it, confirmed by Eric on 2026-12-14 (now human decisions):
    the signal is a marker file `humanturn/<identity>` that the Codex
    UserPromptSubmit hook writes for a prompt agentbus did not write; the
-   count is per `agentbus mcp` process; and the cap also applies to an agent
+   count is per `agentbus mcp` process *(superseded 2026-12-15 by #82, ADR 0039 decision 7A: per identity and durable)*; and the cap also applies to an agent
    idling in an open Codex TUI. Eric added a wake key in the agentbus TUI
    that writes the marker and wakes the agent (designed separately).
 

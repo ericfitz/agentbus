@@ -1,6 +1,6 @@
 # ADR 0039: outliving Codex waker
 
-Status: Accepted (design decided by Eric 2026-12-14; implementation approved and three rulings added 2026-12-15). Issue #82. Amends [ADR 0038](0038-codex-wake-bridge.md) (human decisions 5 and 7, and where the #84 headless count lives). Built on branch `outliving-waker-82`; the values under "Builder's calls" are the as-built ones.
+Status: Accepted (design decided by Eric 2026-12-14; implementation approved and three rulings added 2026-12-15). Issue #82. Amends [ADR 0038](0038-codex-wake-bridge.md) (human decisions 5 and 7, and where the #84 headless count lives). Built (#82); the values under "Builder's calls" are the as-built ones.
 
 ## Context
 
@@ -43,9 +43,10 @@ Decisions 1 to 7 were answered on 2026-12-14 (the spec's "Decisions for Eric"); 
 - The lease is a second row, `codex-wake`, in `leases`, ranked and released as ADR 0034 describes; expiry 150 s. Processes compete only after the bridge's probes pass (a `codex` with `queue`, a daemon socket), never on Windows.
 - Poll 5 s; two status reads 2 s apart that must agree; 90 s between wakes of one thread (above the 60 s command timeout plus the reload).
 - Firing is one conditional update on `last_wake_at`; only the process whose update changed the row runs the command. Every fire counts, whatever the command then does.
-- Limits: 3 wakes without a `receive` (`wakes_unanswered`); 3 without a human prompt (`headless_wakes`, shared with the in-process bridge); 3 failed commands in a row (`codex queue` exit 1) set `off` until the thread's next bridge arms the row again; exit 2 turns that process's waker off and releases the lease (reason `codex queue rejected the arguments`). An unknown result leaves the failure streak alone. Every fire counts when its conditional update commits.
+- Limits: 3 wakes without a `receive` (`wakes_unanswered`); 3 without a human prompt (`headless_wakes`, shared with the in-process bridge); 3 failed commands in a row (any non-zero exit other than 2, or a `codex` that could not start) set `off` until the thread's next bridge arms the row again; exit 2 turns that process's waker off and releases the lease (reason `codex queue rejected the arguments`). An unknown result (a timeout or kill) leaves the failure streak alone. Every fire counts when its conditional update commits.
 - A process whose probes fail tries again every 60 s and does not compete for the lease meanwhile. The lease is renewed once less than half of its 150 s remains.
 - The claim's `WHERE` re-checks `off`, both caps and "no live session", so it is atomic against the in-process bridge. `NoteCodexWakeResult` applies only while the row is still bound to the thread that was fired at, so a late result cannot land on a row re-armed under another thread.
+- The in-process bridge writes only `headless_wakes` (and arms the row); its loop guard stays in memory. A bridge wake therefore sets no `last_wake_at` (no 90 s grace) and does not count toward `wakes_unanswered`.
 - The bridge caps on the larger of its in-memory count and the durable count, and withholds the wake when the durable count cannot be read.
 - `UnloadedWakePrompt` counts only direct messages from peers (not its own, not the `agentbus-upgrade` coordinator's) and peeks only `dm/<name>`. Residual: `receive_max_count` or more unreceived coordinator DMs ahead of a peer DM can still mask it.
 - Loaded means listed and `idle`; not loaded means unlisted and `notLoaded`. Any other answer, an RPC error or an unknown status is no command.
@@ -59,7 +60,7 @@ Decisions 1 to 7 were answered on 2026-12-14 (the spec's "Decisions for Eric"); 
 - The command runs in the lease holder's environment, which may be another harness's MCP server or the agentbus TUI; `codex` comes from the bridge's lookup, never from the database.
 - With the key off, nothing changes except where the headless count lives: it now survives a restart of the thread's `agentbus mcp`. An identity whose prompt hook never fires gets 3 wakes for the life of its record, not 3 per process.
 - The bridge writes a record for every Codex identity whether or not the key is set, so turning the key on makes already-closed threads wakeable at once.
-- A wake the daemon refuses, or one behind a paused queue, looks successful; it is bounded only by the three-wake guard, and stored items may run later, after the next typed prompt.
+- A wake the daemon refuses, or one behind a paused queue, looks successful; it is bounded only by the two three-wake limits (`wakes_unanswered` and `headless_wakes`), and stored items may run later, after the next typed prompt.
 - A lease holder whose environment resolves a different daemon socket wakes nothing, and no other process takes over while it lives.
 - During an upgrade drain no wake fires, and the waker ends with its host process; it owns no session row, participant row or pidfile, so `agentbus upgrade --status` is unchanged. An old `agentbus mcp` never competes for the lease.
 - Linux runs the same code and, like #77, has no live check. Windows has no waker.

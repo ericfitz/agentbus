@@ -805,8 +805,8 @@ direct messages.
   installed (an old binary, or `agentbus install` not run), no marker is ever
   written, so the agent is woken 3 times for the life of its row and then
   never again (a rename or a new thread starts a new row; before #82 the count
-  was per `agentbus mcp` process and a restart reset it). A prompt typed after the bridge's check
-  but before its wake command is taken at the next check, which resets the
+  was per `agentbus mcp` process and a restart reset it). A prompt typed
+  after the bridge's check but before its wake command is taken at the next check, which resets the
   count; the wake already in flight can make it 4 in a row, once.
 - If you start a turn in the same moment the bridge fires, the wake runs as one
   extra turn after yours.
@@ -883,7 +883,7 @@ competes for the `codex-wake` lease (150 s, ranked as in ADR 0034). The
 holder checks the rows every 5 s and runs `codex queue` in its own
 environment. That can be the `agentbus mcp` of another harness (Claude Code,
 for example) or the agentbus TUI. While no agentbus process is alive,
-nothing is woken; the message waits for the next one. A holder whose
+nothing is woken; the message waits until one starts. A holder whose
 environment resolves a different daemon socket than the row records (a custom
 `CODEX_HOME` the holder lacks) holds the lease and wakes nothing; it logs one
 warning, and no other process takes over while it lives.
@@ -905,9 +905,9 @@ warning, and no other process takes over while it lives.
    coordinator did not send. Channel and tag messages never wake a closed
    thread, even for an agent that is not parked. The wake text is the same
    `Agentbus: N new message(s) for <name>. ...` head, without the status
-   nudge; N counts only qualifying direct messages. (Residual: receive_max_count
-   or more unreceived coordinator messages ahead of a peer's direct message
-   can still hide it.)
+   nudge; N counts only qualifying direct messages. (Residual:
+   receive_max_count or more unreceived coordinator messages ahead of a
+   peer's direct message can still hide it.)
 6. There is no window: nothing limits how long after the last typed prompt
    a thread may be woken. The limits below are the only bound.
 7. The limits allow it (next list).
@@ -919,8 +919,10 @@ warning, and no other process takes over while it lives.
   until it calls `receive`.
 - 3 wakes without a typed prompt, counted together with the bridge's wakes
   (the headless wake cap above), then none until a prompt is typed.
-- 3 failed commands in a row (`codex queue` exit 1) set the row `off` until
-  the thread's next session registers again. Exit 2 (Codex changed its
+- 3 failed commands in a row (any non-zero exit other than 2, or a `codex`
+  that could not start) set the row `off` until the thread's bridge arms the
+  row again (it does once the daemon lists the thread loaded). A timeout or
+  kill is an unknown result and does not count. Exit 2 (Codex changed its
   command line) turns this process's waker off.
 - 90 s between wakes of one thread, so a wake in flight is never fired twice.
 - A wake counts when it is claimed, whatever the command then does.
@@ -933,7 +935,8 @@ warning, and no other process takes over while it lives.
 - `codex queue` exits 0 when the daemon refused to become a second host of a
   thread (`already has an active writer`; the message then runs once at the
   real host) and when the thread's queue is paused after an interrupted turn.
-  Agentbus cannot see that no turn ran; only the 3-wake limit bounds these.
+  Agentbus cannot see that no turn ran; only the two 3-wake limits
+  (`wakes_unanswered` and `headless_wakes`) bound these.
 - Messages stored behind an interrupted turn can pile up and all run after
   the next prompt a person types.
 - A queued wake can be lost when a `codex exec` host exits.
@@ -974,9 +977,11 @@ Codex thread and temporary data you can discard.
 `confirmed`, `loaded`), `stopped; waiting for the agent to receive`,
 `stopped; waiting for a person to prompt the thread`, `this process resolves
 another daemon socket; not waking`, `the Codex daemon is unreachable`,
-`codex queue failed`, `off for this identity after repeated failures; it
-resumes when the agent registers again`, `codex queue result unknown; the
-message may be stored, not retrying`, `codex queue rejected the arguments;
+`codex queue failed`, `reading the targets failed`, `reading the upgrade
+drain failed`, `claiming the wake failed`, `recording the result failed`,
+`unknown thread status; no command`, `codex queue refused its input`, `off for
+this identity after repeated failures; it resumes when the agent registers
+again`, `codex queue result unknown; the message may be stored, not retrying`, `codex queue rejected the arguments;
 turning the unloaded waker off` (warnings), and `codex unloaded wake off`
 with a `reason`. With the key false there are no probes, no daemon
 connection, no lease writes and no log lines. Reasons: the probe failures

@@ -59,7 +59,7 @@ type Client struct {
 }
 
 // Dial connects to the control socket, then initializes. On error no
-// connection is left open; that includes a cancelled ctx, which aborts Dial
+// connection is left open; that includes a canceled ctx, which aborts Dial
 // and closes whatever it had opened. Once Dial has returned, ctx no longer
 // governs the connection: cancelling the parent ctx does not close it (call
 // Close, or watch Done).

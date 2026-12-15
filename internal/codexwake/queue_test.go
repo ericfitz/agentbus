@@ -454,7 +454,7 @@ func TestQueueGrandchildHoldsPipes(t *testing.T) {
 	f.KillAll()
 }
 
-func TestQueueCancelledBeforeStart(t *testing.T) {
+func TestQueueCanceledBeforeStart(t *testing.T) {
 	f, c := newCodex(t)
 	before := len(f.Calls())
 	ctx, cancel := context.WithCancel(context.Background())
@@ -464,7 +464,7 @@ func TestQueueCancelledBeforeStart(t *testing.T) {
 		t.Fatalf("res = %+v err %v", res, err)
 	}
 	if n := len(f.Calls()); n != before {
-		t.Fatalf("a cancelled context still ran the binary (%d calls)", n-before)
+		t.Fatalf("a canceled context still ran the binary (%d calls)", n-before)
 	}
 }
 
@@ -488,7 +488,7 @@ func TestQueueLockWaitHonorsCtx(t *testing.T) {
 	start := time.Now()
 	res, err := c.Queue(ctx, tid, goodMsg)
 	if took := time.Since(start); took > time.Second {
-		t.Fatalf("the lock wait ignored the cancelled context for %v", took)
+		t.Fatalf("the lock wait ignored the canceled context for %v", took)
 	}
 	if err != nil || res.Outcome != OutcomeUnknown || res.ExitCode != -1 {
 		t.Fatalf("res = %+v err %v", res, err)
@@ -496,8 +496,22 @@ func TestQueueLockWaitHonorsCtx(t *testing.T) {
 	if n := len(f.QueueCalls()); n != 1 {
 		t.Fatalf("%d queue calls, want 1: the waiter must not run", n)
 	}
+	if n := len(c.sem); n != 1 {
+		t.Fatalf("len(sem) = %d after the canceled waiter returned, want 1 (the holder keeps the slot)", n)
+	}
 	f.KillAll()
 	<-holder
+	if n := len(c.sem); n != 0 {
+		t.Fatalf("len(sem) = %d after the holder ended, want 0", n)
+	}
+	f.SetQueueDelay(0)
+	res, err = c.Queue(context.Background(), tid, goodMsg)
+	if err != nil || res.Outcome != OutcomeQueued {
+		t.Fatalf("a further Queue = %+v, %v; want queued", res, err)
+	}
+	if n := len(f.QueueCalls()); n != 2 {
+		t.Fatalf("%d queue calls, want 2", n)
+	}
 }
 
 func TestClassifyTimeoutKill(t *testing.T) {

@@ -29,6 +29,9 @@ var (
 		return c, nil
 	}
 	wakeTiming = codexwake.DefaultTiming
+	// wakeBeforePrompt runs first in the bridge's Prompt, with the name; a
+	// test blocks in it to hold an evaluation at that point.
+	wakeBeforePrompt = func(string) {}
 )
 
 // wakeOff is why the bridge is off for this register, or "".
@@ -149,6 +152,7 @@ func (m *wakeManager) registered(name, parent, sessionKey, client string) {
 			return err
 		},
 		Prompt: func() string {
+			wakeBeforePrompt(name)
 			if !m.b.Owns(name) {
 				return ""
 			}

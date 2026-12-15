@@ -18,6 +18,7 @@ import (
 	_ "embed"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strconv"
@@ -321,12 +322,28 @@ func (f *Fake) Pids() []int {
 	return out
 }
 
+// alive reports whether pid is a running process. An exited process nobody
+// has waited on (a zombie) still answers signal 0, so on Unix ps decides:
+// state Z is not alive. Without ps the signal answer stands.
 func alive(pid int) bool {
 	p, err := os.FindProcess(pid)
 	if err != nil {
 		return false
 	}
-	return p.Signal(syscall.Signal(0)) == nil
+	if p.Signal(syscall.Signal(0)) != nil {
+		return false
+	}
+	if runtime.GOOS == "windows" {
+		return true
+	}
+	if _, err := exec.LookPath("ps"); err != nil {
+		return true
+	}
+	out, err := exec.Command("ps", "-o", "stat=", "-p", strconv.Itoa(pid)).Output()
+	if err != nil {
+		return false // ps found no such process: it exited between the two checks
+	}
+	return !strings.HasPrefix(strings.TrimSpace(string(out)), "Z")
 }
 
 // Running returns how many recorded invocations are still alive.

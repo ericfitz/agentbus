@@ -771,17 +771,37 @@ func TestWakeHeadlessCap(t *testing.T) {
 }
 
 func TestWakeSecondProcessLeavesMarker(t *testing.T) {
-	// A long settle: the DM wakes the bridge's Wait, and the takeover below
-	// lands before its evaluate runs, so evaluate runs in a process that no
-	// longer owns Sam (Prompt is empty there). Without the pause, the bridge
-	// would be stuck in Wait and never evaluate, which proves nothing.
-	e := newWakeEnv(t, wakeOpts{timing: func(tm *codexwake.Timing) { tm.Settle = 300 * time.Millisecond }})
+	// The test holds the bridge's first evaluation at the start of Prompt,
+	// takes Sam over on a second bus while it waits there, and then lets it
+	// go: evaluate runs in a process that no longer owns Sam (Prompt is
+	// empty), which proves the bridge did evaluate. No timing decides the
+	// order.
+	entered, release := make(chan struct{}), make(chan struct{})
+	var enterOnce, releaseOnce sync.Once
+	oldHook := wakeBeforePrompt
+	t.Cleanup(func() { wakeBeforePrompt = oldHook }) // runs after the env is torn down
+	wakeBeforePrompt = func(string) {
+		first := false
+		enterOnce.Do(func() { first = true })
+		if first {
+			close(entered)
+			<-release
+		}
+	}
+	e := newWakeEnv(t, wakeOpts{})
+	freeHook := func() { releaseOnce.Do(func() { close(release) }) }
+	t.Cleanup(freeHook) // runs before e.mgr.stop: a failed test must not leave Prompt blocked
 	cs := e.connect("codex-mcp-client")
 	e.register(cs, "Sam", wakeKey1)
 	eventually(t, "the bridge", func() bool { return e.d.Open() == 1 })
 	cli.UnparkHook(e.cfg, "Sam", cli.HookInput{Prompt: "go on"}, "", io.Discard)
 
-	e.dm("Sam", "hello") // the bridge's Wait returns; its settle starts
+	e.dm("Sam", "hello") // the bridge's Wait returns and its evaluation starts
+	select {
+	case <-entered: // evaluate is running, before it has asked who owns Sam
+	case <-time.After(5 * time.Second):
+		t.Fatal("the bridge never evaluated")
+	}
 	// Another process takes Sam over, without a bridge of its own.
 	b2 := openWakeBus(t, e.cfg)
 	if _, err := b2.RegisterSession(bus.RegisterOptions{Name: "Sam", SessionKey: wakeKey1, Resume: true, Harness: "codex-mcp-client"}); err != nil {
@@ -790,7 +810,7 @@ func TestWakeSecondProcessLeavesMarker(t *testing.T) {
 	if e.b.Owns("Sam") || !b2.Owns("Sam") {
 		t.Fatal("setup: the second process must own Sam now")
 	}
-	time.Sleep(time.Second) // the settle ends and evaluate runs at least once
+	freeHook()
 	steady(t, "the process that does not own Sam does not wake", func() bool { return e.q.count() == 0 })
 	if !b2.TakeHumanTurn("Sam") {
 		t.Fatal("the process that does not own Sam consumed the marker")

@@ -83,7 +83,9 @@ field renamed `sqldb`), and `ctxDB` is `struct { db *sql.DB; ctx context.Context
 Callers, and what the user sees when ctx fires:
 - **Hooks** (stop-hook, identity, park, unpark, subagent hook): one deadline, new `hookBusWait = 3 s`, from
   `OpenContext` to the last call. A hook that prints errors today prints `agentbus stop-hook:
-  {"code":"internal","message":"gave up waiting ..."}` on stderr; all fail open, after 3 s, not 5 to 15.
+  {"code":"internal","message":"gave up waiting ..."}` on stderr; all fail open, after 3 s, not 5 to 15, except
+  the SessionStart drain check (ruling 9): a give-up after a successful `Open` registers nothing. The harness
+  lookup runs before the deadline starts (ruling 10).
 - **MCP**: 20 of the 22 tool handlers call `b.WithContext(ctx)`; `receive` binds its ctx through
   `ReceiveContext`; `register` stays on the base bus. `register` runs several
   transactions (`RegisterSession`, then default subscriptions, in the `register` handler); canceled between them
@@ -158,7 +160,9 @@ added `receive.go`, `sessions.go` and `upgrade.go` (rulings 6 to 8).
 1. The view (approach 2), not the brief's `...Context` variants; a ctx is kept in a struct.
 2. ctx bounds lock waits and standalone statements, never a transaction that has begun.
 3. `hookBusWait` and `actionWait` are 3 s. A hook that gives up fails open: a stop-hook emits no wake
-   instruction, and an unpark leaves the park until the next tool call.
+   instruction, and an unpark leaves the park until the next tool call. A SessionStart hook whose `Open`
+   gives up prints the keyless line (Eric kept this on 2026-12-15); one whose drain check gives up after a
+   successful `Open` does not admit: it prints the drain-unknown line (ruling 9).
 4. A timeout keeps error code `internal`, retryable; the MCP contract gains no code.
 5. MCP `register`, `migrate` and the TUI's periodic reads are not wired.
 
@@ -181,6 +185,13 @@ Rulings from the whole-branch review (controller, 2026-12-14; confirmed by Eric 
     incremental_vacuum` in `maintenance.go` depends on the mode, and no hook runs maintenance. An interrupted
     `VACUUM` leaves nothing (one transaction); a hook that overlaps a running `VACUUM` waits at the schema
     statement and gives up after 3 s as before.
+9. A drain check that fails does not admit: `drainRefuses` returns the error, `identity` prints it on stderr
+   and `drainUnknownLine` (run `agentbus upgrade --status`, register only on "no upgrade drain in progress"),
+   and writes no handoff; the Antigravity adapter injects nothing. A give-up inside `Open` still prints the
+   keyless line (ruling 3).
+10. The harness lookup runs before the hook's deadline starts: each hook entry point calls `findHarness` once,
+    before `hookBus`, and passes the result to `hookSessionIdentity` and `parkIdentity`. `park` and `unpark`
+    with `-as` do not look it up.
 12. Design 4 is amended for two more sites: `scanDrainRow` and `readWake` map a ctx error with `waitErr`, as
     `auth` does (ruling 6). They are the first statement of `DrainStatus`, `ForceDrain`, `StartDrain`,
     `DrainAdmitsHook`, `SessionLive`, `HarnessSession` and `IdentityForHarness`. Other standalone

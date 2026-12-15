@@ -440,3 +440,26 @@ func TestIdentityAntigravityHandoffSourceByProduct(t *testing.T) {
 		}
 	}
 }
+
+// Ruling 9 (#85): the Antigravity adapter injects nothing when the drain check
+// fails, and writes no handoff; the error goes to stderr.
+func TestIdentityAntigravityDrainCheckFailureInjectsNothing(t *testing.T) {
+	setHarness(t, procs.Ref{Pid: 300, Start: 3}, nil)
+	cfg, cwd, _, _, b := twoSessions(t)
+	if _, _, err := b.StartDrain("1"); err != nil {
+		t.Fatal(err)
+	}
+	bogusDrainPhase(t, cfg)
+	hi := HookInput{HookEventName: "SessionStart", ConversationID: "ROOT", RootConversationID: "ROOT", Cwd: cwd, Source: "startup"}
+	var out, warn bytes.Buffer
+	IdentityAntigravity(&cfg, hi, true, &out, &warn)
+	if out.Len() != 0 {
+		t.Errorf("stdout %q, want empty", out.String())
+	}
+	if !strings.Contains(warn.String(), "unknown upgrade drain phase") {
+		t.Errorf("warn %q must carry the unknown-phase error", warn.String())
+	}
+	if n := handoffCount(t, cfg); n != 0 {
+		t.Errorf("%d handoffs", n)
+	}
+}

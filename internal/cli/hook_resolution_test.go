@@ -128,11 +128,12 @@ func TestHookSessionIdentityKeepsKeylessFallback(t *testing.T) {
 	cfg, cwd, first := fallbackEnv(t)
 	b := peerBus(t, cfg, "Pat")
 	hi := HookInput{Cwd: cwd, SessionID: "NOROW"}
-	if got := hookSessionIdentity(b, hi, cwd, io.Discard); got != first {
+	h, herr := findHarness()
+	if got := hookSessionIdentity(b, hi, h, herr, cwd, io.Discard); got != first {
 		t.Fatalf("keyless row: got %q, want %q", got, first)
 	}
 	keyRow(t, cfg, first, "K1")
-	if got := hookSessionIdentity(b, hi, cwd, io.Discard); got != "" {
+	if got := hookSessionIdentity(b, hi, h, herr, cwd, io.Discard); got != "" {
 		t.Fatalf("keyed row: got %q, want empty", got)
 	}
 }

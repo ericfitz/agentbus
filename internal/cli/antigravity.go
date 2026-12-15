@@ -87,6 +87,11 @@ func IdentityAntigravity(cfg *config.Config, hi HookInput, ok bool, out, warn io
 	if !sub && cwd == "" {
 		return
 	}
+	var h procs.Ref
+	var herr error
+	if !sub {
+		h, herr = findHarness() // before the bus opens: outside the hook's deadline
+	}
 	b, done := agyBus(*cfg, warn)
 	if b == nil {
 		return
@@ -100,11 +105,17 @@ func IdentityAntigravity(cfg *config.Config, hi HookInput, ok bool, out, warn io
 		agyInject(out, subagentNote(parent, subagentName("")))
 		return
 	}
-	h, herr := findHarness()
 	if herr != nil {
 		h = procs.Ref{}
 	}
-	if drainRefuses(b, hi.RootConversationID, h) {
+	refuse, derr := drainRefuses(b, hi.RootConversationID, h)
+	if derr != nil {
+		// The check failed: inject nothing, so the agent does not register
+		// into a drain it cannot see (the adapter's fail-open output).
+		_, _ = fmt.Fprintln(warn, "agentbus:", derr)
+		return
+	}
+	if refuse {
 		agyInject(out, upgradeHookLine)
 		return
 	}

@@ -202,7 +202,7 @@ anyway.
 A newer build that would raise the database's compatibility floor does not
 open the database while a drain is `draining` and its deadline has not
 passed: that would stop agents before they pause. Its hooks fail open (a
-message on stderr, no block; the unpark hook prints nothing), and
+message on stderr, no block; the unpark hook prints nothing; `identity` prints its keyless line), and
 `agentbus wait` and `agentbus watch` keep retrying until the drain reaches its
 final phase (or the deadline passes), then deliver the final message;
 `agentbus wait`'s `-timeout` covers that time (`agentbus watch` has no
@@ -592,7 +592,12 @@ from inside a session by passing `persistent: true` to the `subscribe` or
 a live top-level session (for example after a rename, resume or compaction), it
 prints that session's name (ADR 0025 decision 10; opening the bus creates the
 data directory and database if absent, as `wait` does). If the bus cannot be
-opened or the harness holds none, it falls back to the name below. It looks
+opened or the harness holds none, it falls back to the name below. As a
+`SessionStart` hook, if the bus opens but the upgrade-state check then fails (a
+give-up, an unreadable row, an unknown phase), it prints the error on stderr
+and a line telling the agent to run `agentbus upgrade --status` and register
+only when that prints "no upgrade drain in progress"; it writes no handoff
+(ADR 0037 ruling 18). It looks
 for this file by walking up from the current directory, stopping at the nearest `.git`, so a nested repository reports its
 own name rather than an enclosing one. Without a matching file it suggests
 the repository directory's basename; when that directory is your home
@@ -1048,7 +1053,10 @@ the Codex app-server daemon, after installing the build and restarting Codex.
   open: the reason goes to stderr (`agentbus stop-hook:
   {"code":"internal","message":"gave up waiting ..."}`), `unpark` prints
   nothing, and `identity` falls back to the name derived from the working
-  directory.
+  directory. The one exception is the `SessionStart` upgrade-state check: if it
+  fails after the bus opened, `identity` prints the run-`agentbus upgrade
+  --status` line instead and the Antigravity adapter injects nothing, so a
+  session is never registered into a drain the hook could not see.
 - `agentbus park` / `agentbus unpark` (ADR 0025): `park` puts a session in a
   state where only its direct messages wake it (`wait`, `watch`, the Stop
   hook); `unpark` ends it and is the UserPromptSubmit hook `agentbus install`

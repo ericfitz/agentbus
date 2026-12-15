@@ -31,8 +31,9 @@ import (
 // already holds (ADR 0025 decision 10), so a SessionStart after a rename,
 // resume or compaction re-registers as that session rather than the cwd
 // name. Any bus or harness failure, or no held session, falls back to the
-// cwd name; the hook never fails or goes silent because of the bus. A nil
-// cfg skips the bus.
+// cwd name; the hook never fails or goes silent because of the bus, except
+// that a failed drain check does not admit (see drainRefuses). A nil cfg
+// skips the bus.
 func identity(cfg *config.Config, cwd string, out, warn io.Writer) error {
 	return IdentityHook(cfg, HookInput{}, cwd, out, warn)
 }
@@ -63,23 +64,40 @@ func hookBus(cfg config.Config) (b *bus.Bus, done func(), err error) {
 // registration instruction, while a drain refuses new sessions.
 const upgradeHookLine = "Agentbus: an upgrade is in progress, so do not register now; new sessions cannot join until it finishes. Tell the user, and register when \"agentbus upgrade --status\" reports no drain.\n"
 
-// drainRefuses reports whether a drain turns this SessionStart away. The
-// hooks fail open: a read error behaves as no drain.
-func drainRefuses(b *bus.Bus, key string, h procs.Ref) bool {
+// drainRefuses reports whether a drain turns this SessionStart away. A check
+// that fails (a give-up, an unreadable row, an unknown phase) is an error and
+// never admits: the caller registers nothing and says so (#85, ADR 0037).
+func drainRefuses(b *bus.Bus, key string, h procs.Ref) (refuse bool, err error) {
 	if !bus.ValidSessionKey(key) {
 		key = ""
 	}
 	_, admit, err := b.DrainAdmitsHook(key, h)
-	return err == nil && !admit
+	if err != nil {
+		return false, err
+	}
+	return !admit, nil
+}
+
+// drainUnknownLine is what a SessionStart hook prints when its drain check
+// failed: the hook cannot tell whether an upgrade is in progress, so it sends
+// the agent to "agentbus upgrade --status" and registers nothing itself.
+// name is the cwd name, the one the agent registers under on a clean status.
+func drainUnknownLine(name string) string {
+	return "Agentbus: this hook could not read the upgrade state, so it does not know whether an upgrade is in progress. " +
+		"Run \"agentbus upgrade --status\" before you register. If it reports a drain or fails, do not register: tell the user, " +
+		"and run it again later. Only when it prints \"" + noDrainLine + "\", call the register tool with the name parameter set to \"" +
+		name + "\",\n" + identityTail
 }
 
 // IdentityHook is the SessionStart hook with its stdin read (spec 3.2). With
 // a valid session id and a bus that opens, it hands the workspace to
 // register through hook_handoffs and prints the instruction naming the
 // identity and the session key. In every other case it prints today's
-// keyless instruction (identity) and writes no handoff. It works in hi.Cwd
+// keyless instruction (identity) and writes no handoff; a drain check that
+// fails prints drainUnknownLine and writes no handoff. It works in hi.Cwd
 // when set, else cwd. It opens the bus at most once and looks up the harness
-// at most once.
+// at most once, before the bus opens, so the lookup is outside the hook's
+// deadline.
 func IdentityHook(cfg *config.Config, hi HookInput, cwd string, out, warn io.Writer) error {
 	if hi.Cwd != "" {
 		cwd = hi.Cwd
@@ -88,6 +106,7 @@ func IdentityHook(cfg *config.Config, hi HookInput, cwd string, out, warn io.Wri
 		_, err := fmt.Fprint(out, identityLine(IdentityName(cwd, warn)))
 		return err
 	}
+	h, herr := findHarness()
 	b, done, err := hookBus(*cfg)
 	if err != nil {
 		// Say why the hook is degrading (for example a malformed key file),
@@ -97,13 +116,18 @@ func IdentityHook(cfg *config.Config, hi HookInput, cwd string, out, warn io.Wri
 		return err
 	}
 	defer done()
-	h, herr := findHarness()
 	if herr != nil {
 		// A zero Ref matches no participant's harness, so during a drain a
 		// key that no participant holds is refused: this fails closed.
 		h = procs.Ref{}
 	}
-	if drainRefuses(b, hi.SessionID, h) {
+	refuse, derr := drainRefuses(b, hi.SessionID, h)
+	if derr != nil {
+		_, _ = fmt.Fprintln(warn, "agentbus:", derr)
+		_, err := fmt.Fprint(out, drainUnknownLine(IdentityName(cwd, io.Discard)))
+		return err
+	}
+	if refuse {
 		_, err := fmt.Fprint(out, upgradeHookLine)
 		return err
 	}
@@ -247,14 +271,17 @@ func sessionIdentityFor(b *bus.Bus, h procs.Ref, herr error, cwd string, warn io
 // is never borrowed, so the result is "". When the harness holds no row or
 // cannot be found, the working-directory fallback with its other-harness
 // guard applies.
-func hookSessionIdentity(b *bus.Bus, hi HookInput, cwd string, warn io.Writer) string {
+//
+// h and herr are the harness lookup the entry point made before it opened the
+// bus (findHarness), so the lookup stays outside the hook's deadline.
+func hookSessionIdentity(b *bus.Bus, hi HookInput, h procs.Ref, herr error, cwd string, warn io.Writer) string {
 	if !bus.ValidSessionKey(hi.SessionID) {
-		return SessionIdentity(b, cwd, warn)
+		name, _ := sessionIdentityFor(b, h, herr, cwd, warn)
+		return name
 	}
 	if name, err := b.IdentityForSessionKey(hi.SessionID); err == nil && name != "" {
 		return name
 	}
-	h, herr := findHarness()
 	if herr == nil {
 		if held, keyed, err := b.HarnessSession(h); err == nil && held != "" {
 			if keyed {

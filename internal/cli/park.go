@@ -9,6 +9,7 @@ import (
 
 	"github.com/ericfitz/agentbus/internal/bus"
 	"github.com/ericfitz/agentbus/internal/config"
+	"github.com/ericfitz/agentbus/internal/procs"
 )
 
 // ErrNoIdentity is Park's error when -as was not given and this session has
@@ -18,23 +19,37 @@ var ErrNoIdentity = errors.New("this session has not registered, and another ses
 // parkIdentity is the name `park` and `unpark` act on: as when given, else the
 // session this process runs for (SessionIdentity, ADR 0017); "" when there is
 // none.
-func parkIdentity(b *bus.Bus, as, cwd string, warn io.Writer) string {
+//
+// h and herr are the harness lookup the caller made (findHarness) before it
+// opened the bus; with as given the caller skips the lookup and they are unused.
+func parkIdentity(b *bus.Bus, as string, h procs.Ref, herr error, cwd string, warn io.Writer) string {
 	if as != "" {
 		return as
 	}
-	return SessionIdentity(b, cwd, warn)
+	name, _ := sessionIdentityFor(b, h, herr, cwd, warn)
+	return name
+}
+
+// harnessUnlessNamed looks the harness up for a caller that has no -as; with
+// as given nothing consults it, so no lookup runs.
+func harnessUnlessNamed(as string) (procs.Ref, error) {
+	if as != "" {
+		return procs.Ref{}, nil
+	}
+	return findHarness()
 }
 
 // Park is `agentbus park` (ADR 0025 decision 3): only as's direct messages
 // wake it until an unpark. Parking a parked session succeeds. Without as it
 // parks the session this process runs for, or fails with ErrNoIdentity.
 func Park(cfg config.Config, as, cwd string, out, warn io.Writer) error {
+	h, herr := harnessUnlessNamed(as) // before the bus opens: outside the hook's deadline
 	b, done, err := hookBus(cfg)
 	if err != nil {
 		return err
 	}
 	defer done()
-	name := parkIdentity(b, as, cwd, warn)
+	name := parkIdentity(b, as, h, herr, cwd, warn)
 	if name == "" {
 		return ErrNoIdentity
 	}
@@ -64,6 +79,7 @@ func UnparkHook(cfg config.Config, as string, hi HookInput, cwd string, warn io.
 	if isWakePrompt(hi.Prompt) {
 		return // the Codex wake bridge's own turn: a park survives it (#77)
 	}
+	h, herr := harnessUnlessNamed(as) // before the bus opens: outside the hook's deadline
 	b, done, err := hookBus(cfg)
 	if err != nil {
 		return
@@ -71,7 +87,7 @@ func UnparkHook(cfg config.Config, as string, hi HookInput, cwd string, warn io.
 	defer done()
 	name := as
 	if name == "" {
-		name = hookSessionIdentity(b, hi, cwd, warn)
+		name = hookSessionIdentity(b, hi, h, herr, cwd, warn)
 	}
 	if name != "" {
 		_ = b.Unpark(name)

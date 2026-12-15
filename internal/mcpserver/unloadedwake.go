@@ -4,7 +4,9 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"runtime"
 	"slices"
+	"sync"
 	"time"
 
 	"github.com/ericfitz/agentbus/internal/bus"
@@ -28,6 +30,13 @@ func defaultUnloadedTiming() unloadedTiming {
 	}
 }
 
+// unloadedProbeRetry is how long a process whose probes failed waits before it
+// probes again; it does not compete for the lease meanwhile (builder's call 5).
+const unloadedProbeRetry = 60 * time.Second
+
+// unloadedTimingFor is a seam: tests shorten the loop's Poll.
+var unloadedTimingFor = defaultUnloadedTiming
+
 // offRejectedUnloaded is the reason the waker turns itself off on exit 2.
 const offRejectedUnloaded = "codex queue rejected the arguments"
 
@@ -46,6 +55,135 @@ type unloadedWaker struct {
 	// flags marks log keys already logged, so a state logs once until it
 	// changes (the bridge's set/clear pattern).
 	flags map[string]bool
+
+	// Loop state, used by tick only: whether the probes passed, when to
+	// probe next, whether this process held the lease at the last tick, and
+	// whether the waker has ended for this process.
+	probed    bool
+	nextProbe time.Time
+	holding   bool
+	ended     string
+}
+
+func newUnloadedWaker(b *bus.Bus, cfg config.Config, log *slog.Logger, t unloadedTiming) *unloadedWaker {
+	return &unloadedWaker{b: b, cfg: cfg, log: log, t: t, table: procs.System, sleep: sleepCtx, flags: map[string]bool{}}
+}
+
+func sleepCtx(ctx context.Context, d time.Duration) error {
+	tm := time.NewTimer(d)
+	defer tm.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-tm.C:
+		return nil
+	}
+}
+
+// StartUnloadedWaker starts the waker for this process and returns a func that
+// cancels it, waits for it (a running codex queue is killed) and releases the
+// lease. It starts nothing, and the func does nothing, when codex_wake or
+// codex_wake_unloaded is false or on Windows. The config is read once, here.
+func StartUnloadedWaker(ctx context.Context, b *bus.Bus, cfg config.Config, log *slog.Logger) (stop func()) {
+	if !cfg.CodexWake || !cfg.CodexWakeUnloaded || wakeGOOS == "windows" || runtime.GOOS == "windows" {
+		return func() {}
+	}
+	if log == nil {
+		log = slog.New(slog.DiscardHandler)
+	}
+	ctx, cancel := context.WithCancel(ctx)
+	w := newUnloadedWaker(b, cfg, log, unloadedTimingFor())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for {
+			if w.tick(ctx) != "" {
+				return
+			}
+			if sleepCtx(ctx, w.t.Poll) != nil {
+				return
+			}
+		}
+	}()
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			cancel()
+			<-done
+			b.ReleaseCodexWakeLease()
+		})
+	}
+}
+
+// probe runs the socket lookup and the codex lookup once. It returns the
+// reason for a failure, or "" and sets socket and q.
+func (w *unloadedWaker) probe(ctx context.Context) string {
+	sock, err := wakeSocketPath(ctx)
+	if err != nil {
+		w.log.Debug("codex unloaded wake: socket lookup failed", "err", err)
+		return "no daemon socket"
+	}
+	q, err := wakeFindCodex(ctx)
+	if err != nil {
+		w.log.Debug("codex unloaded wake: codex lookup failed", "err", err)
+		switch {
+		case errors.Is(err, codexwake.ErrCodexNotFound):
+			return "codex not found"
+		case errors.Is(err, codexwake.ErrQueueUnsupported):
+			return "codex queue not supported"
+		}
+		return "codex lookup failed"
+	}
+	w.socket, w.q = sock, q
+	return ""
+}
+
+// tick is one iteration: probes, lease, pass. A non-empty off means the waker
+// has ended for this process; the lease is released.
+func (w *unloadedWaker) tick(ctx context.Context) (off string) {
+	if w.ended != "" {
+		return w.ended
+	}
+	if ctx.Err() != nil {
+		return ""
+	}
+	if !w.probed {
+		now := w.b.Now()
+		if now.Before(w.nextProbe) {
+			return ""
+		}
+		reason := w.probe(ctx)
+		if ctx.Err() != nil {
+			return ""
+		}
+		if reason != "" {
+			w.nextProbe = now.Add(unloadedProbeRetry)
+			if w.set("probe:" + reason) {
+				w.log.Info("codex unloaded wake off", "reason", reason)
+			}
+			return ""
+		}
+		w.probed = true
+	}
+	hold := w.b.TakeCodexWakeLease()
+	if hold != w.holding {
+		w.holding = hold
+		if hold {
+			w.log.Info("codex unloaded wake: this process holds the lease")
+		} else {
+			w.log.Info("codex unloaded wake: another process holds the lease")
+		}
+	}
+	if !hold {
+		return ""
+	}
+	_, off = w.pass(ctx, w.b.TakeCodexWakeLease)
+	if off != "" {
+		w.log.Info("codex unloaded wake off", "reason", off)
+		w.b.ReleaseCodexWakeLease()
+		w.ended = off
+	}
+	return off
 }
 
 func (w *unloadedWaker) set(k string) bool {

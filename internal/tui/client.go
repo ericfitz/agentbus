@@ -24,6 +24,8 @@ type client struct {
 	wg         *sync.WaitGroup
 	mu         sync.Mutex
 	subscribed map[string]bool
+	// stopWaker stops the outliving Codex waker (#82); a no-op when it is off.
+	stopWaker func()
 	// ticking is false when this TUI cannot embed (endpoint set, no key), so
 	// it does not compete for the maintenance lease; the health page says so.
 	ticking bool
@@ -51,6 +53,8 @@ func newClient(cfg config.Config, name string, log *slog.Logger) (*client, error
 	ctx, cancel := context.WithCancel(context.Background())
 	c := &client{b: b, cfg: cfg, as: reg.Sender, ctx: ctx, cancel: cancel, subscribed: map[string]bool{}, ticking: tick}
 	c.wg = mcpserver.StartBackgroundLoops(ctx, b, cfg, log, 10*time.Second, tick)
+	// A TUI with no embedding key still competes for the codex-wake lease.
+	c.stopWaker = mcpserver.StartUnloadedWaker(ctx, b, cfg, log)
 	chans, err := b.ListChannels(c.as)
 	if err != nil {
 		_ = c.close()
@@ -181,6 +185,9 @@ func (c *client) receiveLoop(send func(tea.Msg)) {
 // the same order as mcpserver.Run, so no loop runs against a closed bus.
 func (c *client) close() error {
 	c.cancel()
+	if c.stopWaker != nil {
+		c.stopWaker() // kills a running codex queue and releases the lease
+	}
 	c.wg.Wait()
 	// Quitting frees the TUI's name at once rather than after the expiry.
 	endErr := c.b.EndSessions()

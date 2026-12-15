@@ -581,3 +581,36 @@ func TestCleanShutdownFreesNameImmediately(t *testing.T) {
 		})
 	}
 }
+
+// TestUnloadedWakeStartsAndStopsInTheServer: with codex_wake_unloaded on and
+// no codex or daemon to be found, the real server starts, probes once, logs
+// why it stays off, and stops cleanly.
+func TestUnloadedWakeStartsAndStopsInTheServer(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the waker never runs on Windows")
+	}
+	t.Setenv("PATH", t.TempDir())
+	t.Setenv("CODEX_HOME", t.TempDir())
+	dir := t.TempDir()
+	writeConfig(t, dir, `{"codex_wake_unloaded": true}`)
+	p := spawn(t, dir)
+	logPath := filepath.Join(dir, "agentbus.log")
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		body, _ := os.ReadFile(logPath)
+		if strings.Contains(string(body), "codex unloaded wake off") && strings.Contains(string(body), "no daemon socket") {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("no probe line in the log:\n%s", body)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	p.close(t)
+	if p.cmd.ProcessState == nil {
+		_ = p.cmd.Wait()
+	}
+	if s := p.stderr.String(); strings.Contains(s, "panic") {
+		t.Fatalf("stderr:\n%s", s)
+	}
+}

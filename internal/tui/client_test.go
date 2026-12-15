@@ -273,3 +273,41 @@ func TestAutomaticSubscribeOutlastsActionWait(t *testing.T) {
 		t.Fatal("dev is not subscribed after the resubscribe")
 	}
 }
+
+func TestTUIClientStartsAndStopsTheUnloadedWaker(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		ticking bool
+		mod     func(*config.Config)
+	}{
+		{"embedding off", true, func(*config.Config) {}},
+		{"endpoint without key", false, func(c *config.Config) {
+			c.EmbeddingEndpoint = "http://127.0.0.1:1/v1/embeddings"
+			c.EmbeddingModel = "m"
+			c.EmbeddingAPIKeyEnv = "AGENTBUS_TEST_NO_SUCH_KEY"
+			c.EmbeddingAPIKeyFile = ""
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("PATH", t.TempDir())
+			t.Setenv("CODEX_HOME", t.TempDir())
+			cfg := testConfig(t)
+			cfg.CodexWakeUnloaded = true
+			tc.mod(&cfg)
+			c, err := newClient(cfg, "eric", discardLog())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if c.ticking != tc.ticking {
+				t.Fatalf("ticking = %v", c.ticking)
+			}
+			time.Sleep(200 * time.Millisecond) // the waker's first tick (no socket)
+			if c.b.HoldsCodexWakeLease() {
+				t.Fatal("a TUI with nothing to probe holds the codex-wake lease")
+			}
+			if err := c.close(); err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+}

@@ -2,10 +2,12 @@ package mcpserver
 
 import (
 	"context"
+	"errors"
 	"io"
 	"log/slog"
 	"path/filepath"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -13,6 +15,7 @@ import (
 
 	"github.com/ericfitz/agentbus/internal/bus"
 	"github.com/ericfitz/agentbus/internal/codexwake"
+	"github.com/ericfitz/agentbus/internal/codexwake/fakecodex"
 	"github.com/ericfitz/agentbus/internal/codexwake/fakedaemon"
 	"github.com/ericfitz/agentbus/internal/config"
 	"github.com/ericfitz/agentbus/internal/procs"
@@ -835,5 +838,452 @@ func TestUnloadedUnreadableDrainGivesNoCommand(t *testing.T) {
 	e.mustPass(0)
 	if e.q.count() != 0 || e.d.Connections() != 0 {
 		t.Fatalf("calls %d, conns %d", e.q.count(), e.d.Connections())
+	}
+}
+
+// ---- the loop, probes and lease (Task 7) ----
+
+// uSeams are the probe seams of one test: how often each ran, and what they
+// return.
+type uSeams struct {
+	lookups, finds   atomic.Int64
+	sockErr, findErr error
+}
+
+// seams installs the probe seams for e's daemon. With realFind the default
+// wakeFindCodex stays (the test installs fakecodex on PATH).
+func (e *uEnv) seams(realFind bool) *uSeams {
+	e.t.Helper()
+	s := &uSeams{}
+	oldGOOS, oldSock, oldFind, oldTiming := wakeGOOS, wakeSocketPath, wakeFindCodex, unloadedTimingFor
+	e.t.Cleanup(func() {
+		wakeGOOS, wakeSocketPath, wakeFindCodex, unloadedTimingFor = oldGOOS, oldSock, oldFind, oldTiming
+	})
+	wakeGOOS = "linux"
+	wakeSocketPath = func(context.Context) (string, error) {
+		s.lookups.Add(1)
+		if s.sockErr != nil {
+			return "", s.sockErr
+		}
+		return e.d.SocketPath(), nil
+	}
+	if !realFind {
+		wakeFindCodex = func(context.Context) (codexwake.Queuer, error) {
+			s.finds.Add(1)
+			if s.findErr != nil {
+				return nil, s.findErr
+			}
+			return e.q, nil
+		}
+	}
+	return s
+}
+
+// loopWaker is a waker on holder that has run no probe yet, so tick resolves
+// the socket and the Queuer through the seams.
+func (e *uEnv) loopWaker(holder *bus.Bus) *unloadedWaker {
+	w := e.waker(holder, e.w.t)
+	w.socket, w.q = "", nil
+	return w
+}
+
+func (e *uEnv) tick(w *unloadedWaker) string {
+	e.t.Helper()
+	return w.tick(context.Background())
+}
+
+func TestUnloadedOffByDefault(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		mod  func(*config.Config)
+		goos string
+	}{
+		{"default config", func(*config.Config) {}, "linux"},
+		{"codex_wake false", func(c *config.Config) { c.CodexWake = false; c.CodexWakeUnloaded = true }, "linux"},
+		{"windows", func(c *config.Config) { c.CodexWakeUnloaded = true }, "windows"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fk := fakecodex.Install(t)
+			t.Setenv("PATH", fk.Dir())
+			t.Setenv("CODEX_HOME", t.TempDir())
+			e := newUnloaded(t, nil)
+			s := e.seams(true)
+			wakeGOOS = tc.goos
+			unloadedTimingFor = func() unloadedTiming {
+				tm := defaultUnloadedTiming()
+				tm.Poll = 2 * time.Millisecond
+				return tm
+			}
+			cfg := e.cfg
+			tc.mod(&cfg)
+			e.ready()
+			stop := StartUnloadedWaker(context.Background(), e.holder, cfg, slog.New(e.logs))
+			steady(t, "nothing happening", func() bool { return s.lookups.Load() == 0 })
+			stop()
+			stop() // idempotent
+			if len(fk.Calls()) != 0 {
+				t.Fatalf("codex was called: %q", fk.Calls())
+			}
+			if e.d.Connections() != 0 {
+				t.Fatalf("daemon connections = %d", e.d.Connections())
+			}
+			if e.holder.HoldsCodexWakeLease() {
+				t.Fatal("the lease is held")
+			}
+			if e.logs.count("codex unloaded") != 0 || e.logs.all() != "" {
+				t.Fatalf("log lines:\n%s", e.logs.all())
+			}
+		})
+	}
+}
+
+func TestUnloadedProbeFailureDoesNotCompete(t *testing.T) {
+	e := newUnloaded(t, nil)
+	s := e.seams(false)
+	s.sockErr = codexwake.ErrNoSocket
+	w := e.loopWaker(e.holder)
+	if off := e.tick(w); off != "" {
+		t.Fatalf("off %q", off)
+	}
+	if e.holder.HoldsCodexWakeLease() || s.lookups.Load() != 1 || e.logs.count(`codex unloaded wake off reason="no daemon socket"`) != 1 {
+		t.Fatalf("lookups %d; logs:\n%s", s.lookups.Load(), e.logs.all())
+	}
+	e.tick(w) // the same instant: nothing probed
+	e.advance(59 * time.Second)
+	e.tick(w)
+	if s.lookups.Load() != 1 {
+		t.Fatalf("lookups = %d before the retry is due", s.lookups.Load())
+	}
+	e.advance(time.Second) // 60 s on, still no socket: one probe, no second line
+	e.tick(w)
+	if s.lookups.Load() != 2 || e.logs.count("codex unloaded wake off") != 1 {
+		t.Fatalf("lookups %d; logs:\n%s", s.lookups.Load(), e.logs.all())
+	}
+	s.sockErr = nil
+	e.advance(60 * time.Second)
+	e.tick(w)
+	if !e.holder.HoldsCodexWakeLease() {
+		t.Fatalf("not holding after the probes passed; logs:\n%s", e.logs.all())
+	}
+}
+
+func TestUnloadedProbeReasons(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		sock, find error
+		want       string
+	}{
+		{name: "no socket", sock: codexwake.ErrNoSocket, want: "no daemon socket"},
+		{name: "other socket error", sock: errors.New("boom"), want: "no daemon socket"},
+		{name: "codex missing", find: codexwake.ErrCodexNotFound, want: "codex not found"},
+		{name: "queue unsupported", find: codexwake.ErrQueueUnsupported, want: "codex queue not supported"},
+		{name: "lookup failed", find: errors.New("boom"), want: "codex lookup failed"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newUnloaded(t, nil)
+			s := e.seams(false)
+			s.sockErr, s.findErr = tc.sock, tc.find
+			w := e.loopWaker(e.holder)
+			e.tick(w)
+			if e.holder.HoldsCodexWakeLease() || e.logs.count(`codex unloaded wake off reason="`+tc.want+`"`) != 1 {
+				t.Fatalf("logs:\n%s", e.logs.all())
+			}
+		})
+	}
+}
+
+func TestUnloadedOneDMOneCommandFourArguments(t *testing.T) {
+	fk := fakecodex.Install(t)
+	t.Setenv("PATH", fk.Dir())
+	t.Setenv("CODEX_HOME", t.TempDir())
+	e := newUnloaded(t, nil)
+	e.seams(true)
+	e.ready()
+	w := e.loopWaker(e.holder)
+	queued := func() [][]string {
+		var out [][]string
+		for _, c := range fk.Calls() {
+			if len(c) > 1 && c[0] == "queue" && c[1] != "--help" {
+				out = append(out, c)
+			}
+		}
+		return out
+	}
+	if off := e.tick(w); off != "" {
+		t.Fatalf("off %q; logs:\n%s", off, e.logs.all())
+	}
+	want := []string{"queue", "--thread=" + wakeKey1, "--message=" + uWake, "--resume"}
+	if got := queued(); len(got) != 1 || strings.Join(got[0], "\x00") != strings.Join(want, "\x00") {
+		t.Fatalf("queue calls = %q, want one of %q", got, want)
+	}
+	e.advance(60 * time.Second) // inside the grace
+	e.tick(w)
+	if len(queued()) != 1 {
+		t.Fatalf("a tick inside the grace ran a command: %q", queued())
+	}
+}
+
+func TestUnloadedTwoProcessesOneCommand(t *testing.T) {
+	e := newUnloaded(t, nil)
+	e.seams(false)
+	e.ready()
+	a, b := e.loopWaker(e.holder), e.loopWaker(e.open())
+	e.tick(a)
+	e.tick(b)
+	e.tick(a)
+	e.tick(b)
+	if e.q.count() != 1 {
+		t.Fatalf("commands = %d, want 1; logs:\n%s", e.q.count(), e.logs.all())
+	}
+	if !a.b.HoldsCodexWakeLease() || b.b.HoldsCodexWakeLease() {
+		t.Fatal("exactly the first process must hold the lease")
+	}
+}
+
+func TestUnloadedRacingClaimsOneCommand(t *testing.T) {
+	e := newUnloaded(t, func(tm *unloadedTiming) { tm.MaxHeadless, tm.MaxUnanswered = 1000, 1000 })
+	e.ready()
+	a, b := e.waker(e.holder, e.w.t), e.waker(e.open(), e.w.t)
+	always := func() bool { return true }
+	for round := 1; round <= 20; round++ {
+		var wg sync.WaitGroup
+		for _, w := range []*unloadedWaker{a, b} {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				if _, off := w.pass(context.Background(), always); off != "" {
+					t.Errorf("off %q", off)
+				}
+			}()
+		}
+		wg.Wait()
+		if e.q.count() != round {
+			t.Fatalf("round %d: commands = %d", round, e.q.count())
+		}
+		e.advance(e.w.t.Grace + time.Second)
+	}
+}
+
+func TestUnloadedTakeoverAfterHolderDies(t *testing.T) {
+	e := newUnloaded(t, nil)
+	e.seams(false)
+	a, b := e.loopWaker(e.holder), e.loopWaker(e.open())
+	e.tick(a) // A holds the lease, nothing to wake yet
+	if !e.holder.HoldsCodexWakeLease() {
+		t.Fatal("A must hold")
+	}
+	e.ready()
+	// A's claim counted, its command never ran, and it never ticks again.
+	if ok, err := e.holder.ClaimCodexWake(e.samRow(), 3, 3); err != nil || !ok {
+		t.Fatalf("claim: %v %v", ok, err)
+	}
+	e.tick(b)
+	if e.q.count() != 0 || b.b.HoldsCodexWakeLease() {
+		t.Fatalf("B acted while A's lease was live: %d commands", e.q.count())
+	}
+	e.advance(151 * time.Second)
+	e.tick(b)
+	if !b.b.HoldsCodexWakeLease() || e.q.count() != 1 {
+		t.Fatalf("B holds %v, commands %d; logs:\n%s", b.b.HoldsCodexWakeLease(), e.q.count(), e.logs.all())
+	}
+}
+
+func TestUnloadedCleanStopReleases(t *testing.T) {
+	e := newUnloaded(t, nil)
+	e.seams(false)
+	unloadedTimingFor = func() unloadedTiming {
+		tm := defaultUnloadedTiming()
+		tm.Poll = 5 * time.Millisecond
+		return tm
+	}
+	cfg := e.cfg
+	cfg.CodexWakeUnloaded = true
+	stop := StartUnloadedWaker(context.Background(), e.holder, cfg, slog.New(e.logs))
+	eventually(t, "A to hold the lease", e.holder.HoldsCodexWakeLease)
+	b := e.loopWaker(e.open())
+	e.tick(b)
+	if b.b.HoldsCodexWakeLease() {
+		t.Fatal("B holds while A runs")
+	}
+	stop()
+	if e.holder.HoldsCodexWakeLease() {
+		t.Fatal("stop left the lease")
+	}
+	e.tick(b)
+	if !b.b.HoldsCodexWakeLease() {
+		t.Fatal("B did not take the released lease")
+	}
+}
+
+func TestUnloadedNewerBuildTakesLease(t *testing.T) {
+	e := newUnloaded(t, nil)
+	e.seams(false)
+	e.holder.SetLeaseIdentity(bus.LeaseKindMCP, "1.23.0")
+	nb := e.open()
+	nb.SetLeaseIdentity(bus.LeaseKindMCP, "1.24.0")
+	a, b := e.loopWaker(e.holder), e.loopWaker(nb)
+	e.tick(a)
+	e.tick(b)
+	if !nb.HoldsCodexWakeLease() || e.holder.HoldsCodexWakeLease() {
+		t.Fatal("the newer build must take the lease")
+	}
+	e.ready()
+	e.tick(a)
+	if e.q.count() != 0 || e.logs.count("another process holds the lease") != 1 {
+		t.Fatalf("the older build acted: %d commands; logs:\n%s", e.q.count(), e.logs.all())
+	}
+	e.tick(b)
+	if e.q.count() != 1 {
+		t.Fatalf("commands = %d", e.q.count())
+	}
+}
+
+func TestUnloadedTUIOutranksEqualMCP(t *testing.T) {
+	e := newUnloaded(t, nil)
+	e.seams(false)
+	e.holder.SetLeaseIdentity(bus.LeaseKindMCP, "1.23.0")
+	tui := e.open()
+	tui.SetLeaseIdentity(bus.LeaseKindTUI, "1.23.0")
+	a, b := e.loopWaker(e.holder), e.loopWaker(tui)
+	e.tick(a)
+	e.tick(b)
+	if !tui.HoldsCodexWakeLease() || e.holder.HoldsCodexWakeLease() {
+		t.Fatal("the TUI must outrank an equal MCP")
+	}
+	e.tick(a)
+	if e.holder.HoldsCodexWakeLease() {
+		t.Fatal("the MCP took it back")
+	}
+}
+
+func TestUnloadedStepsBackWhenAgentRegisters(t *testing.T) {
+	e := newUnloaded(t, nil)
+	e.seams(false)
+	w := e.loopWaker(e.holder)
+	var sam2 *uTarget
+	// The command's effect: the agent registers on a new handle and the
+	// thread loads, idle (the reload).
+	e.q.fn = func(int) (codexwake.Result, error) {
+		sam2 = &uTarget{name: "Sam", key: wakeKey1, b: e.open()}
+		sam2.b.SetHarness(procs.Ref{Pid: 500, Start: 50})
+		e.register(sam2, wakeKey1)
+		e.d.AddThread(wakeKey1, "idle")
+		return codexwake.Result{Outcome: codexwake.OutcomeQueued, Confirmed: true}, nil
+	}
+	e.ready()
+	e.tick(w)
+	if e.q.count() != 1 {
+		t.Fatalf("commands = %d; logs:\n%s", e.q.count(), e.logs.all())
+	}
+	e.advance(91 * time.Second)
+	e.dm("Sam")
+	e.tick(w)
+	if e.q.count() != 1 {
+		t.Fatalf("a registered agent was woken again (%d commands)", e.q.count())
+	}
+	// Session ends and the agent received once: a DM wakes again. The fn
+	// re-registers each time, so each later fire is again followed by a quit.
+	round := func(want int) {
+		t.Helper()
+		e.quitTarget(sam2)
+		if err := e.holder.NoteCodexWakeReceive("Sam"); err != nil {
+			t.Fatal(err)
+		}
+		e.advance(91 * time.Second)
+		e.tick(w)
+		if e.q.count() != want {
+			t.Fatalf("commands = %d, want %d; row %+v; logs:\n%s", e.q.count(), want, e.samRow(), e.logs.all())
+		}
+	}
+	round(2)
+	round(3)
+	if r := e.samRow(); r.HeadlessWakes != 3 {
+		t.Fatalf("row %+v", r)
+	}
+	round(3) // three wakes in all: the headless cap holds
+	if e.logs.count("waiting for a person to prompt the thread") != 1 {
+		t.Fatalf("logs:\n%s", e.logs.all())
+	}
+	// A person prompts the thread (the marker) and quits: the cap lifts.
+	if err := sam2.b.NoteHumanTurn("Sam"); err != nil {
+		t.Fatal(err)
+	}
+	e.quitTarget(sam2)
+	e.advance(91 * time.Second)
+	e.tick(w)
+	if e.q.count() != 4 {
+		t.Fatalf("commands = %d, want 4 after a human turn", e.q.count())
+	}
+}
+
+// uBlockQ blocks in Queue until its context ends.
+type uBlockQ struct {
+	entered chan struct{}
+	ctxDone atomic.Bool
+	once    sync.Once
+}
+
+func (q *uBlockQ) Queue(ctx context.Context, _, _ string) (codexwake.Result, error) {
+	q.once.Do(func() { close(q.entered) })
+	<-ctx.Done()
+	q.ctxDone.Store(true)
+	return codexwake.Result{}, ctx.Err()
+}
+
+func TestUnloadedStopKillsCommand(t *testing.T) {
+	e := newUnloaded(t, nil)
+	e.seams(false)
+	q := &uBlockQ{entered: make(chan struct{})}
+	wakeFindCodex = func(context.Context) (codexwake.Queuer, error) { return q, nil }
+	unloadedTimingFor = func() unloadedTiming {
+		tm := defaultUnloadedTiming()
+		tm.Poll, tm.Settle = 5*time.Millisecond, time.Millisecond
+		return tm
+	}
+	e.ready()
+	cfg := e.cfg
+	cfg.CodexWakeUnloaded = true
+	stop := StartUnloadedWaker(context.Background(), e.holder, cfg, slog.New(e.logs))
+	select {
+	case <-q.entered:
+	case <-time.After(5 * time.Second):
+		t.Fatalf("the command never started; logs:\n%s", e.logs.all())
+	}
+	done := make(chan struct{})
+	go func() { stop(); close(done) }()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("stop did not return")
+	}
+	if !q.ctxDone.Load() {
+		t.Fatal("the command did not see its context end")
+	}
+	if e.holder.HoldsCodexWakeLease() {
+		t.Fatal("the lease is still held")
+	}
+}
+
+func TestUnloadedRejectedStopsCompeting(t *testing.T) {
+	e := newUnloaded(t, nil)
+	s := e.seams(false)
+	e.q.fn = func(int) (codexwake.Result, error) {
+		return codexwake.Result{Outcome: codexwake.OutcomeRejected, ExitCode: 2}, nil
+	}
+	e.ready()
+	w := e.loopWaker(e.holder)
+	if off := e.tick(w); off != offRejectedUnloaded {
+		t.Fatalf("off = %q", off)
+	}
+	if e.holder.HoldsCodexWakeLease() {
+		t.Fatal("the lease is still held")
+	}
+	e.advance(time.Hour)
+	e.q.fn = nil // a process that takes over is not rejected
+	if off := e.tick(w); off != offRejectedUnloaded || s.lookups.Load() != 1 || e.q.count() != 1 {
+		t.Fatalf("a stopped waker kept going: off %q, lookups %d, commands %d", off, s.lookups.Load(), e.q.count())
+	}
+	if other := e.loopWaker(e.open()); e.tick(other) != "" || !other.b.HoldsCodexWakeLease() {
+		t.Fatal("another process must be able to take the lease")
 	}
 }

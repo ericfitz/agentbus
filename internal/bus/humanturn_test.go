@@ -3,7 +3,10 @@ package bus
 import (
 	"os"
 	"path/filepath"
+	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 )
 
 func TestHumanTurnTakeOnce(t *testing.T) {
@@ -104,5 +107,70 @@ func TestNoteHumanTurnSurvivesResetOfItsDirectory(t *testing.T) {
 	b.afterMarkerDir = func() { _ = os.RemoveAll(b.humanTurnDir()) }
 	if err := b.NoteHumanTurn("Sam"); err == nil {
 		t.Error("NoteHumanTurn succeeded with the directory removed twice")
+	}
+}
+
+func TestNoteHumanTurnRefreshesMtime(t *testing.T) {
+	b := newTestBus(t)
+	t1 := time.Date(2026, 12, 15, 10, 0, 0, 0, time.UTC)
+	t2 := t1.Add(time.Hour)
+	b.Now = func() time.Time { return t1 }
+	if err := b.NoteHumanTurn("Sam"); err != nil {
+		t.Fatal(err)
+	}
+	b.Now = func() time.Time { return t2 }
+	if err := b.NoteHumanTurn("Sam"); err != nil {
+		t.Fatal(err)
+	}
+	at, ok := b.TakeHumanTurnAt("Sam")
+	if !ok || at.Unix() != t2.Unix() {
+		t.Fatalf("TakeHumanTurnAt = %v, %v; want %v, true", at, ok, t2)
+	}
+	if _, ok := b.TakeHumanTurnAt("Sam"); ok {
+		t.Fatal("second take must not succeed")
+	}
+}
+
+func TestTakeHumanTurnAtSingleWinner(t *testing.T) {
+	b := newTestBus(t)
+	if err := b.NoteHumanTurn("Sam"); err != nil {
+		t.Fatal(err)
+	}
+	var wins atomic.Int32
+	var wg sync.WaitGroup
+	for i := 0; i < 8; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if _, ok := b.TakeHumanTurnAt("Sam"); ok {
+				wins.Add(1)
+			}
+		}()
+	}
+	wg.Wait()
+	if wins.Load() != 1 {
+		t.Fatalf("%d winners, want 1", wins.Load())
+	}
+}
+
+func TestTakeHumanTurnAtRejectsBadName(t *testing.T) {
+	b := newTestBus(t)
+	if at, ok := b.TakeHumanTurnAt("Sam/sub"); ok || !at.IsZero() {
+		t.Fatalf("TakeHumanTurnAt(bad) = %v, %v", at, ok)
+	}
+}
+
+// A take leaves nothing behind in the marker directory.
+func TestTakeHumanTurnAtLeavesNoClaimFile(t *testing.T) {
+	b := newTestBus(t)
+	if err := b.NoteHumanTurn("Sam"); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := b.TakeHumanTurnAt("Sam"); !ok {
+		t.Fatal("take failed")
+	}
+	left, err := os.ReadDir(b.humanTurnDir())
+	if err != nil || len(left) != 0 {
+		t.Fatalf("leftovers %v, err %v", left, err)
 	}
 }

@@ -165,6 +165,16 @@ func (b *Bus) Tick(ctx context.Context) {
 					[]any{now - int64(b.cfg.CursorIdleHours)*3_600_000})
 			})
 		}},
+		// A wake target (ADR 0039) is valid only while a binding maps its
+		// thread to its sender; a build older than schema 18 renames and
+		// prunes without touching the table, so this makes such rows go.
+		{"codex wake targets", func() error {
+			return b.loopChunks(tickCtx, func() (int, error) {
+				return b.deleteChunk("codex_wake_targets",
+					"NOT EXISTS (SELECT 1 FROM session_bindings sb WHERE sb.session_key = codex_wake_targets.thread_id AND sb.sender = codex_wake_targets.sender)",
+					nil)
+			})
+		}},
 		// After "stale sessions" so an owner whose session just expired
 		// counts as dead in the same tick.
 		{"abandoned tasks", func() error { return b.reclaimAllAbandonedTasks(tickCtx) }},

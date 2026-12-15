@@ -2,9 +2,12 @@ package bus
 
 import (
 	"errors"
+	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
+	"sync/atomic"
+	"time"
 )
 
 // Human-turn markers (#84): the file <data dir>/humanturn/<encoded identity>.
@@ -22,7 +25,8 @@ func (b *Bus) humanTurnPath(as string) (string, error) {
 }
 
 // NoteHumanTurn records that a person prompted as. Noting twice leaves one
-// marker.
+// marker; each note sets its mtime to now, which TakeHumanTurnAt reports as
+// the time of the person's latest prompt.
 func (b *Bus) NoteHumanTurn(as string) error {
 	path, err := b.humanTurnPath(as)
 	if err != nil {
@@ -45,6 +49,11 @@ func (b *Bus) NoteHumanTurn(as string) error {
 	if err := f.Close(); err != nil {
 		return internal(err)
 	}
+	now := b.Now()
+	// A Reset that removes the marker now has cleared it; nothing to stamp.
+	if err := os.Chtimes(path, now, now); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return internal(err)
+	}
 	return nil
 }
 
@@ -63,11 +72,34 @@ func (b *Bus) mkMarkerDir(dir string) error {
 // TakeHumanTurn consumes as's marker. It is true only for the caller whose
 // os.Remove removed the file, so overlapping takers see at most one true.
 func (b *Bus) TakeHumanTurn(as string) bool {
+	_, ok := b.TakeHumanTurnAt(as)
+	return ok
+}
+
+// takeSeq makes each take's claim name unique within this process.
+var takeSeq atomic.Uint64
+
+// TakeHumanTurnAt is TakeHumanTurn plus the marker's mtime (the latest note).
+// ok is true only for the caller that claimed the marker. The claim is a
+// rename to a name unique to the caller, not a bare os.Remove: on APFS
+// several overlapping unlinks of one path can all report success, while
+// exactly one rename of it does. The claimed file is then statted for its
+// mtime (now when that fails) and removed.
+func (b *Bus) TakeHumanTurnAt(as string) (at time.Time, ok bool) {
 	path, err := b.humanTurnPath(as)
 	if err != nil {
-		return false
+		return time.Time{}, false
 	}
-	return os.Remove(path) == nil
+	claimed := fmt.Sprintf("%s.take-%d-%d", path, os.Getpid(), takeSeq.Add(1))
+	if os.Rename(path, claimed) != nil {
+		return time.Time{}, false
+	}
+	at = b.Now()
+	if fi, err := os.Stat(claimed); err == nil {
+		at = fi.ModTime()
+	}
+	_ = os.Remove(claimed)
+	return at, true
 }
 
 // clearHumanTurns removes every marker (Reset).

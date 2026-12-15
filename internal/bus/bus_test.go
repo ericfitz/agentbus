@@ -487,12 +487,16 @@ func TestWritersRefuseWhenIncompatible(t *testing.T) {
 	}
 	before := count()
 	calls := map[string]func() error{
-		"EnsureChannel":     func() error { return b.EnsureChannel("fresh", "ordinary") },
-		"DeleteChannel":     func() error { _, err := b.DeleteChannel("dev", ""); return err },
-		"RenameChannel":     func() error { return b.RenameChannel("dev", "dev2") },
-		"SetStatusFor":      func() error { _, err := b.SetStatusFor("Sam", "t", "text", ""); return err },
-		"TouchMemoryAccess": func() error { return b.TouchMemoryAccess([]int64{1, 2}) },
-		"EndSessions":       func() error { return b.EndSessions() },
+		"EnsureChannel":        func() error { return b.EnsureChannel("fresh", "ordinary") },
+		"DeleteChannel":        func() error { _, err := b.DeleteChannel("dev", ""); return err },
+		"RenameChannel":        func() error { return b.RenameChannel("dev", "dev2") },
+		"SetStatusFor":         func() error { _, err := b.SetStatusFor("Sam", "t", "text", ""); return err },
+		"TouchMemoryAccess":    func() error { return b.TouchMemoryAccess([]int64{1, 2}) },
+		"EndSessions":          func() error { return b.EndSessions() },
+		"ArmCodexWakeTarget":   func() error { return b.ArmCodexWakeTarget("Sam", "K1", "/s") },
+		"CountCodexBridgeWake": func() error { return b.CountCodexBridgeWake("Sam") },
+		"NoteCodexWakeReceive": func() error { return b.NoteCodexWakeReceive("Sam") },
+		"DropCodexWakeTarget":  func() error { return b.DropCodexWakeTarget("Sam") },
 	}
 	for name, call := range calls {
 		if err := call(); !errors.Is(err, ErrRestartRequired) {

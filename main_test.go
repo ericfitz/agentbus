@@ -1325,7 +1325,9 @@ func TestNoTerminalQueryInTUI(t *testing.T) {
 	default:
 		t.Skipf("script syntax unknown on %s", runtime.GOOS)
 	}
-	ownProcessGroup(cmd) // the failure path kills script; the TUI ends when script's pty closes (darwin gives it a group of its own)
+	// The failure path kills script; the TUI ends when script's pty closes
+	// (on darwin it has a group of its own, so killGroup misses it).
+	ownProcessGroup(cmd)
 	home := t.TempDir()
 	var env []string
 	for _, e := range os.Environ() {

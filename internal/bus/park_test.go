@@ -262,3 +262,28 @@ func TestParkSurvivesResetOfItsDirectory(t *testing.T) {
 		t.Error("Park succeeded with the directory removed twice")
 	}
 }
+
+// Reset removes park/ between Park's CreateTemp and its Rename: Park makes
+// the directory again once, redoes the write and succeeds.
+func TestParkSurvivesResetBetweenTempAndRename(t *testing.T) {
+	b := newTestBus(t)
+	calls := 0
+	b.afterParkTemp = func() {
+		calls++
+		if calls == 1 {
+			if err := os.RemoveAll(b.parkDir()); err != nil {
+				t.Error(err)
+			}
+		}
+	}
+	if err := b.Park("Sam"); err != nil {
+		t.Fatalf("Park after a racing Reset = %v, want nil", err)
+	}
+	if got := parkFiles(t, b); len(got) != 1 {
+		t.Errorf("park files = %v, want one", got)
+	}
+	b.afterParkTemp = func() { _ = os.RemoveAll(b.parkDir()) }
+	if err := b.Park("Pat"); err == nil {
+		t.Error("Park succeeded with the directory removed on both attempts")
+	}
+}

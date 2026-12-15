@@ -207,6 +207,7 @@ func TestDrainControlRejectsUnknownPhase(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	defer func() { _ = conn.Close() }()
 	for _, q := range []string{
 		"PRAGMA ignore_check_constraints=1",
 		"UPDATE upgrade_drain SET phase='bogus' WHERE id=1",

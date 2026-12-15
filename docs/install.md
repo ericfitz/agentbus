@@ -821,8 +821,8 @@ level when a typed prompt ends it. When the bridge does not run, the message
 | `codex lookup failed` | looking for `codex` failed some other way (a warning has the error) |
 | `codex queue rejected the arguments` | `codex queue` exited 2; Codex changed its command line |
 
-**Checking the cap by hand.** The cap has not been checked against a real
-Codex TUI yet; these steps do that.
+**Checking the cap by hand.** These steps check the cap against a real Codex
+TUI (they passed on 2026-12-15, #86).
 
 1. With an idle registered Codex agent, type a prompt that needs no tool. A
    file named for the agent (the lower-case base32 of its name) appears in

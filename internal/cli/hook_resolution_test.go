@@ -137,3 +137,45 @@ func TestHookSessionIdentityKeepsKeylessFallback(t *testing.T) {
 		t.Fatalf("keyed row: got %q, want empty", got)
 	}
 }
+
+// #98: a person types into a resumed Codex thread before its agent registers
+// again. The thread's own row has lapsed; its session_bindings row still names
+// it. The hook's harness is the Codex daemon, which another keyed agent also
+// holds. The hook must resolve the bound name, so UnparkHook records the human
+// turn for it (and the closed-thread waker's headless count can restart).
+func TestHookSessionIdentityUsesBindingOfLapsedKey(t *testing.T) {
+	cfg, cwd, first := fallbackEnv(t) // first: live, on this process's harness
+	keyRow(t, cfg, first, "K2")       // ... and keyed, like a second Codex agent
+	const bound = "resumed"
+	if _, err := openRaw(t, cfg).Exec(`INSERT INTO session_bindings(session_key,sender,owner,binding_epoch,updated_at) VALUES('K1',?,'o',1,1)`, bound); err != nil {
+		t.Fatal(err)
+	}
+	b := peerOpen(t, cfg)
+	hi := HookInput{Cwd: cwd, SessionID: "K1", Prompt: "a person typed this"}
+	h, herr := findHarness()
+	if got := hookSessionIdentity(b, hi, h, herr, cwd, io.Discard); got != bound {
+		t.Fatalf("hookSessionIdentity = %q, want the bound name %q", got, bound)
+	}
+	UnparkHook(cfg, "", hi, cwd, io.Discard)
+	if _, ok := b.TakeHumanTurnAt(bound); !ok {
+		t.Fatalf("no human-turn marker for %q", bound)
+	}
+	if _, ok := b.TakeHumanTurnAt(first); ok {
+		t.Fatalf("human-turn marker went to the daemon's other agent %q", first)
+	}
+}
+
+// A binding whose name a live session holds under another key is not the
+// hook's: the bound name is used only while no live row holds it.
+func TestHookSessionIdentitySkipsBindingHeldElsewhere(t *testing.T) {
+	cfg, cwd, first := fallbackEnv(t)
+	keyRow(t, cfg, first, "K2")
+	if _, err := openRaw(t, cfg).Exec(`INSERT INTO session_bindings(session_key,sender,owner,binding_epoch,updated_at) VALUES('K1',?,'o',1,1)`, first); err != nil {
+		t.Fatal(err)
+	}
+	b := peerOpen(t, cfg)
+	h, herr := findHarness()
+	if got := hookSessionIdentity(b, HookInput{Cwd: cwd, SessionID: "K1"}, h, herr, cwd, io.Discard); got != "" {
+		t.Fatalf("hookSessionIdentity = %q, want empty", got)
+	}
+}

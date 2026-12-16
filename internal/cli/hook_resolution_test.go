@@ -179,3 +179,40 @@ func TestHookSessionIdentitySkipsBindingHeldElsewhere(t *testing.T) {
 		t.Fatalf("hookSessionIdentity = %q, want empty", got)
 	}
 }
+
+// #98's related risk: when the daemon's other agent is keyless, the harness
+// lookup would hand the hook that agent's name. The binding comes first.
+func TestHookSessionIdentityBindingBeatsKeylessNeighbor(t *testing.T) {
+	cfg, cwd, first := fallbackEnv(t) // first: live, keyless, on this process's harness
+	const bound = "resumed"
+	if _, err := openRaw(t, cfg).Exec(`INSERT INTO session_bindings(session_key,sender,owner,binding_epoch,updated_at) VALUES('K1',?,'o',1,1)`, bound); err != nil {
+		t.Fatal(err)
+	}
+	b := peerOpen(t, cfg)
+	hi := HookInput{Cwd: cwd, SessionID: "K1", Prompt: "a person typed this"}
+	h, herr := findHarness()
+	if got := hookSessionIdentity(b, hi, h, herr, cwd, io.Discard); got != bound {
+		t.Fatalf("hookSessionIdentity = %q, want %q (not the keyless neighbor %q)", got, bound, first)
+	}
+}
+
+// The stop hook of a resumed session that has not registered again reports
+// the bound name's waiting direct messages, as the cwd fallback already did
+// for a cwd-named session; receive restores the lapsed row.
+func TestStopHookReportsBoundNameOfLapsedKey(t *testing.T) {
+	cfg, cwd, first := fallbackEnv(t)
+	keyRow(t, cfg, first, "K2")
+	const bound = "resumed"
+	peerBus(t, cfg, bound)
+	sendDM(t, cfg, bound)
+	raw := openRaw(t, cfg)
+	if _, err := raw.Exec(`DELETE FROM sessions WHERE sender=?`, bound); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := raw.Exec(`INSERT INTO session_bindings(session_key,sender,owner,binding_epoch,updated_at) VALUES('K1',?,'o',1,1)`, bound); err != nil {
+		t.Fatal(err)
+	}
+	if r := reasonOf(t, runHook(cfg, cwd, map[string]any{"session_id": "K1"})); !strings.Contains(r, "dm/"+bound) {
+		t.Fatalf("stop hook reason = %q, want dm/%s", r, bound)
+	}
+}

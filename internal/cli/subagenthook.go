@@ -42,8 +42,8 @@ var (
 // in Claude Code (ADR 0016). Claude subagents share the parent's MCP
 // process, so without a register of their own they act as the parent. The
 // hook cannot see the dispatch prompt, so when its session (resolved by
-// session_id first, then by the harness process for a keyless row; ADR 0035,
-// ADR 0017) is registered it prints additionalContext telling the subagent
+// session_id first, through session_bindings for a lapsed row, then by the
+// harness process for a keyless row; ADR 0035, ADR 0017) is registered it prints additionalContext telling the subagent
 // to register (with that parent and a distinct name) only if its own prompt
 // asks it to use agentbus. It fails open: any error or an unregistered
 // parent prints nothing.

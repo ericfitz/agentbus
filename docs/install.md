@@ -1214,8 +1214,9 @@ the Codex app-server daemon, after installing the build and restarting Codex.
   returns any error (a held write lock ends it that way after 3 seconds). `register`,
   any MCP tool call except `receive`, and `agentbus reset` also end a park.
 - The hooks find their session by conversation ID first (the session key
-  the SessionStart hook injects) and by harness process only for sessions
-  registered without one (ADR 0035; ADR 0017 for the harness lookup): the
+  the SessionStart hook injects; while the key's session has lapsed, the name
+  bound to the key, if no live session holds it) and by harness process only
+  for sessions registered without one (ADR 0035; ADR 0017 for the harness lookup): the
   `agentbus mcp` server records the harness (its first non-shell ancestor)
   on each session it registers, and a keyless lookup uses the live top-level
   session registered from its own harness. `agentbus wait`, `watch` and

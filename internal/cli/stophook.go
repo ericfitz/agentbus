@@ -17,7 +17,7 @@ import (
 
 // StopHook is the Stop hook `agentbus install` installs in every
 // harness (ADR 0012). When messages the session has not been handed yet are
-// waiting for the session this hook runs for (resolved by session_id first, then by the harness process for a keyless row; ADR 0035, ADR 0017), it prints
+// waiting for the session this hook runs for (resolved by session_id first, through session_bindings for a lapsed row, then by the harness process for a keyless row; ADR 0035, ADR 0017), it prints
 // {"decision":"block","reason":...} so the harness keeps the agent working;
 // otherwise it prints nothing and the agent stops. It fails open: any error
 // (no bus, not registered here, bad input) lets the agent stop. It never
@@ -61,7 +61,7 @@ func stopHook(cfg config.Config, in io.Reader, out, warn io.Writer, emit func(ou
 	defer done()
 	as := hookSessionIdentity(b, hi, h, herr, hi.Cwd, io.Discard)
 	if as == "" {
-		return // this session has not registered, and the cwd name is another's
+		return // no live row, binding or keyless harness row for this session, and the cwd name is another's
 	}
 	if reason := stopReason(b, cfg, as, true); reason != "" {
 		emit(out, reason)

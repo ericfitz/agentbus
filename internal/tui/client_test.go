@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -352,6 +353,20 @@ func TestTUIClientStartsAndStopsTheUnloadedWaker(t *testing.T) {
 			}
 			if c.ticking != tc.ticking {
 				t.Fatalf("ticking = %v", c.ticking)
+			}
+			if runtime.GOOS == "windows" {
+				// No waker on Windows (ADR 0039): the key is ignored with no
+				// log line, and close has nothing to stop (#96).
+				if c.b.HoldsCodexWakeLease() {
+					t.Fatal("a Windows TUI holds the codex-wake lease")
+				}
+				if err := c.close(); err != nil {
+					t.Fatal(err)
+				}
+				if cl.has("codex unloaded wake") {
+					t.Fatalf("the waker logged on Windows:\n%s", cl.all())
+				}
+				return
 			}
 			// The waker started (whatever ticking is) and its probe found no socket.
 			waitLog(t, cl, `codex unloaded wake off reason="no daemon socket"`)

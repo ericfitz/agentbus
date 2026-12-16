@@ -2,11 +2,9 @@ package bus
 
 import (
 	"errors"
-	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
-	"sync/atomic"
 	"time"
 )
 
@@ -70,36 +68,29 @@ func (b *Bus) mkMarkerDir(dir string) error {
 }
 
 // TakeHumanTurn consumes as's marker. It is true only for the caller whose
-// os.Remove removed the file, so overlapping takers see at most one true.
+// claimMarker claimed the file, so overlapping takers see at most one true.
 func (b *Bus) TakeHumanTurn(as string) bool {
 	_, ok := b.TakeHumanTurnAt(as)
 	return ok
 }
 
-// takeSeq makes each take's claim name unique within this process.
-var takeSeq atomic.Uint64
-
 // TakeHumanTurnAt is TakeHumanTurn plus the marker's mtime (the latest note).
-// ok is true only for the caller that claimed the marker. The claim is a
-// rename to a name unique to the caller, not a bare os.Remove: on APFS
-// several overlapping unlinks of one path can all report success, while
-// exactly one rename of it does. The claimed file is then statted for its
-// mtime (now when that fails) and removed.
+// ok is true only for the caller that claimed the marker; claimMarker (one
+// per OS) makes the claim and removes the file. When the mtime cannot be read
+// the take reports now.
 func (b *Bus) TakeHumanTurnAt(as string) (at time.Time, ok bool) {
 	path, err := b.humanTurnPath(as)
 	if err != nil {
 		return time.Time{}, false
 	}
-	claimed := fmt.Sprintf("%s.take-%d-%d", path, os.Getpid(), takeSeq.Add(1))
-	if os.Rename(path, claimed) != nil {
+	mtime, haveMtime, ok := claimMarker(path)
+	if !ok {
 		return time.Time{}, false
 	}
-	at = b.Now()
-	if fi, err := os.Stat(claimed); err == nil {
-		at = fi.ModTime()
+	if !haveMtime {
+		return b.Now(), true
 	}
-	_ = os.Remove(claimed)
-	return at, true
+	return mtime, true
 }
 
 // clearHumanTurns removes every marker (Reset).

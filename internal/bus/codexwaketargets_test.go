@@ -13,7 +13,12 @@ import (
 	"github.com/ericfitz/agentbus/internal/procs"
 )
 
-const wakeSock = "/tmp/agentbus-test/codex.sock"
+// wakeSock and newSock are absolute on every OS: "/tmp/..." has no volume, so
+// it is not absolute on Windows and ArmCodexWakeTarget refuses it there (#96).
+var (
+	wakeSock = filepath.Join(os.TempDir(), "agentbus-test", "codex.sock")
+	newSock  = filepath.Join(os.TempDir(), "agentbus-test", "new.sock")
+)
 
 // regKeyed registers name on b under key (a Codex thread id).
 func regKeyed(t *testing.T, b *Bus, name, key string) {
@@ -71,11 +76,11 @@ func TestArmTwiceKeepsCounts(t *testing.T) {
 	if _, err := b.db.Exec("UPDATE codex_wake_targets SET human_seen_at=?, headless_wakes=2, wakes_unanswered=1, failed_wakes=3, last_wake_at=777, off=1, socket_path='/old', harness_pid=99, harness_start=98 WHERE sender='Sam'", seen.UnixMilli()); err != nil {
 		t.Fatal(err)
 	}
-	if err := b.ArmCodexWakeTarget("Sam", "K1", "/new/sock"); err != nil {
+	if err := b.ArmCodexWakeTarget("Sam", "K1", newSock); err != nil {
 		t.Fatal(err)
 	}
 	tg, _ := target(t, b, "Sam")
-	want := CodexWakeTarget{Sender: "Sam", ThreadID: "K1", SocketPath: "/new/sock", Daemon: b.Harness(),
+	want := CodexWakeTarget{Sender: "Sam", ThreadID: "K1", SocketPath: newSock, Daemon: b.Harness(),
 		HumanSeenAt: seen.UnixMilli(), LastWakeAt: 777, HeadlessWakes: 2, WakesUnanswered: 1}
 	if tg != want {
 		t.Fatalf("row = %+v, want %+v", tg, want)
@@ -160,9 +165,10 @@ func TestArmRejectsBadInput(t *testing.T) {
 		"bad name":        {"Sam/sub", "K1", wakeSock},
 		"empty name":      {"", "K1", wakeSock},
 		"relative socket": {"Sam", "K1", "codex.sock"},
-		"empty socket":    {"Sam", "K1", ""},
-		"invalid key":     {"Sam", "bad key\n", wakeSock},
-		"empty key":       {"Sam", "", wakeSock},
+		"rooted, no volume on Windows, relative elsewhere": {"Sam", "K1", `\tmp\codex.sock`},
+		"empty socket": {"Sam", "K1", ""},
+		"invalid key":  {"Sam", "bad key\n", wakeSock},
+		"empty key":    {"Sam", "", wakeSock},
 	} {
 		if err := b.ArmCodexWakeTarget(args[0], args[1], args[2]); err == nil {
 			t.Errorf("%s: accepted", name)

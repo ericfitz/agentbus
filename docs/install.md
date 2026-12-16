@@ -952,7 +952,8 @@ run a command outside the workspace with no person present. Parking does not
 stop direct messages. `codex_wake: false` or leaving `codex_wake_unloaded`
 false stops this.
 
-**Checking a closed-thread wake by hand** (not yet run). Use a throwaway
+**Checking a closed-thread wake by hand** (run 2026-12-16: steps 1 to 3 and 5
+passed; in step 4 a typed prompt did not reset the 3-wake limit, #98). Use a throwaway
 Codex thread and temporary data you can discard.
 
 1. Set `codex_wake_unloaded: true`. Restart Codex and one other agentbus

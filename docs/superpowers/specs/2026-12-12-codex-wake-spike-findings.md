@@ -164,3 +164,33 @@ environment).
 - A wake can be lost when an `exec` host exits, and wakes pile up in the queue store behind an
   interrupted turn, then all run after the next human prompt.
 - Security: with `auto_review`, an unattended wake can run commands outside the sandbox.
+
+## #94 live check of the built waker (2026-12-16)
+
+Run by the agent through tmux, on a throwaway thread (`01a27f5f-...`, identity `wake94-scratch`)
+in a scratch directory. Build 1.26.0-30-g3854c48 installed as a shadow in `~/.local/bin` (ahead
+of Homebrew on the shell's and the Codex daemon's PATH), real home and database (migrated to
+schema 18). Codex CLI and daemon 0.178.0. The lease holder was the agentbus TUI of the same
+build. Times are UTC.
+
+- **Step 1-2.** With `codex_wake_unloaded: true`, a typed prompt registered the agent and the
+  bridge wrote one `codex_wake_targets` row (thread id, daemon socket, daemon pid). After the quit,
+  `codex-wake` was held by the TUI. No other identity got a row.
+- **Step 3.** A `general` message started nothing. A direct message: `codex unloaded wake
+  queued` 5 s later (exit 0, 87 ms, `confirmed`, `loaded: false`); the daemon reloaded the thread
+  as a `queue` turn, SessionStart ran, a new-build `agentbus mcp` started under the daemon
+  (`harness_pid` 40501), the agent registered with the thread id as its session key, called
+  `receive` and replied. `wakes_unanswered` stayed 0.
+- **Step 4.** Wakes 2 and 3 ran the same way, each after the thread had unloaded (session row
+  lapsed, about 85 s after the turn). Right after wake 3 the waker logged `stopped; waiting for a
+  person to prompt the thread`; a fourth direct message started nothing (`headless_wakes` 3).
+  **Failed:** after a prompt typed in `codex resume` and a quit, a direct message started no
+  wake. The UserPromptSubmit hook wrote no human-turn marker: its session row had lapsed, and the
+  hook's harness is the daemon, which another keyed Codex agent also holds, so
+  `hookSessionIdentity` resolved no name (#98). Reproduced a second time.
+- **Step 5.** Key back to false and the TUI restarted: no `codex-wake` holder, no waker log
+  lines, and a direct message started nothing (the headless count was still 3, so the key's
+  effect is shown by the missing lease and log lines, not by the missing wake).
+- An `agentbus mcp` started while the key was true keeps waking with it until it exits: the
+  throwaway thread's own `agentbus mcp` took the lease when the TUI quit, after the key was
+  already false in the file.

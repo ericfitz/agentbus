@@ -251,7 +251,7 @@ func TestUnloadedEachRuleFailingAloneGivesNoCommand(t *testing.T) {
 		}
 	}
 	handoff := func(e *uEnv, h procs.Ref) {
-		if err := e.holder.PutHookHandoff(bus.HookHandoff{SessionKey: wakeKey1, AuthorizedRoot: "/r", SuggestedName: "Sam", Harness: h}); err != nil {
+		if err := e.holder.PutHookHandoff(bus.HookHandoff{SessionKey: wakeKey1, AuthorizedRoot: e.t.TempDir(), SuggestedName: "Sam", Harness: h}); err != nil {
 			e.t.Fatal(err)
 		}
 	}
@@ -436,7 +436,7 @@ func TestUnloadedKeyThatIsNotAThreadIDGivesNoCommand(t *testing.T) {
 
 func TestUnloadedRule4Fires(t *testing.T) {
 	put := func(e *uEnv, h procs.Ref) {
-		if err := e.holder.PutHookHandoff(bus.HookHandoff{SessionKey: wakeKey1, AuthorizedRoot: "/r", SuggestedName: "Sam", Harness: h}); err != nil {
+		if err := e.holder.PutHookHandoff(bus.HookHandoff{SessionKey: wakeKey1, AuthorizedRoot: e.t.TempDir(), SuggestedName: "Sam", Harness: h}); err != nil {
 			t.Fatal(err)
 		}
 	}

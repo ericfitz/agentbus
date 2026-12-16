@@ -722,7 +722,7 @@ func TestHosted(t *testing.T) {
 			now := fixedNow(b)
 			armedEnded(t, b, "Sam", "K1")
 			if tc.handoff != nil {
-				if err := b.PutHookHandoff(HookHandoff{SessionKey: "K1", AuthorizedRoot: "/r", SuggestedName: "Sam", Harness: *tc.handoff}); err != nil {
+				if err := b.PutHookHandoff(HookHandoff{SessionKey: "K1", AuthorizedRoot: testRoot(), SuggestedName: "Sam", Harness: *tc.handoff}); err != nil {
 					t.Fatal(err)
 				}
 			}

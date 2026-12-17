@@ -188,7 +188,7 @@ func (e *embedder) scrub(s string) string {
 // without reproducing it: the redacted endpoint, model, HTTP status and a
 // bounded body excerpt (when the endpoint answered), the size of the failed
 // request and the seqs of the rows in it. Never the key or request headers.
-// A pass cancelled by its caller says nothing; one that ran out its deadline
+// A pass canceled by its caller says nothing; one that ran out its deadline
 // (a hung endpoint) is logged.
 // Repeats of the same failure are rate-limited; row ids are not part of the
 // identity, since they differ between otherwise identical passes.

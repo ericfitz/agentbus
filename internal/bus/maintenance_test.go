@@ -292,7 +292,7 @@ func TestTickCleansExpiredReceipts(t *testing.T) {
 }
 
 // T10.3: Tick derives a context bound to its deadline and passes it through
-// to embedBatch, so a hung embedding HTTP call is cancelled near the
+// to embedBatch, so a hung embedding HTTP call is canceled near the
 // deadline instead of running for up to embedRequestTimeout (30s).
 func TestTickDeadlinePropagatesToEmbedding(t *testing.T) {
 	// The handler blocks on an explicit release, not on r.Context().Done():
@@ -387,8 +387,8 @@ func TestCloseCancelsBackgroundEmbedding(t *testing.T) {
 	release := make(chan struct{})
 	var releaseOnce sync.Once
 	releaseHandler := func() { releaseOnce.Do(func() { close(release) }) }
-	cancelled := make(chan struct{})
-	var cancelledOnce sync.Once
+	canceled := make(chan struct{})
+	var canceledOnce sync.Once
 	entered := make(chan struct{})
 	var enteredOnce sync.Once
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -399,7 +399,7 @@ func TestCloseCancelsBackgroundEmbedding(t *testing.T) {
 		select {
 		case <-release:
 		case <-r.Context().Done():
-			cancelledOnce.Do(func() { close(cancelled) })
+			canceledOnce.Do(func() { close(canceled) })
 		}
 		w.WriteHeader(500)
 	}))
@@ -439,12 +439,12 @@ func TestCloseCancelsBackgroundEmbedding(t *testing.T) {
 	case <-time.After(5 * time.Second): // the request timeout is 30 s
 		t.Fatal("Close did not cancel the in-flight embedding pass")
 	}
-	// The pass was cancelled, not released; the server sees the client's
+	// The pass was canceled, not released; the server sees the client's
 	// abort a moment later.
 	select {
-	case <-cancelled:
+	case <-canceled:
 	case <-time.After(2 * time.Second):
-		t.Fatal("the in-flight request was released, not cancelled")
+		t.Fatal("the in-flight request was released, not canceled")
 	}
 }
 
@@ -1150,9 +1150,9 @@ func TestTickBackfillsZeroGraceFrom(t *testing.T) {
 	}
 }
 
-// TestMemoryHygieneStopsOnCancelledContext: a cancelled context ends the
+// TestMemoryHygieneStopsOnCanceledContext: a canceled context ends the
 // rule loops without error and without pruning (#58 item 11).
-func TestMemoryHygieneStopsOnCancelledContext(t *testing.T) {
+func TestMemoryHygieneStopsOnCanceledContext(t *testing.T) {
 	b, sam, _ := memBus(t)
 	t0 := time.Unix(1_800_000_000, 0)
 	clockAt(b, t0, 0)
@@ -1164,7 +1164,7 @@ func TestMemoryHygieneStopsOnCancelledContext(t *testing.T) {
 		t.Fatal(err)
 	}
 	if p, _ := isPruned(t, b, id); p {
-		t.Fatal("a cancelled context must not prune")
+		t.Fatal("a canceled context must not prune")
 	}
 }
 

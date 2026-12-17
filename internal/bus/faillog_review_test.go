@@ -110,7 +110,7 @@ func TestErrTextKeepsWrapperAndRedactsURL(t *testing.T) {
 	}
 }
 
-func TestEmbedFailureCancelledNotLoggedDeadlineLogged(t *testing.T) {
+func TestEmbedFailureCanceledNotLoggedDeadlineLogged(t *testing.T) {
 	b, h, _ := failingEmbedBus(t, http.StatusInternalServerError, "boom", "")
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()

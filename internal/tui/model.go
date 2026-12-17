@@ -1293,7 +1293,7 @@ func (m *Model) selectSession(i int) tea.Cmd {
 }
 
 // showSelected resets stream state for whatever selected() now points at:
-// cursor cleared, following resumed, any pending reply cancelled, the "new"
+// cursor cleared, following resumed, any pending reply canceled, the "new"
 // divider placed just before the oldest unread message loaded so far,
 // everything marked seen, and history loaded on first visit. Shared by
 // selectChannel, selectSession, and focusPane's channels/sessions targets,

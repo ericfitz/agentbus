@@ -1,6 +1,6 @@
 # A refused hook caps the upgrade drain; the floor rises to 18: design
 
-Issue: #78. Status: design, 2026-12-17. Amends ADR 0037 (rulings 16 and 17) and ADR 0039
+Issue: #78. Status: design approved by Eric in conversation, 2026-12-17. Amends ADR 0037 (rulings 16 and 17) and ADR 0039
 (the "schema 18 is additive" note). Size: a small change.
 
 ## Intent
@@ -85,7 +85,43 @@ Eric picked 1: it needs no earlier release and no wider read list.
   on a database already at schema 18 (development builds only). Windows is unaffected by the cap: the install runs
   after `final`, when the guard no longer refuses.
 
-## Tests
+## Part 2: who is told (Eric, 2026-12-17)
+
+Human decisions:
+
+5. **`general` plus a DM is the pattern for start, cancel and finish.** Start and cancel
+   already do both. Finish posts to `general` only today; it also sends each participant a DM.
+6. **A reminder at 75%.** A participant that has not replied gets one reminder DM when 75% of
+   the time from the drain's start to its deadline has passed. The reminder is a DM only.
+
+Design (agent's proposal, accepted by Eric):
+
+- **Finish.** `endFinal` sends `finishedContent` to every row of `upgrade_participants` as a
+  DM, in the transaction that posts it to `general`.
+- **Reminder.** `advanceDrain`, while the drain is draining and not yet due, sends the
+  reminder when now is at or past `started_at + 3/4 * (deadline_at - started_at)`. Recipients
+  are the participants whose state is `pending` (not ready and still live). It is sent by
+  whichever process advances the drain, as the final DMs are, so it does not depend on
+  `agentbus upgrade` staying open.
+- **Once per drain, no schema change.** Inside the reminder's transaction (which holds the
+  write lock) a participant is skipped when its DM channel already holds a coordinator
+  message with the reminder subject and a seq above its `drain_dm_seq`.
+- **Text.** Subject `Agentbus upgrade: reminder, pause and reply`; the body says how long is
+  left, that the agent will be restarted at the deadline whether or not it has replied, and
+  to reply by sending to `dm/agentbus-upgrade`. Any send to that channel already counts as
+  the reply (`noteDrainReply`), so a reply to the reminder needs no new code.
+- **With the cap.** The 75% point is computed from the deadline as it stands, so when the cap
+  or `--force` brings the deadline in past that point the reminder is due at the next check
+  (and is skipped when the drain flips to `final` in that same check).
+- **Limit.** A 1.26.0 process has no reminder and no finish DM. In the 1.26.0 to 1.27.0
+  upgrade the old processes do the sending, so both first appear when upgrading from 1.27.0.
+- **Tests.** Reminder: not before 75%; once at 75% to pending participants only (not ready,
+  not gone); a second advance and a second process send nothing more; a deadline moved in
+  makes it due; none after `final`. Finish: each participant gets the DM and `general` still
+  gets its post. Docs: `docs/install.md` upgrade section, ADR 0037, the using-agentbus skill
+  if it lists the upgrade messages, and the 1.27.0 notes.
+
+## Tests (Part 1)
 
 - `CapDeadline`: moves an earlier time in, never a later one; repeat succeeds; wrong id,
   `final` and no drain return `ErrDrainMoved`; `--force` behaves as before.
@@ -112,7 +148,7 @@ install.
 
 Names, the exact stderr wording, where the helper lives, and how the tests inject the clock.
 
-## Before the release (agent's proposal, not yet decided)
+## Before the release (agent's default; Eric has not ruled on it)
 
 Rehearse the real path in a throwaway home: a released 1.26.0 binary running a registered
 agent and an MCP server, `agentbus upgrade` started, the 1.27.0 build swapped in, a Stop hook

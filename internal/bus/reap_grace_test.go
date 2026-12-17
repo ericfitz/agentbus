@@ -7,7 +7,7 @@ import (
 	"time"
 )
 
-// clockAt pins the bus clock to a fixed millisecond instant.
+// setClockMs pins the bus clock to a fixed millisecond instant.
 func setClockMs(b *Bus, ms int64) { b.Now = func() time.Time { return time.UnixMilli(ms) } }
 
 func channelExists(t *testing.T, b *Bus, name string) bool {
@@ -42,6 +42,7 @@ func TestReapEmptyChannelsGraceBoundary(t *testing.T) {
 			want   bool
 		}{
 			{"just inside the grace", emptyChannelGrace - time.Millisecond, true},
+			{"exactly at the grace", emptyChannelGrace, true},
 			{"just past the grace", emptyChannelGrace + time.Millisecond, false},
 		} {
 			t.Run(name+"/"+tc.name, func(t *testing.T) {
@@ -95,7 +96,7 @@ func TestReapEmptyChannelsOldNonEmptyKept(t *testing.T) {
 func TestReapEmptyChannelsLogsReapedNames(t *testing.T) {
 	b, logs := newLoggedBus(t)
 	sam := reg(t, b, "Sam")
-	for _, n := range []string{"old-a", "old-b", "kept"} {
+	for _, n := range []string{"old a", "old,b", "kept"} {
 		if _, err := b.CreateChannel(sam, n, "ordinary"); err != nil {
 			t.Fatal(err)
 		}
@@ -113,7 +114,7 @@ func TestReapEmptyChannelsLogsReapedNames(t *testing.T) {
 	}
 	out := logs.String()
 	if strings.Count(out, "empty channels reaped") != 1 || !strings.Contains(out, "count=2") ||
-		!strings.Contains(out, "old-a") || !strings.Contains(out, "old-b") || strings.Contains(out, "kept") {
+		!strings.Contains(out, `\"old a\" \"old,b\"`) || strings.Contains(out, "kept") {
 		t.Fatalf("log line does not name exactly the reaped channels: %s", out)
 	}
 }

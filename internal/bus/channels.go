@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"time"
@@ -378,7 +379,7 @@ func (b *Bus) reapEmptyChannels() error {
 	}
 	if len(reaped) > 0 {
 		slices.Sort(reaped)
-		b.log.Info("empty channels reaped", "count", len(reaped), "channels", strings.Join(reaped, ","))
+		b.log.Info("empty channels reaped", "count", len(reaped), "channels", fmt.Sprintf("%q", reaped))
 	}
 	return nil
 }

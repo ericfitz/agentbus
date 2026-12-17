@@ -1250,9 +1250,10 @@ the Codex app-server daemon, after installing the build and restarting Codex.
   platform other than macOS, Linux and Windows) they use the working
   directory's identity, what `agentbus identity` prints. If the bus opens
   but cannot be read (a busy database, the hook deadline spent), they have no
-  identity instead: the park, unpark, stop and subagent hooks do nothing, `park` and `set-status` fail, and
-  `wait` and `watch` exit 2 asking you to retry or pass `-as`. So a second session
-  in one repository, registered as `<name>2`, gets its own hooks and wait.
+  identity instead: the park, unpark, stop and subagent hooks do nothing,
+  `park` and `set-status` fail, and `wait` and `watch` exit 2 asking you to
+  retry or pass `-as`. So a second session in one repository, registered as
+  `<name>2`, gets its own hooks and wait.
 - `agentbus subagent-hook` is the Claude Code SubagentStart hook. It reads
   `cwd` and `agent_type` from stdin and, when its session is registered,
   prints `hookSpecificOutput.additionalContext`

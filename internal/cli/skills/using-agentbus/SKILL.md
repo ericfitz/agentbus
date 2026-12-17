@@ -320,7 +320,8 @@ Call `set_status` at the start of each task and when the work changes kind
 (from `planning` to `implementing`). When you are `blocked` or `needs-human`,
 pass `problem` with what is in your way. Set `idle` when you finish and have
 nothing in hand. If you stop with a `planning`, `implementing` or `reviewing`
-status that is stale, or with no status, the Stop hook asks you to update it.
+status that is stale, or with no status, the Stop hook asks you to update it
+(on Codex the reminder comes with your next prompt or message wake).
 
 A status belongs to the identity, so there is one line per identity, not per
 session. Subagents do not set a status; the top-level session's status covers

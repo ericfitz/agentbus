@@ -6,6 +6,12 @@ database moves to schema 18, which adds one table and one lease row. It is
 additive: 1.26.x processes that are still running keep working, and a
 1.26.x binary still opens the database.
 
+`agentbus install` also changes Codex's Stop and UserPromptSubmit hook
+lines (they now carry `-format codex`, see #100 below). Codex asks you to
+trust a changed hook again and skips it until you do, so accept that prompt
+the next time you start Codex. Until you run `agentbus install`, the old
+lines keep working as before.
+
 ## Codex: waking a closed thread (#82), off by default
 
 With the new machine key `codex_wake_unloaded: true` (default false) in the
@@ -48,3 +54,27 @@ check.
   maintenance pass skips `VACUUM` (#85).
 - `agentbus park` survives an `agentbus reset` that runs at the same moment.
   A failed channel create in the agentbus TUI says "create" (#85).
+- Maintenance no longer deletes a channel or task list that was just
+  created. An empty channel with no live subscriber is now kept for its
+  first hour; before, a maintenance pass that ran between `create_channel`
+  and the first send or `task_create` removed it, and the next call
+  answered "does not exist" (#97).
+- A drained MCP server that cannot read the upgrade state refuses every tool
+  call except `receive` with a retryable error. It used to let the call
+  through (#91).
+- When the bus opens but cannot be read (a busy database, the hook deadline
+  spent), a session that has not passed `-as` has no identity: the park,
+  unpark, stop and subagent hooks do nothing, `park` and `set-status` fail,
+  and `wait` and `watch` exit 2 asking you to retry or pass `-as`. Before,
+  they fell back to the working directory's name, which could be another
+  session's (#90).
+- On Codex, the Stop hook no longer blocks for the status reminder alone,
+  which made Codex repeat its final answer. The reminder now comes with the
+  next message wake or with your next prompt (#100). Not yet checked against
+  a live Codex.
+- Antigravity's stop hook and unpark find a resumed conversation's name
+  through the key's session binding, as the Codex and Claude Code hooks do
+  since #98 (#99).
+- The closed-thread waker logs why it does not hold the `codex-wake` lease,
+  and logs a thread the Codex daemon no longer knows or reports in
+  `systemError`, once per episode (#93).

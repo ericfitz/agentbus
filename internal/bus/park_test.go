@@ -282,8 +282,18 @@ func TestParkSurvivesResetBetweenTempAndRename(t *testing.T) {
 	if got := parkFiles(t, b); len(got) != 1 {
 		t.Errorf("park files = %v, want one", got)
 	}
-	b.afterParkTemp = func() { _ = os.RemoveAll(b.parkDir()) }
+	if calls != 2 {
+		t.Errorf("park temp file written %d times, want 2 (one retry)", calls)
+	}
+	calls = 0
+	b.afterParkTemp = func() {
+		calls++
+		_ = os.RemoveAll(b.parkDir())
+	}
 	if err := b.Park("Pat"); err == nil {
 		t.Error("Park succeeded with the directory removed on both attempts")
+	}
+	if calls != 2 {
+		t.Errorf("park temp file written %d times with the directory removed each time, want 2 (one retry, no more)", calls)
 	}
 }

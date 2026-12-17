@@ -194,3 +194,12 @@ build. Times are UTC.
 - An `agentbus mcp` started while the key was true keeps waking with it until it exits: the
   throwaway thread's own `agentbus mcp` took the lease when the TUI quit, after the key was
   already false in the file.
+- **Step 4 re-run with the #98 fix (2026-12-17, build 1.26.0-33-ga3544dd, same setup).**
+  agentmesh-codex was still live and keyed on the same daemon. A temporary shim logged the
+  UserPromptSubmit hook: it runs under the daemon (parent pid 40501) with `session_id` equal to
+  the thread id. A prompt typed in `codex resume` wrote the marker for `wake94-scratch`; the
+  waker took it within seconds (`headless_wakes` 3 to 0, `human_seen_at` set). After the quit
+  and the unload, one direct message: one wake (`queued` 00:47:34), the agent replied, and
+  `headless_wakes` was 1. Step 4 passes.
+- Driving Codex through tmux: send the Enter about a second after the text. An Enter sent at
+  once is taken as a newline in the composer, and the prompt is never submitted.

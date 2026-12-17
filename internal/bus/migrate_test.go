@@ -2126,7 +2126,7 @@ func TestMigrateIsAtomicAcrossSteps(t *testing.T) {
 }
 
 // shapeV17 opens a fresh database, drops everything schema 18 added, applies
-// stmts, stamps it 17 and closes. The floor stays 17 (the 17-to-18 step raises it).
+// stmts, stamps it 17 with floor 17 and closes (the 17-to-18 step raises the floor).
 func shapeV17(t *testing.T, stmts ...string) config.Config {
 	t.Helper()
 	cfg := config.Default()
@@ -2137,7 +2137,7 @@ func shapeV17(t *testing.T, stmts ...string) config.Config {
 		t.Fatal(err)
 	}
 	pre := []string{"DROP TABLE codex_wake_targets", "DELETE FROM leases WHERE name='codex-wake'"}
-	for _, s := range append(append(pre, stmts...), "PRAGMA user_version = 17") {
+	for _, s := range append(append(pre, stmts...), "PRAGMA user_version = 17", "UPDATE meta SET value=17 WHERE key='min_compatible_schema'") {
 		if _, err := b.db.Exec(s); err != nil {
 			t.Fatalf("%s: %v", s, err)
 		}
@@ -2210,6 +2210,28 @@ func snapshotSchema18(t *testing.T, db *sql.DB) string {
 		_ = rows.Close()
 	}
 	return sb.String()
+}
+
+// The 17-to-18 step itself writes the floor (the schema DDL upsert would raise
+// it right after migrate, so a step that only stamped the version would pass
+// every Open-level test). Run the step alone on a floor 17 database.
+func TestStep17RaisesFloor(t *testing.T) {
+	db := rawDB(t, shapeV17(t))
+	if _, floor := userVersionAndFloor(t, db); floor != 17 {
+		t.Fatalf("fixture floor = %d, want 17", floor)
+	}
+	tx, err := db.Begin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	if err := migrations[17](tx); err != nil {
+		t.Fatal(err)
+	}
+	var floor int
+	if err := tx.QueryRow("SELECT value FROM meta WHERE key='min_compatible_schema'").Scan(&floor); err != nil || floor != 18 {
+		t.Fatalf("floor after the step = %d, %v, want 18", floor, err)
+	}
 }
 
 // TestMigrate17To18: the step is additive and idempotent. The old rows are

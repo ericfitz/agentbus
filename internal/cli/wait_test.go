@@ -313,8 +313,8 @@ func TestWaitAndWatchReturnRestartInFinal(t *testing.T) {
 }
 
 // drainingAtFloor16 returns a config whose database has a draining drain and
-// user_version and floor 16, so Open refuses it under the floor guard (no
-// migration past 17 exists, so the real 16-to-17 step stands in). setup, when
+// user_version and floor 16, so Open refuses it under the floor guard (the
+// real 16-to-17 step stands in for the raise). setup, when
 // not nil, runs on the bus (after Sam registers) before the drain starts.
 func drainingAtFloor16(t *testing.T, setup func(*bus.Bus)) config.Config {
 	t.Helper()

@@ -187,24 +187,24 @@ func TestDrainControlCapDeadlineMoved(t *testing.T) {
 	db := rawDB(t, cfg)
 	c := openControl(t, cfg)
 	if err := c.CapDeadline(context.Background(), 2, time.Now()); !errors.Is(err, ErrDrainMoved) {
-		t.Fatalf("Force(2) = %v, want ErrDrainMoved", err)
+		t.Fatalf("CapDeadline(2) = %v, want ErrDrainMoved", err)
 	}
 	mustExec(t, db, "UPDATE upgrade_drain SET phase='final', final_at=5 WHERE id=1")
 	before := drainRowOf(t, db)
 	if err := c.CapDeadline(context.Background(), 1, time.Now()); !errors.Is(err, ErrDrainMoved) {
-		t.Fatalf("Force(1) after final = %v, want ErrDrainMoved", err)
+		t.Fatalf("CapDeadline(1) after final = %v, want ErrDrainMoved", err)
 	}
 	if after := drainRowOf(t, db); after != before {
 		t.Fatalf("row changed: %+v -> %+v", before, after)
 	}
 	mustExec(t, db, "UPDATE upgrade_drain SET phase='none' WHERE id=1")
 	if err := c.CapDeadline(context.Background(), 1, time.Now()); !errors.Is(err, ErrDrainMoved) {
-		t.Fatalf("Force(1) after none = %v, want ErrDrainMoved", err)
+		t.Fatalf("CapDeadline(1) after none = %v, want ErrDrainMoved", err)
 	}
 }
 
 // An unknown phase in the row is the internal error readDrainRow gives, on
-// the drain-control path (Status) as on a Bus; Force refuses it too.
+// the drain-control path (Status) as on a Bus; CapDeadline refuses it too.
 func TestDrainControlRejectsUnknownPhase(t *testing.T) {
 	cfg := drainingAtFloor17(t)
 	db := rawDB(t, cfg)
@@ -230,13 +230,13 @@ func TestDrainControlRejectsUnknownPhase(t *testing.T) {
 	if _, err := c.Status(); err == nil || !strings.Contains(err.Error(), "unknown upgrade drain phase") {
 		t.Errorf("Status error = %v, want the unknown-phase error", err)
 	}
-	// Force has no read of its own to reject the phase: it must still refuse
+	// CapDeadline has no read of its own to reject the phase: it must still refuse
 	// (a conditional update on phase='draining') and leave the row alone.
 	if err := c.CapDeadline(context.Background(), 1, time.Now()); !errors.Is(err, ErrDrainMoved) {
-		t.Errorf("Force(1) on an unknown phase = %v, want ErrDrainMoved", err)
+		t.Errorf("CapDeadline(1) on an unknown phase = %v, want ErrDrainMoved", err)
 	}
 	if got := drainRowOf(t, db).phase; got != "bogus" {
-		t.Errorf("Force changed the phase to %q", got)
+		t.Errorf("CapDeadline changed the phase to %q", got)
 	}
 }
 
@@ -265,7 +265,7 @@ func TestDrainControlOverlap(t *testing.T) {
 		}
 		for i, err := range errs {
 			if err != nil {
-				t.Fatalf("round %d Force %d: %v", round, i, err)
+				t.Fatalf("round %d CapDeadline %d: %v", round, i, err)
 			}
 		}
 		r := drainRowOf(t, db)
@@ -484,4 +484,5 @@ func TestCapDeadlineHonorsContext(t *testing.T) {
 	if d := time.Since(start); d > 2*time.Second {
 		t.Fatalf("CapDeadline took %v with a 200 ms context (err %v)", d, err)
 	}
+	wantGaveUp(t, err)
 }

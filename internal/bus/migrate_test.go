@@ -1998,9 +1998,14 @@ func TestSchema17FromThreeStarts(t *testing.T) {
 		name string
 		cfg  config.Config
 	}{{"fresh", fresh}, {"v16", v16}, {"dev17", dev}} {
+		var deadline int64
 		for pass := 1; pass <= 2; pass++ {
 			b := reopenQuiet(t, tc.cfg)
-			checkDrainSchema(t, tc.name, b, "none")
+			wantPhase := "none"
+			if pass == 2 {
+				wantPhase = "draining"
+			}
+			checkDrainSchema(t, tc.name, b, wantPhase)
 			if tc.name == "v16" {
 				if n := countRows(t, b, "SELECT count(*) FROM sessions WHERE sender='Old'"); n != 1 {
 					t.Fatalf("pass %d: session row lost", pass)
@@ -2010,15 +2015,17 @@ func TestSchema17FromThreeStarts(t *testing.T) {
 				}
 			}
 			if pass == 1 {
-				// The phase stays none: a reopen that finds a due drain advances it (Open), and this test is about the tables surviving a reopen.
-				mustExec(t, b.sqldb, "UPDATE upgrade_drain SET drain_id=1, started_at=5, deadline_at=9, started_build='b'")
+				// A live pending participant and a far-future deadline: Open's advance finds nothing due, so the draining phase must survive the reopen.
+				deadline = time.Now().Add(time.Hour).UnixMilli()
+				mustExec(t, b.sqldb, "UPDATE upgrade_drain SET phase='draining', drain_id=1, started_at=5, deadline_at=?, started_build='b'", deadline)
+				mustExec(t, b.sqldb, "INSERT INTO sessions(sender,context,owner,heartbeat,registered_at) VALUES('Sam','c','o',?,1)", time.Now().UnixMilli())
 				mustExec(t, b.sqldb, "INSERT INTO upgrade_participants(sender,drain_dm_seq,ready_text) VALUES('Sam',7,'ok')")
 			} else {
 				var phase, build, text string
-				var id, started, deadline, dm int64
-				if err := b.db.QueryRow("SELECT phase, drain_id, started_at, deadline_at, started_build FROM upgrade_drain").Scan(&phase, &id, &started, &deadline, &build); err != nil ||
-					phase != "none" || id != 1 || started != 5 || deadline != 9 || build != "b" {
-					t.Fatalf("%s: drain row changed: %q %d %d %d %q, %v", tc.name, phase, id, started, deadline, build, err)
+				var id, started, gotDeadline, dm int64
+				if err := b.db.QueryRow("SELECT phase, drain_id, started_at, deadline_at, started_build FROM upgrade_drain").Scan(&phase, &id, &started, &gotDeadline, &build); err != nil ||
+					phase != "draining" || id != 1 || started != 5 || gotDeadline != deadline || build != "b" {
+					t.Fatalf("%s: drain row changed: %q %d %d %d %q, %v", tc.name, phase, id, started, gotDeadline, build, err)
 				}
 				if err := b.db.QueryRow("SELECT drain_dm_seq, ready_text FROM upgrade_participants WHERE sender='Sam'").Scan(&dm, &text); err != nil || dm != 7 || text != "ok" {
 					t.Fatalf("%s: participant changed: %d %q, %v", tc.name, dm, text, err)

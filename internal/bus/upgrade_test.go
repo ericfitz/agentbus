@@ -2768,4 +2768,11 @@ func TestOpenSurvivesAFailedAdvance(t *testing.T) {
 	if got := phaseOf(t, b); got != string(DrainDraining) {
 		t.Fatalf("phase %q, want draining", got)
 	}
+	// A later advance retries: the process is then drained, as before Open advanced.
+	if _, err := a.db.Exec("DROP TRIGGER fail_drain"); err != nil {
+		t.Fatal(err)
+	}
+	if d, _, _, err := b.DrainExit(); err != nil || !d {
+		t.Fatalf("after the retry drained=%v err=%v", d, err)
+	}
 }

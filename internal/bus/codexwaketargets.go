@@ -172,13 +172,27 @@ const codexWakeLeaseTTL = 150 * time.Second
 // than 2, or a codex that could not start) that sets off.
 const failedWakesLimit = 3
 
+// Reasons TakeCodexWakeLeaseWhy gives for not holding the lease.
+const (
+	LeaseNotHeldOther      = "another process holds the lease"
+	LeaseNotHeldRestart    = "this process must restart before it can take the lease"
+	LeaseNotHeldUnreadable = "the lease row could not be read"
+)
+
 // TakeCodexWakeLease takes or renews the codex-wake lease and reports whether
 // this process holds it. It ranks holders as the maintenance lease does. It
 // writes nothing while this process owns the row and more than half of the
 // time is left. A process that must refuse writes never takes it.
 func (b *Bus) TakeCodexWakeLease() bool {
+	held, _ := b.TakeCodexWakeLeaseWhy()
+	return held
+}
+
+// TakeCodexWakeLeaseWhy is TakeCodexWakeLease with the reason it did not
+// take the lease: one of the LeaseNotHeld constants, or "" when held.
+func (b *Bus) TakeCodexWakeLeaseWhy() (held bool, why string) {
 	if b.errRestartRequired() != nil {
-		return false
+		return false, LeaseNotHeldRestart
 	}
 	ttl := codexWakeLeaseTTL.Milliseconds()
 	now := b.nowMs()
@@ -186,12 +200,15 @@ func (b *Bus) TakeCodexWakeLease() bool {
 	var expires int64
 	if err := b.db.QueryRow("SELECT owner, expires_at, holder_version, holder_kind, holder_owner FROM leases WHERE name=?", leaseCodexWake).
 		Scan(&owner, &expires, &hVer, &hKind, &hOwner); err != nil {
-		return false
+		return false, LeaseNotHeldUnreadable
 	}
 	if owner == b.owner && expires-now > ttl/2 {
-		return true
+		return true, ""
 	}
-	return b.claimNamedLease(leaseCodexWake, ttl, now, owner, expires, hVer, hKind, hOwner)
+	if b.claimNamedLease(leaseCodexWake, ttl, now, owner, expires, hVer, hKind, hOwner) {
+		return true, ""
+	}
+	return false, LeaseNotHeldOther
 }
 
 // HoldsCodexWakeLease reports, read only, whether this process owns an

@@ -37,6 +37,9 @@ const unloadedProbeRetry = 60 * time.Second
 // unloadedTimingFor is a seam: tests shorten the loop's Poll.
 var unloadedTimingFor = defaultUnloadedTiming
 
+// leaseHeld is the unloadedWaker.lease state while this process holds the lease.
+const leaseHeld = "held"
+
 // offRejectedUnloaded is the reason the waker turns itself off on exit 2.
 const offRejectedUnloaded = "codex queue rejected the arguments"
 
@@ -57,11 +60,11 @@ type unloadedWaker struct {
 	flags map[string]bool
 
 	// Loop state, used by tick only: whether the probes passed, when to
-	// probe next, whether this process held the lease at the last tick, and
-	// whether the waker has ended for this process.
+	// probe next, whether (and why not) this process held the lease at the
+	// last tick, and whether the waker has ended for this process.
 	probed    bool
 	nextProbe time.Time
-	holding   bool
+	lease     string // "held", or why the lease was not held, at the last tick
 	ended     string
 }
 
@@ -166,13 +169,17 @@ func (w *unloadedWaker) tick(ctx context.Context) (off string) {
 		}
 		w.probed = true
 	}
-	hold := w.b.TakeCodexWakeLease()
-	if hold != w.holding {
-		w.holding = hold
+	hold, why := w.b.TakeCodexWakeLeaseWhy()
+	state := why
+	if hold {
+		state = leaseHeld
+	}
+	if state != w.lease {
+		w.lease = state
 		if hold {
 			w.log.Info("codex unloaded wake: this process holds the lease")
 		} else {
-			w.log.Info("codex unloaded wake: another process holds the lease")
+			w.log.Info("codex unloaded wake: not holding the lease", "reason", why)
 		}
 	}
 	if !hold {

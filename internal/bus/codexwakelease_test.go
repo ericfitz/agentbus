@@ -230,3 +230,30 @@ func TestCodexLeaseRefusedWhenIncompatible(t *testing.T) {
 		t.Fatalf("owner = %q", o)
 	}
 }
+
+// TakeCodexWakeLeaseWhy names why a process does not hold the lease: another
+// holder, a restart-required refusal, or an unreadable row.
+func TestTakeCodexWakeLeaseWhy(t *testing.T) {
+	a, b := leasePair(t)
+	t0 := fixedNow(a)
+	b.Now = func() time.Time { return t0 }
+	a.SetLeaseIdentity(LeaseKindMCP, "1.23.0")
+	b.SetLeaseIdentity(LeaseKindMCP, "1.23.0")
+	if held, why := a.TakeCodexWakeLeaseWhy(); !held || why != "" {
+		t.Fatalf("A = %v %q, want held", held, why)
+	}
+	if held, why := b.TakeCodexWakeLeaseWhy(); held || why != LeaseNotHeldOther {
+		t.Fatalf("B = %v %q, want %q", held, why, LeaseNotHeldOther)
+	}
+	b.incompatible.Store(1)
+	if held, why := b.TakeCodexWakeLeaseWhy(); held || why != LeaseNotHeldRestart {
+		t.Fatalf("restart-required B = %v %q, want %q", held, why, LeaseNotHeldRestart)
+	}
+	b.incompatible.Store(0)
+	if _, err := b.db.Exec("DELETE FROM leases WHERE name='codex-wake'"); err != nil {
+		t.Fatal(err)
+	}
+	if held, why := b.TakeCodexWakeLeaseWhy(); held || why != LeaseNotHeldUnreadable {
+		t.Fatalf("B without a row = %v %q, want %q", held, why, LeaseNotHeldUnreadable)
+	}
+}

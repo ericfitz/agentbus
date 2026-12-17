@@ -1429,3 +1429,36 @@ func TestUnloadedWarnsOncePerState(t *testing.T) {
 		}
 	})
 }
+
+// A waker that does not hold the lease logs why: another holder and an
+// unreadable lease row are different states with different reasons.
+func TestUnloadedLogsWhyTheLeaseIsNotHeld(t *testing.T) {
+	e := newUnloaded(t, nil)
+	e.seams(false)
+	a, b := e.loopWaker(e.holder), e.loopWaker(e.open())
+	e.tick(a)
+	e.tick(b)
+	if n := e.logs.count(`not holding the lease reason="another process holds the lease"`); n != 1 {
+		t.Fatalf("other-holder lines = %d; logs:\n%s", n, e.logs.all())
+	}
+	e.tick(b) // no change, no second line
+	dsn, err := bus.SQLiteDSN(e.cfg.DataDirectory)
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := sql.Open("sqlite", dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = raw.Close() }()
+	if _, err := raw.Exec("DELETE FROM leases WHERE name='codex-wake'"); err != nil {
+		t.Fatal(err)
+	}
+	e.tick(b)
+	if n := e.logs.count(`not holding the lease reason="the lease row could not be read"`); n != 1 {
+		t.Fatalf("unreadable lines = %d; logs:\n%s", n, e.logs.all())
+	}
+	if n := e.logs.count(`reason="another process holds the lease"`); n != 1 {
+		t.Fatalf("other-holder lines after the change = %d; logs:\n%s", n, e.logs.all())
+	}
+}

@@ -1235,7 +1235,8 @@ func TestWaitInFinalDeliversThenStops(t *testing.T) {
 	}
 	// Phase back to none: api never registered again and still stops, once it
 	// has been handed its own drain and final DMs.
-	if _, err := api.Receive("api", ReceiveInput{}); err != nil {
+	got1, err := api.Receive("api", ReceiveInput{})
+	if err != nil {
 		t.Fatal(err)
 	}
 	if _, err := b.db.Exec("DELETE FROM sessions WHERE sender='api'"); err != nil {
@@ -1243,6 +1244,10 @@ func TestWaitInFinalDeliversThenStops(t *testing.T) {
 	}
 	if got, err := re.DrainStatus(); err != nil || got.Phase != DrainNone {
 		t.Fatalf("%+v %v", got, err)
+	}
+	// The finish DM is delivered first, like any other message.
+	if m, err := api.Receive("api", ReceiveInput{Ack: got1.Batch}); err != nil || len(m.Messages) != 1 || m.Messages[0].Subject != finishedSubject {
+		t.Fatalf("api finish DM: %v %v", m, err)
 	}
 	if _, err := api.Wait(ctx, "api", nil, false, nil, time.Second); !errors.Is(err, ErrUpgradeInProgress) {
 		t.Fatalf("api after none: %v", err)
@@ -1468,7 +1473,9 @@ func TestWaitAfterCompletedDrainNewProcessNotStopped(t *testing.T) {
 	re.GuardUpgrade()
 	ctx, cancel := context.WithTimeout(context.Background(), 150*time.Millisecond)
 	defer cancel()
-	if m, err := re.Wait(ctx, "repo", nil, false, nil, 0); !errors.Is(err, context.DeadlineExceeded) {
+	// The new process is not stopped: its wait delivers the finish DM (the
+	// drain's only unread message) as it would any other.
+	if m, err := re.Wait(ctx, "repo", nil, false, nil, 0); err != nil || len(m) != 1 || m[0].Subject != finishedSubject {
 		t.Fatalf("Wait: %v %v", m, err)
 	}
 	if _, _, err := re.WaitAbove(ctx, "repo", nil, false, nil, 1<<40); !errors.Is(err, context.DeadlineExceeded) {
@@ -2416,4 +2423,209 @@ func drainedOf(t *testing.T, b *Bus) bool {
 		t.Fatalf("DrainedErr: %v", err)
 	}
 	return d
+}
+
+// reminderDrain starts a 30 minute drain with three participants: ready
+// replied, gone has no session row, pending has not replied. It returns the
+// bus that started it, the status at the start and at(pct), a fresh bus whose
+// clock is pct percent of the way to the deadline with every live session
+// still heartbeating.
+func reminderDrain(t *testing.T) (*Bus, DrainStatus, func(pct int64) *Bus) {
+	t.Helper()
+	b := newTestBus(t)
+	ready := agentOn(t, b.cfg, "ready", "")
+	agentOn(t, b.cfg, "gone", "")
+	agentOn(t, b.cfg, "pending", "")
+	st, _, err := b.StartDrain("1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	sendTo(t, ready, "ready", "dm/agentbus-upgrade", "ok", nil)
+	if _, err := b.db.Exec("DELETE FROM sessions WHERE sender='gone'"); err != nil {
+		t.Fatal(err)
+	}
+	at := func(pct int64) *Bus {
+		now := st.StartedAt + (st.DeadlineAt-st.StartedAt)*pct/100
+		if _, err := b.db.Exec("UPDATE sessions SET heartbeat=?", now); err != nil {
+			t.Fatal(err)
+		}
+		o := otherBus(t, b.cfg)
+		o.Now = func() time.Time { return time.UnixMilli(now) }
+		return o
+	}
+	return b, st, at
+}
+
+func reminders(t *testing.T, b *Bus, channel string) int {
+	t.Helper()
+	n := 0
+	for _, m := range upgradeMsgs(t, b, channel) {
+		if m.Subject == reminderSubject {
+			n++
+		}
+	}
+	return n
+}
+
+func TestDrainReminderAt75(t *testing.T) {
+	b, _, at := reminderDrain(t)
+	if _, err := at(74).DrainStatus(); err != nil {
+		t.Fatal(err)
+	}
+	for _, ch := range []string{"dm/pending", "dm/ready", "dm/gone", "general"} {
+		if n := reminders(t, b, ch); n != 0 {
+			t.Fatalf("%s has %d reminders at 74%%", ch, n)
+		}
+	}
+	if _, err := at(75).DrainStatus(); err != nil {
+		t.Fatal(err)
+	}
+	for ch, want := range map[string]int{"dm/pending": 1, "dm/ready": 0, "dm/gone": 0, "general": 0} {
+		if n := reminders(t, b, ch); n != want {
+			t.Fatalf("%s has %d reminders at 75%%, want %d", ch, n, want)
+		}
+	}
+	var m stored
+	for _, x := range upgradeMsgs(t, b, "dm/pending") {
+		if x.Subject == reminderSubject {
+			m = x
+		}
+	}
+	if m.Context != "upgrade" || !reflect.DeepEqual(m.Tags, []string{"maintenance", "upgrade"}) || !strings.Contains(m.Content, "dm/agentbus-upgrade") || !strings.Contains(m.Content, "8 minutes") {
+		t.Fatalf("reminder %+v", m)
+	}
+}
+
+func TestDrainReminderOnce(t *testing.T) {
+	b, _, at := reminderDrain(t)
+	o := at(80)
+	for range 3 {
+		if _, err := o.DrainStatus(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := at(90).DrainStatus(); err != nil { // a second process
+		t.Fatal(err)
+	}
+	if n := reminders(t, b, "dm/pending"); n != 1 {
+		t.Fatalf("%d reminders, want 1", n)
+	}
+}
+
+// With no reminder owed (everyone replied or gone), a poll past 75% takes no
+// write lock: another connection holding it does not stop the status read.
+func TestDrainReminderTakesNoLockWhenNotOwed(t *testing.T) {
+	b, _, at := reminderDrain(t)
+	o := at(80)
+	if _, err := o.DrainStatus(); err != nil {
+		t.Fatal(err)
+	}
+	release := holdWriteLock(t, b)
+	defer release()
+	if _, err := o.DrainStatus(); err != nil {
+		t.Fatalf("a poll with no reminder owed needed the write lock: %v", err)
+	}
+}
+
+func TestDrainReminderAfterDeadlineMovedIn(t *testing.T) {
+	b, st, at := reminderDrain(t)
+	o := at(10)
+	if _, err := o.DrainStatus(); err != nil {
+		t.Fatal(err)
+	}
+	if n := reminders(t, b, "dm/pending"); n != 0 {
+		t.Fatalf("%d reminders at 10%%", n)
+	}
+	now := o.nowMs()
+	// 75% of started..deadline has passed at now; the deadline has not.
+	mustExec(t, b.sqldb, "UPDATE upgrade_drain SET deadline_at=? WHERE id=1", st.StartedAt+(now-st.StartedAt)*4/3)
+	if got, err := o.DrainStatus(); err != nil || got.Phase != DrainDraining {
+		t.Fatalf("status %+v %v", got, err)
+	}
+	if n := reminders(t, b, "dm/pending"); n != 1 {
+		t.Fatalf("%d reminders after the deadline moved in, want 1", n)
+	}
+}
+
+func TestDrainReminderNoneWhenDeadlineMovedPast(t *testing.T) {
+	for _, off := range []int64{0, -5000} { // at and before now
+		b, _, at := reminderDrain(t)
+		o := at(10)
+		mustExec(t, b.sqldb, "UPDATE upgrade_drain SET deadline_at=? WHERE id=1", o.nowMs()+off)
+		if got, err := o.DrainStatus(); err != nil || got.Phase != DrainFinal {
+			t.Fatalf("off %d: status %+v %v", off, got, err)
+		}
+		if n := reminders(t, b, "dm/pending"); n != 0 {
+			t.Fatalf("off %d: %d reminders on a due drain", off, n)
+		}
+	}
+	// A deadline before started_at: no division, no negative, still final.
+	b, st, at := reminderDrain(t)
+	o := at(10)
+	mustExec(t, b.sqldb, "UPDATE upgrade_drain SET deadline_at=? WHERE id=1", st.StartedAt-1000)
+	if got, err := o.DrainStatus(); err != nil || got.Phase != DrainFinal {
+		t.Fatalf("status %+v %v", got, err)
+	}
+	if n := reminders(t, b, "dm/pending"); n != 0 {
+		t.Fatalf("%d reminders", n)
+	}
+}
+
+// Review Focus 5: the participant's first drain DM is gone from messages.
+func TestDrainReminderWithoutFirstDM(t *testing.T) {
+	b, _, at := reminderDrain(t)
+	mustExec(t, b.sqldb, "DELETE FROM messages WHERE channel='dm/pending' AND subject=?", drainDMSubject)
+	o := at(80)
+	for range 2 {
+		if _, err := o.DrainStatus(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if n := reminders(t, b, "dm/pending"); n != 1 {
+		t.Fatalf("%d reminders, want 1", n)
+	}
+}
+
+func TestReminderContent(t *testing.T) {
+	for left, want := range map[time.Duration]string{
+		0: "under a minute", 59 * time.Second: "under a minute", time.Minute: "1 minute",
+		89 * time.Second: "1 minute", 7*time.Minute + 29*time.Second: "7 minutes",
+	} {
+		c := reminderContent(left)
+		if !strings.Contains(c, "About "+want+" are left") || !strings.Contains(c, "whether or not you have replied") || !strings.Contains(c, "dm/agentbus-upgrade") {
+			t.Errorf("reminderContent(%v) = %q, want %q", left, c, want)
+		}
+	}
+}
+
+func TestDrainFinishDMs(t *testing.T) {
+	b := newTestBus(t)
+	first := agentOn(t, b.cfg, "first", "k1")
+	agentOn(t, b.cfg, "second", "k2")
+	if _, _, err := b.StartDrain("1"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := b.ForceDrain(); err != nil {
+		t.Fatal(err)
+	}
+	if err := first.EndSessions(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := b.db.Exec("DELETE FROM sessions"); err != nil {
+		t.Fatal(err)
+	}
+	if st, err := otherBus(t, b.cfg).DrainStatus(); err != nil || st.Phase != DrainNone {
+		t.Fatalf("%+v %v", st, err)
+	}
+	for _, ch := range []string{"dm/first", "dm/second", "general"} {
+		n := 0
+		for _, m := range upgradeMsgs(t, b, ch) {
+			if m.Subject == finishedSubject && m.Content == finishedContent && reflect.DeepEqual(m.Tags, []string{"maintenance", "upgrade"}) {
+				n++
+			}
+		}
+		if n != 1 {
+			t.Fatalf("%s has %d finish messages, want 1", ch, n)
+		}
+	}
 }

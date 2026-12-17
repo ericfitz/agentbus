@@ -134,6 +134,8 @@ const (
 	finishedSubject = "Agentbus upgrade finished"
 	finishedContent = "The agentbus upgrade is over. Ignore the earlier drain message. If your agentbus tools do not work, restart your session or reconnect the agentbus server and register again with the same name and session_key."
 
+	reminderSubject = "Agentbus upgrade: reminder, pause and reply"
+
 	cancelSubject = "Agentbus upgrade canceled"
 	cancelContent = "The agentbus upgrade was canceled. Carry on with your work and ignore the earlier drain message. If your agentbus server already stopped, reconnect it and register again."
 )
@@ -144,6 +146,21 @@ const (
 func drainDMContent(minutes int) string {
 	return fmt.Sprintf("Agentbus is shutting down for an upgrade. As soon as you can: finish or checkpoint your current step and write anything you need to keep (handoff, memory, task updates). If you run subagents, bring each one to a pause point and stop its agentbus use first. Then reply to this message: send to %s with reply_to set to this message's seq; any text is fine and the user sees it. After replying, make no agentbus calls except receive, and keep your background agentbus wait running: a final message will tell you when to restart. In %d minutes agentbus restarts whether or not you have replied.",
 		DMChannel(CoordinatorName), minutes)
+}
+
+// reminderContent is the one reminder a pending participant gets at 75% of
+// the drain: how long is left, what happens at the deadline and how to reply.
+func reminderContent(left time.Duration) string {
+	when := "under a minute"
+	if left >= time.Minute {
+		n := int((left + 30*time.Second) / time.Minute)
+		when = fmt.Sprintf("%d minutes", n)
+		if n == 1 {
+			when = "1 minute"
+		}
+	}
+	return fmt.Sprintf("Reminder: agentbus has not heard from you about the upgrade. About %s are left. At the deadline agentbus restarts and your agent is restarted whether or not you have replied. As soon as you can, reach a pause point and reply: send to %s with reply_to set to the earlier upgrade message's seq; any text is fine and the user sees it.",
+		when, DMChannel(CoordinatorName))
 }
 
 // finalDMContent is the restart order, chosen by the flipping process's OS.
@@ -415,9 +432,11 @@ func (b *Bus) readDrainStatus() (DrainStatus, error) {
 	return st, nil
 }
 
-// advanceDrain applies every transition that is due. It reads without a
+// advanceDrain applies every transition that is due, and sends the 75%
+// reminder DM to pending participants once the drain is not yet due but past
+// three quarters of its time. It reads without a
 // transaction (every Begin takes the write lock) and opens one only when a
-// transition is due; a transition another process makes first is a no-op. It
+// transition or a reminder is due; a transition another process makes first is a no-op. It
 // returns the drain row it ended on, so a caller needs no read of its own.
 func (b *Bus) advanceDrain() (drainRow, error) {
 	// Each pass either moves the phase on or returns; the bound only guards
@@ -446,6 +465,15 @@ func (b *Bus) advanceDrain() (drainRow, error) {
 				}
 			}
 			if !due {
+				if b.nowMs() >= r.startedAt+3*(r.deadlineAt-r.startedAt)/4 {
+					st, err := b.readDrainStatus()
+					if err != nil {
+						return drainRow{}, err
+					}
+					if err := b.remindPending(r, st.Participants); err != nil {
+						return drainRow{}, err
+					}
+				}
 				return r, nil
 			}
 			if err := b.flipFinal(r.id); err != nil {
@@ -470,6 +498,72 @@ func (b *Bus) advanceDrain() (drainRow, error) {
 	}
 	// The last pass made a transition: report the row it left.
 	return b.readDrainRow(b.db)
+}
+
+// reminderOwed reports whether sender is still waiting to reply (a participant
+// row with no ready_at) and its DM channel holds no reminder newer than its
+// first drain DM. Comparing against drain_dm_seq keeps it once per drain with
+// no schema change, and an evicted first DM leaves the reminder owed once.
+func reminderOwed(q queryRower, sender string) (bool, error) {
+	var owed bool
+	err := q.QueryRow(`SELECT EXISTS(SELECT 1 FROM upgrade_participants p WHERE p.sender=? AND p.ready_at=0
+  AND NOT EXISTS(SELECT 1 FROM messages m WHERE m.channel=? AND m.sender=? AND m.subject=? AND m.seq > p.drain_dm_seq))`,
+		sender, DMChannel(sender), CoordinatorName, reminderSubject).Scan(&owed)
+	return owed, internal(err)
+}
+
+// remindPending sends the 75% reminder DM to each pending participant that has
+// not had it. advanceDrain runs on every wait poll in every process, so it
+// reads first and begins a transaction only when a reminder is owed; the
+// transaction re-checks the drain and each participant under the write lock.
+func (b *Bus) remindPending(r drainRow, parts []DrainParticipant) error {
+	var todo []string
+	for _, p := range parts {
+		if p.State(DrainDraining) != "pending" {
+			continue
+		}
+		owed, err := reminderOwed(b.db, p.Sender)
+		if err != nil {
+			return err
+		}
+		if owed {
+			todo = append(todo, p.Sender)
+		}
+	}
+	if len(todo) == 0 {
+		return nil
+	}
+	tx, err := b.db.Begin()
+	if err != nil {
+		return internal(err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	cur, err := scanDrainRow(tx)
+	if err != nil {
+		return err
+	}
+	if cur.id != r.id || cur.phase != DrainDraining {
+		return nil
+	}
+	content := reminderContent(time.Duration(cur.deadlineAt-b.nowMs()) * time.Millisecond)
+	sent := false
+	for _, s := range todo {
+		owed, err := reminderOwed(tx, s)
+		if err != nil {
+			return err
+		}
+		if !owed {
+			continue
+		}
+		if _, err := b.coordinatorSend(tx, DMChannel(s), reminderSubject, content, upgradeTags); err != nil {
+			return err
+		}
+		sent = true
+	}
+	if !sent {
+		return nil
+	}
+	return internal(tx.Commit())
 }
 
 // flipFinal moves draining to final for drain id. The one caller whose update
@@ -540,6 +634,15 @@ func (b *Bus) endFinal(id int64) error {
 	}
 	if _, err := b.coordinatorSend(tx, "general", finishedSubject, finishedContent, upgradeTags); err != nil {
 		return err
+	}
+	parts, err := b.readParticipantsTx(tx)
+	if err != nil {
+		return err
+	}
+	for _, p := range parts {
+		if _, err := b.coordinatorSend(tx, DMChannel(p), finishedSubject, finishedContent, upgradeTags); err != nil {
+			return err
+		}
 	}
 	return internal(tx.Commit())
 }

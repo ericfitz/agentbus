@@ -269,7 +269,9 @@ Other forms:
   and exits 2 when no drain is running.
 - `agentbus upgrade --cancel` ends the drain in any phase, posts a
   cancellation on `general` and to every participant, and
-  exits 0 when no drain is running.
+  exits 0 when no drain is running (a drain that is already due when the
+  command opens the database may end there, with the finish messages and no
+  cancellation).
 - Ctrl-C or SIGTERM in an attached `agentbus upgrade` detaches: the drain
   goes on, and the exit code is 130, so `agentbus upgrade && <install
   command>` does not continue.
@@ -773,7 +775,7 @@ runs a small bridge that starts a turn for the idle agent.
   `/app-server-control/app-server-control.sock` when that is a socket short
   enough to connect to (the limit on a Unix socket path is 103 bytes on macOS
   and 107 on Linux). When the standard path is a socket but too long, Codex
-  has made it a symlink to a short one, and agentbus uses the path the
+  has made it (observed on macOS with Codex 0.178.0) a symlink to a short one, and agentbus uses the path the
   symlink resolves to. Only when neither works does it use the `socketPath`
   that `codex app-server daemon version` prints. A fallback that worked is
   kept for the life of the `agentbus mcp` process; one that failed is kept for
@@ -872,8 +874,8 @@ direct messages.
   message exempts one wake: if the agent receives without consuming it (for
   example a `receive` with no `ack`, or one limited to other channels), the
   next wake for it is an ordinary, capped, counted one. The wake still needs the thread to
-  be loaded and idle, the loop guard still counts it, and no wake happens
-  while the drain is in its final phase. A wake that carries only upgrade
+  be loaded and idle, the loop guard still counts it, and the wake is silenced
+  by the same rule as the Stop hook during a drain. A wake that carries only upgrade
   messages is not counted toward the cap, so upgrade messages do not use up
   the agent's 3 headless wakes; a wake that carries an upgrade message and a
   peer's message is counted. If `receive_max_count` (default 1000) or more
@@ -891,7 +893,7 @@ direct messages.
   leaves the bridge off; it has no `codex wake off` reason of its own. A
   `CODEX_HOME` whose standard socket path is too long to connect to works
   when that path is a symlink to a short one, which is how Codex lays it out
-  (#102). Every process with the same Codex home resolves the same
+  (observed on macOS with Codex 0.178.0; #102). Every process with the same Codex home resolves the same
   string, so the path the bridge stores matches the one the closed-thread
   waker resolves.
 - Stopping `agentbus mcp`, or the 60 s timeout, kills only the `codex` process

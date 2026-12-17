@@ -113,7 +113,7 @@ check.
   `systemError`, once per episode (#93).
 - A Codex home whose standard socket path is too long to connect to (the
   limit is 103 bytes on macOS, 107 on Linux) no longer leaves the wake bridge
-  and the closed-thread waker without a daemon. Codex makes that path a
+  and the closed-thread waker without a daemon. Codex (as observed on macOS with 0.178.0) makes that path a
   symlink to a short one, and agentbus now uses the path it resolves to
   (#102). A failed `codex app-server daemon version` lookup is also retried
   after 50 s instead of being kept for the life of the process.
@@ -137,11 +137,14 @@ check.
   holder, on a typed prompt) takes effect at once; the bridge's own count no
   longer keeps it capped (#101).
 - A new-build server that opens when the upgrade drain is due (the deadline
-  passed, or no agent is still pending) no longer has to be reconnected
+  passed, or, on a later drain, no agent is still pending) no longer has to be reconnected
   twice: opening the database advances the drain, so the server that does it
   is not told to restart (#101). `agentbus upgrade --cancel` on a drain that
-  is due and that nothing has advanced now sends the restart message before
-  the cancel notice.
+  is due and that nothing has advanced has two outcomes. While the dead
+  agents' sessions are still counted as live, it sends the restart message
+  before the cancel notice. Once they have lapsed, opening the database ends
+  the drain itself (agents get the finish message) and `--cancel` reports that
+  no drain is in progress.
 - Stray `.take-` claim files in the `humanturn` directory, left by a process
   that died while taking a marker, are removed by maintenance once they are
   more than an hour old (#101).

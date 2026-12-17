@@ -208,7 +208,7 @@ build. Times are UTC.
 
 Codex CLI 0.178.0, app-server daemon 0.178.0, macOS arm64. Runs 1 and 2 used a throwaway
 `CODEX_HOME` that was never signed in (the daemon started normally). Runs 3 and 4 used a signed-in
-home with a scratch working directory and one thread (id starts `01a28584`), four short turns.
+home with a scratch working directory and one test thread, four short turns.
 Recordings: `internal/codexwake/testdata/spike-0.178.0-probe.jsonl`,
 `internal/codexwake/testdata/spike-0.178.0-queue-status.jsonl` (only the test thread's status
 lines) and `internal/codexwake/fakecodex/testdata/queue-resume-0.178.0.txt`. Raw recordings from the
@@ -223,7 +223,7 @@ signed-in home are not kept in the repository.
 | 5. Idle flicker | Command 2 was queued while turn 1 ran, so this is a measurement. Status lines for the thread: active at 4978 ms, idle at 33072, active at 33083, idle at 34921. The gap between turn 1's idle and turn 2's active is 11 ms, far under the default `Settle` (2 s). `TestIdleBlipAfterActiveNeverFires` already drives such a blip. | ticked |
 | 6. Command duration | `real` 0.05 s and 0.04 s (loaded), 0.08 s (unloaded). `codex queue --resume` does not stay attached: command 1 returned in 0.05 s while its turn ran about 28 s. | ticked |
 | 7. Turn during the command | The turn's `active` is emitted at about the moment the command returns (10 ms apart for turn 1); its `idle` always falls after the command has returned. For the unloaded thread, the load's idle and the turn's active came 17 ms apart, about 5 s into the recording, after the command had returned. No turn went active and back to idle inside a command. | ticked |
-| #102 layout | With a `CODEX_HOME` whose standard socket path exceeds the limit, `<home>/app-server-control/app-server-control.sock` is a symlink to a 94-byte path under `/private/tmp/codex-daemon-<uid>/`, named by 64 hex characters. `codex app-server daemon version` reports `socketPath` as the long standard path, not the short target, so the `daemon version` fallback cannot help a long home; resolving the symlink is the fix that works. | n/a |
+| #102 layout | With a `CODEX_HOME` whose standard socket path exceeds the limit, `<home>/app-server-control/app-server-control.sock` is a symlink to a 94-byte path under `/private/tmp/codex-daemon-<uid>/`, named by 64 hex characters. `codex app-server daemon version` reports `socketPath` as the long standard path, not the short target, so the `daemon version` fallback cannot help a long home; resolving the symlink is the fix that works. The 64-hex name is the SHA-256 of the long standard socket path (`<home>/app-server-control/app-server-control.sock`, checked with `shasum -a 256`), and `readlink` gave the same target before and after `codex app-server daemon restart` and after `stop` then `start` (macOS, Codex 0.178.0, 2026-12-17, one throwaway long `CODEX_HOME`), so a bridge or waker that keeps the resolved target keeps working across daemon restarts. | n/a |
 
 Notes:
 

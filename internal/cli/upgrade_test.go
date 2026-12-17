@@ -668,7 +668,7 @@ func TestUpgradeControlDrainMovesBetweenStatusAndForce(t *testing.T) {
 	o := upgradeOpts(cfg, "linux", homebrew)
 	o.Mode = "force"
 	calls := 0
-	o.betweenStatusAndForce = func() {
+	o.betweenStatusAndCap = func() {
 		calls++
 		rawExec(t, cfg, fmt.Sprintf("UPDATE upgrade_drain SET phase='final', final_at=%d WHERE id=1", time.Now().UnixMilli()))
 	}

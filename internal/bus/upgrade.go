@@ -152,15 +152,15 @@ func drainDMContent(minutes int) string {
 // reminderContent is the one reminder a pending participant gets at 75% of
 // the drain: how long is left, what happens at the deadline and how to reply.
 func reminderContent(left time.Duration) string {
-	when := "under a minute"
+	when := "Under a minute is left."
 	if left >= time.Minute {
 		n := int((left + 30*time.Second) / time.Minute)
-		when = fmt.Sprintf("%d minutes", n)
+		when = fmt.Sprintf("About %d minutes are left.", n)
 		if n == 1 {
-			when = "1 minute"
+			when = "About 1 minute is left."
 		}
 	}
-	return fmt.Sprintf("Reminder: agentbus has not heard from you about the upgrade. About %s are left. At the deadline agentbus restarts and your agent is restarted whether or not you have replied. As soon as you can, reach a pause point and reply: send to %s with reply_to set to the earlier upgrade message's seq; any text is fine and the user sees it.",
+	return fmt.Sprintf("Reminder: agentbus has not heard from you about the upgrade. %s At the deadline agentbus restarts and your agent is restarted whether or not you have replied. As soon as you can, reach a pause point and reply: send to %s with reply_to set to the earlier upgrade message's seq; any text is fine and the user sees it.",
 		when, DMChannel(CoordinatorName))
 }
 
@@ -555,7 +555,6 @@ func (b *Bus) remindPending(r drainRow, parts []DrainParticipant) error {
 		return nil
 	}
 	content := reminderContent(time.Duration(cur.deadlineAt-b.nowMs()) * time.Millisecond)
-	sent := false
 	for _, s := range todo {
 		owed, err := reminderOwed(tx, s)
 		if err != nil {
@@ -567,10 +566,6 @@ func (b *Bus) remindPending(r drainRow, parts []DrainParticipant) error {
 		if _, err := b.coordinatorSend(tx, DMChannel(s), reminderSubject, content, upgradeTags); err != nil {
 			return err
 		}
-		sent = true
-	}
-	if !sent {
-		return nil
 	}
 	return internal(tx.Commit())
 }

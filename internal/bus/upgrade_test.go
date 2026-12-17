@@ -2581,26 +2581,18 @@ func TestDrainReminderAfterDeadlineMovedIn(t *testing.T) {
 }
 
 func TestDrainReminderNoneWhenDeadlineMovedPast(t *testing.T) {
-	for _, off := range []int64{0, -5000} { // at and before now
-		b, _, at := reminderDrain(t)
+	// At now, before now, and before started_at (no division, no negative).
+	for _, off := range []string{"now", "past", "before start"} {
+		b, st, at := reminderDrain(t)
 		o := at(10)
-		mustExec(t, b.sqldb, "UPDATE upgrade_drain SET deadline_at=? WHERE id=1", o.nowMs()+off)
+		deadline := map[string]int64{"now": o.nowMs(), "past": o.nowMs() - 5000, "before start": st.StartedAt - 1000}[off]
+		mustExec(t, b.sqldb, "UPDATE upgrade_drain SET deadline_at=? WHERE id=1", deadline)
 		if got, err := o.DrainStatus(); err != nil || got.Phase != DrainFinal {
-			t.Fatalf("off %d: status %+v %v", off, got, err)
+			t.Fatalf("%s: status %+v %v", off, got, err)
 		}
 		if n := reminders(t, b, "dm/pending"); n != 0 {
-			t.Fatalf("off %d: %d reminders on a due drain", off, n)
+			t.Fatalf("%s: %d reminders on a due drain", off, n)
 		}
-	}
-	// A deadline before started_at: no division, no negative, still final.
-	b, st, at := reminderDrain(t)
-	o := at(10)
-	mustExec(t, b.sqldb, "UPDATE upgrade_drain SET deadline_at=? WHERE id=1", st.StartedAt-1000)
-	if got, err := o.DrainStatus(); err != nil || got.Phase != DrainFinal {
-		t.Fatalf("status %+v %v", got, err)
-	}
-	if n := reminders(t, b, "dm/pending"); n != 0 {
-		t.Fatalf("%d reminders", n)
 	}
 }
 
@@ -2621,11 +2613,11 @@ func TestDrainReminderWithoutFirstDM(t *testing.T) {
 
 func TestReminderContent(t *testing.T) {
 	for left, want := range map[time.Duration]string{
-		0: "under a minute", 59 * time.Second: "under a minute", time.Minute: "1 minute",
-		89 * time.Second: "1 minute", 7*time.Minute + 29*time.Second: "7 minutes",
+		0: "Under a minute is left.", 59 * time.Second: "Under a minute is left.", time.Minute: "About 1 minute is left.",
+		89 * time.Second: "About 1 minute is left.", 7*time.Minute + 29*time.Second: "About 7 minutes are left.",
 	} {
 		c := reminderContent(left)
-		if !strings.Contains(c, "About "+want+" are left") || !strings.Contains(c, "whether or not you have replied") || !strings.Contains(c, "dm/agentbus-upgrade") {
+		if !strings.Contains(c, "upgrade. "+want+" At the deadline") || !strings.Contains(c, "whether or not you have replied") || !strings.Contains(c, "dm/agentbus-upgrade") {
 			t.Errorf("reminderContent(%v) = %q, want %q", left, c, want)
 		}
 	}

@@ -46,11 +46,11 @@ func refusalOf(t *testing.T, cfg config.Config) error {
 
 // wantCapped checks the stored deadline is within the grace of now and that
 // out names that capped time in the refusal line.
-func wantCapped(t *testing.T, cfg config.Config, before int64, out string) {
+func wantCapped(t *testing.T, cfg config.Config, out string) {
 	t.Helper()
 	got := time.UnixMilli(storedDeadline(t, cfg))
 	if d := time.Until(got); d > drainRefusalGrace || d < drainRefusalGrace-time.Minute {
-		t.Fatalf("stored deadline %v is %v away, want about %v (was %v)", got, d, drainRefusalGrace, time.UnixMilli(before))
+		t.Fatalf("stored deadline %v is %v away, want about %v", got, d, drainRefusalGrace)
 	}
 	if want := "deadline " + got.Format("15:04:05"); !strings.Contains(out, want) {
 		t.Fatalf("refusal line %q lacks %q", out, want)
@@ -125,10 +125,13 @@ func TestCapDrainOnRefusal(t *testing.T) {
 func TestStopHookFailsOpenAndCapsOnFloorGuard(t *testing.T) {
 	for name, hook := range map[string]func(config.Config, io.Reader, io.Writer, io.Writer){
 		"plain": StopHook, "claude": StopHookClaude, "codex": StopHookCodex,
+		"antigravity": func(cfg config.Config, _ io.Reader, out, warn io.Writer) {
+			hi := HookInput{HookEventName: "Stop", ConversationID: "ROOT", RootConversationID: "ROOT", TerminationReason: "NO_TOOL_CALL"}
+			StopHookAntigravity(cfg, hi, true, out, warn)
+		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			cfg := drainingAtFloor16(t, nil)
-			before := storedDeadline(t, cfg)
 			var out, warn bytes.Buffer
 			hook(cfg, strings.NewReader(`{"cwd":"`+t.TempDir()+`"}`), &out, &warn)
 			if out.Len() != 0 {
@@ -137,21 +140,9 @@ func TestStopHookFailsOpenAndCapsOnFloorGuard(t *testing.T) {
 			if !strings.Contains(warn.String(), "still draining") {
 				t.Fatalf("warn = %q, want the refusal", warn.String())
 			}
-			wantCapped(t, cfg, before, warn.String())
+			wantCapped(t, cfg, warn.String())
 		})
 	}
-}
-
-func TestStopHookAntigravityCapsOnFloorGuard(t *testing.T) {
-	cfg := drainingAtFloor16(t, nil)
-	before := storedDeadline(t, cfg)
-	hi := HookInput{HookEventName: "Stop", ConversationID: "ROOT", RootConversationID: "ROOT", TerminationReason: "NO_TOOL_CALL"}
-	var out, warn bytes.Buffer
-	StopHookAntigravity(cfg, hi, true, &out, &warn)
-	if out.Len() != 0 {
-		t.Fatalf("stdout %q, want empty", out.String())
-	}
-	wantCapped(t, cfg, before, warn.String())
 }
 
 // Identity and unpark never cap (#78): they would not have delivered the notice.
@@ -168,7 +159,6 @@ func TestAntigravityIdentityAndUnparkDoNotCap(t *testing.T) {
 
 func TestAwaitDrainGuardCapsOnFirstRefusal(t *testing.T) {
 	cfg := drainingAtFloor16(t, nil)
-	before := storedDeadline(t, cfg)
 	var warn bytes.Buffer
 	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
 	defer cancel()
@@ -178,5 +168,5 @@ func TestAwaitDrainGuardCapsOnFirstRefusal(t *testing.T) {
 	if n := strings.Count(warn.String(), "still draining"); n != 1 {
 		t.Fatalf("refusal printed %d times: %q", n, warn.String())
 	}
-	wantCapped(t, cfg, before, warn.String())
+	wantCapped(t, cfg, warn.String())
 }

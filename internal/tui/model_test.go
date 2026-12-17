@@ -735,3 +735,20 @@ func TestComposeStylesNotAdaptive(t *testing.T) {
 		}
 	}
 }
+
+// Init's status request and the next one carry different numbers.
+func TestInitStatusRequestNumberIsNotReused(t *testing.T) {
+	f := newFixture(t)
+	m := New(f.c, f.m.theme)
+	msg := m.Init()()
+	if batch, ok := msg.(tea.BatchMsg); ok && len(batch) > 0 { // the tick is a no-op in tests
+		msg = batch[0]()
+	}
+	got, ok := msg.(statusMsg)
+	if !ok || got.req != 1 {
+		t.Fatalf("Init's request = %+v, want req 1", got)
+	}
+	if next, ok := m.statusCmd()().(statusMsg); !ok || next.req != 2 {
+		t.Fatalf("next request = %+v, want req 2", next)
+	}
+}

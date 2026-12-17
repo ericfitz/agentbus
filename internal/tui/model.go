@@ -225,6 +225,7 @@ func New(c *client, th Theme) Model {
 		sessionsSeen: map[string]time.Time{},
 		stream:       viewport.New(80, 20),
 		compose:      ta,
+		statusReq:    1, // Init's request; a value-receiver Init cannot count it
 		now:          wallNow,
 		startedAt:    wallNow(),
 		install:      cli.CurrentInstall(),
@@ -233,8 +234,11 @@ func New(c *client, th Theme) Model {
 	}
 }
 
+// Init issues status request 1, which New already counted: Init has a value
+// receiver, so a statusCmd here would advance only a copy and the next request
+// would reuse its number.
 func (m Model) Init() tea.Cmd {
-	return tea.Batch(m.statusCmd(), statusTick())
+	return tea.Batch(m.statusCmdAt(m.statusReq), statusTick())
 }
 
 // keyString is the key as Bubble Tea names it ("q", "ctrl+c", "alt+enter"),
@@ -1561,9 +1565,13 @@ func (m *Model) subscribeCmd(ch bus.Channel, from string) tea.Cmd {
 }
 
 func (m *Model) statusCmd() tea.Cmd {
-	c, gen := m.c, m.upgradeGen
 	m.statusReq++
-	req := m.statusReq
+	return m.statusCmdAt(m.statusReq)
+}
+
+// statusCmdAt reads the status as request req.
+func (m *Model) statusCmdAt(req int) tea.Cmd {
+	c, gen := m.c, m.upgradeGen
 	return func() tea.Msg {
 		st, err := c.b.StatusReport()
 		if err != nil {

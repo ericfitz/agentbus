@@ -1,10 +1,20 @@
 ## Upgrade
 
-Upgrade with `agentbus upgrade` as usual, then run `agentbus install` once
-to refresh the skill and the Codex prompt (their text changed). The
-database moves to schema 18, which adds one table and one lease row. It is
-additive: 1.26.x processes that are still running keep working, and a
-1.26.x binary still opens the database.
+Run `agentbus upgrade` first, not the package manager alone, then install
+the new build as the command says and run `agentbus install` once to
+refresh the skill and the Codex prompt (their text changed). The database
+moves to schema 18, which adds one table and one lease row, and this
+release raises the compatibility floor to 18 (#78). Every agent session
+must restart: a 1.26.0 process still running after 1.27.0 opens the
+database answers `restart_required` to every tool but `receive`, and its
+`agentbus wait` exits 5. There is no downgrade to 1.26.0 without restoring a
+database backup.
+
+On macOS and Linux, once you install early (while agents are still
+pausing), the new build's Stop hook and `agentbus wait` cannot open the
+database yet. The first one that is refused brings the drain's deadline
+forward to 5 minutes from now, so the drain ends within 5 minutes of the
+first agent turn end or `agentbus wait` start under the new build.
 
 `agentbus install` also changes Codex's Stop and UserPromptSubmit hook
 lines (they now carry `-format codex`, see #100 below). Codex asks you to
@@ -43,6 +53,13 @@ check.
 
 ## Fixes
 
+- An upgrade drain no longer stalls on one busy agent after an early
+  install: a Stop hook or `agentbus wait` of the new build that the floor
+  guard refuses brings the deadline forward to 5 minutes from now (#78).
+- An upgrade drain sends a participant that has not replied one reminder
+  direct message at 75% of the time to the deadline, and a direct message
+  when it finishes, as well as the post on `general`. A 1.26.0 build does
+  neither, so both first appear when upgrading from 1.27.0 (#78).
 - Codex and Claude Code hooks find a resumed session's name before its agent
   registers again, through the key's session binding (#98). A prompt typed
   into a resumed Codex thread was not seen as a person's prompt when another

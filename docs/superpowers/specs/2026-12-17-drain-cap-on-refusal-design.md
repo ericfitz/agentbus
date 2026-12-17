@@ -61,7 +61,7 @@ Eric picked 1: it needs no earlier release and no wider read list.
   refusal. Both call one helper that opens drain control, caps the deadline for the refusal's
   `DrainID`, and closes it. The other hooks (`identity`, `unpark`, `subagent-hook`) do not
   trigger it (agent's call: they would not have delivered the notice either).
-- **Fail open.** Any error in the helper is ignored apart from one stderr line; the hook
+- **Fail open.** Any error in the helper is swallowed silently (no stderr line of its own); the hook
   still exits 0 with no block and `wait` keeps retrying as today. `hookBus` has already spent
   and canceled its own context when it returns the refusal, so the Stop hook gives the helper
   a fresh context of `hookBusWait` (3 seconds). The helper does nothing, and opens nothing,

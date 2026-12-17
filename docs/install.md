@@ -177,6 +177,8 @@ What `agentbus upgrade` does:
    sessions are the drain's participants. The message asks each agent to
    finish or checkpoint its step, save what it needs, and reply by sending
    to `dm/agentbus-upgrade`. Any send counts as ready.
+   A participant that has not replied by 75% of the way to the deadline gets
+   one reminder, a direct message only.
 2. It shows each participant as `pending`, `ready` (with the first line of
    its reply) or `gone`, and a countdown to the deadline. While the drain
    runs, a new top-level session cannot register (`upgrade_in_progress`), and
@@ -191,8 +193,10 @@ What `agentbus upgrade` does:
    phase starts at the latest, even inside a waiting `receive`).
 4. The drain ends once no participant's old process is left. The command
    prints how many agents restarted and how many exited, and a closing line
-   goes to `general` so an agent that reads the old drain notice later knows
-   the upgrade is over.
+   goes to `general` and to every participant as a direct message, so an
+   agent that reads the old drain notice later knows the upgrade is over. A
+   1.26.0 build sends neither the reminder nor the closing direct message, so
+   both first appear when upgrading from 1.27.0.
 
 The deadline is `upgrade_drain_minutes` in the config file (default 30, 1
 to 1440). It is stored when the drain starts, so it passes even if no
@@ -214,8 +218,17 @@ processes still running then send the restart message), and `agentbus upgrade
 still works, but after an early install `agentbus` on the path is the new
 build, so in practice only a TUI that is still running can cancel, from its
 upgrade view, `U` then `C` then `y`). `agentbus tui` and plain `agentbus
-upgrade` are refused and point to `agentbus upgrade --status`. No release
-raises the floor past schema 17 yet.
+upgrade` are refused and point to `agentbus upgrade --status`. When such a
+refusal reaches a Stop hook (any harness) or the first one reaches `agentbus
+wait` or `agentbus watch`, the build also brings the drain's deadline forward
+to 5 minutes from now (never later), so a busy agent that never picked up the
+notice cannot stall the upgrade: the printed deadline is the capped time. The
+`identity`, `unpark` and `subagent-hook` hooks do not do this, and a failure
+to write it changes nothing else. Release 1.27.0 raises the floor to schema
+18, so an upgrade from 1.26.0 to 1.27.0 takes this path, and every 1.26.0
+process still running once 1.27.0 opens the database answers
+`restart_required` (`agentbus wait` exits 5); restoring a database backup is
+the only way back to 1.26.0.
 
 **macOS and Linux.** The command prints the install command as soon as the
 drain starts (`brew upgrade agentbus`, or the `install.sh` one-liner; for an

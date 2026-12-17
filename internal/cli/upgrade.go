@@ -237,7 +237,7 @@ func upgradeControl(o UpgradeOptions, out io.Writer) (moved bool, err error) {
 		if o.betweenStatusAndForce != nil {
 			o.betweenStatusAndForce()
 		}
-		if err := c.Force(st.ID); errors.Is(err, bus.ErrDrainMoved) {
+		if err := c.CapDeadline(context.Background(), st.ID, time.Now()); errors.Is(err, bus.ErrDrainMoved) {
 			return true, nil
 		} else if err != nil {
 			return false, err

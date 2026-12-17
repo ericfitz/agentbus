@@ -133,18 +133,18 @@ func TestDrainControlStatusDoesNotAdvance(t *testing.T) {
 	}
 }
 
-func TestDrainControlForce(t *testing.T) {
+func TestDrainControlCapDeadline(t *testing.T) {
 	cfg := drainingAtFloor17(t)
 	db := rawDB(t, cfg)
 	before := snapshot(t, db)
 	c := openControl(t, cfg)
 	now := time.Now().UnixMilli()
-	if err := c.Force(1); err != nil {
+	if err := c.CapDeadline(context.Background(), 1, time.Now()); err != nil {
 		t.Fatal(err)
 	}
 	r := drainRowOf(t, db)
 	if r.deadline > time.Now().UnixMilli() || r.deadline > now+5000 || r.phase != "draining" || r.finalAt != 0 {
-		t.Fatalf("row after Force = %+v", r)
+		t.Fatalf("row after CapDeadline = %+v", r)
 	}
 	if after := snapshot(t, db); after != before {
 		t.Fatalf("snapshot changed: %+v -> %+v", before, after)
@@ -153,15 +153,21 @@ func TestDrainControlForce(t *testing.T) {
 		t.Fatalf("fixture snapshot %+v", before)
 	}
 	time.Sleep(5 * time.Millisecond)
-	if err := c.Force(1); err != nil {
-		t.Fatalf("second Force: %v", err)
+	if err := c.CapDeadline(context.Background(), 1, time.Now()); err != nil {
+		t.Fatalf("second CapDeadline: %v", err)
 	}
 	if again := drainRowOf(t, db); again.deadline != r.deadline {
 		t.Fatalf("deadline moved %d -> %d", r.deadline, again.deadline)
 	}
+	if err := c.CapDeadline(context.Background(), 1, time.Now().Add(time.Hour)); err != nil {
+		t.Fatalf("later CapDeadline: %v", err)
+	}
+	if later := drainRowOf(t, db); later.deadline != r.deadline {
+		t.Fatalf("a later at moved the deadline %d -> %d", r.deadline, later.deadline)
+	}
 	b, err := Open(cfg, quietLog())
 	if err != nil {
-		t.Fatalf("Open after Force: %v", err)
+		t.Fatalf("Open after CapDeadline: %v", err)
 	}
 	defer func() { _ = b.Close() }()
 	st, err := b.DrainStatus()
@@ -176,23 +182,23 @@ func TestDrainControlForce(t *testing.T) {
 	}
 }
 
-func TestDrainControlForceMoved(t *testing.T) {
+func TestDrainControlCapDeadlineMoved(t *testing.T) {
 	cfg := drainingAtFloor17(t)
 	db := rawDB(t, cfg)
 	c := openControl(t, cfg)
-	if err := c.Force(2); !errors.Is(err, ErrDrainMoved) {
+	if err := c.CapDeadline(context.Background(), 2, time.Now()); !errors.Is(err, ErrDrainMoved) {
 		t.Fatalf("Force(2) = %v, want ErrDrainMoved", err)
 	}
 	mustExec(t, db, "UPDATE upgrade_drain SET phase='final', final_at=5 WHERE id=1")
 	before := drainRowOf(t, db)
-	if err := c.Force(1); !errors.Is(err, ErrDrainMoved) {
+	if err := c.CapDeadline(context.Background(), 1, time.Now()); !errors.Is(err, ErrDrainMoved) {
 		t.Fatalf("Force(1) after final = %v, want ErrDrainMoved", err)
 	}
 	if after := drainRowOf(t, db); after != before {
 		t.Fatalf("row changed: %+v -> %+v", before, after)
 	}
 	mustExec(t, db, "UPDATE upgrade_drain SET phase='none' WHERE id=1")
-	if err := c.Force(1); !errors.Is(err, ErrDrainMoved) {
+	if err := c.CapDeadline(context.Background(), 1, time.Now()); !errors.Is(err, ErrDrainMoved) {
 		t.Fatalf("Force(1) after none = %v, want ErrDrainMoved", err)
 	}
 }
@@ -226,7 +232,7 @@ func TestDrainControlRejectsUnknownPhase(t *testing.T) {
 	}
 	// Force has no read of its own to reject the phase: it must still refuse
 	// (a conditional update on phase='draining') and leave the row alone.
-	if err := c.Force(1); !errors.Is(err, ErrDrainMoved) {
+	if err := c.CapDeadline(context.Background(), 1, time.Now()); !errors.Is(err, ErrDrainMoved) {
 		t.Errorf("Force(1) on an unknown phase = %v, want ErrDrainMoved", err)
 	}
 	if got := drainRowOf(t, db).phase; got != "bogus" {
@@ -247,7 +253,7 @@ func TestDrainControlOverlap(t *testing.T) {
 			wg.Add(1)
 			go func() {
 				defer wg.Done()
-				errs[i] = cs[i].Force(1)
+				errs[i] = cs[i].CapDeadline(context.Background(), 1, time.Now())
 				afters[i] = time.Now().UnixMilli()
 			}()
 		}
@@ -339,7 +345,7 @@ func TestDrainControlSchema17Shape(t *testing.T) {
 	if st.ID != 3 || st.Phase != DrainDraining || st.LiveSessions != 1 || !reflect.DeepEqual(st.Participants, want) {
 		t.Fatalf("status = %+v", st)
 	}
-	if err := c.Force(3); err != nil {
+	if err := c.CapDeadline(context.Background(), 3, time.Now()); err != nil {
 		t.Fatal(err)
 	}
 	if r := drainRowOf(t, db); r.deadline > time.Now().UnixMilli() {
@@ -451,5 +457,31 @@ func TestDrainControlStatusReadyGoneAndStrangers(t *testing.T) {
 	}
 	if after := snapshot(t, db); after != before {
 		t.Errorf("snapshot changed")
+	}
+}
+
+// A held write lock must not hold CapDeadline past its context (Review Focus 4).
+func TestCapDeadlineHonorsContext(t *testing.T) {
+	cfg := drainingAtFloor17(t)
+	c := openControl(t, cfg)
+	db := rawDB(t, cfg)
+	conn, err := db.Conn(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = conn.Close() }()
+	if _, err := conn.ExecContext(context.Background(), "BEGIN IMMEDIATE"); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _, _ = conn.ExecContext(context.Background(), "ROLLBACK") }()
+	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+	defer cancel()
+	start := time.Now()
+	err = c.CapDeadline(ctx, 1, time.Now())
+	if err == nil {
+		t.Fatal("CapDeadline succeeded under a held write lock")
+	}
+	if d := time.Since(start); d > 2*time.Second {
+		t.Fatalf("CapDeadline took %v with a 200 ms context (err %v)", d, err)
 	}
 }

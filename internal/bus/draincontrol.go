@@ -1,6 +1,7 @@
 package bus
 
 import (
+	"context"
 	"database/sql"
 	"errors"
 	"fmt"
@@ -16,7 +17,7 @@ import (
 // DrainControl reads and shortens a drain without migrating the database. It
 // exists for a build whose Open refuses the database (the floor guard): it
 // runs no DDL, no VACUUM and no PRAGMA user_version assignment, and its only
-// write is the one UPDATE in Force. It names only schema-17 columns of
+// write is the one UPDATE in CapDeadline. It names only schema-17 columns of
 // upgrade_drain, upgrade_participants, sessions and meta.
 type DrainControl struct {
 	db *sql.DB
@@ -172,15 +173,18 @@ func (c *DrainControl) liveSenders(cutoff int64) (map[string]bool, error) {
 	return out, internal(rows.Err())
 }
 
-// Force brings deadline_at forward to now for drain drainID and writes
-// nothing else. It never moves a deadline later, so a repeat is a no-op that
-// succeeds. Every older build's drain poll then flips the drain and sends the
-// final DMs. It returns ErrDrainMoved when drainID is not the draining drain.
-func (c *DrainControl) Force(drainID int64) error {
-	res, err := c.db.Exec("UPDATE upgrade_drain SET deadline_at = min(deadline_at, ?) WHERE id=1 AND phase='draining' AND drain_id=?",
-		time.Now().UnixMilli(), drainID)
+// CapDeadline brings deadline_at forward to at for drain drainID and writes
+// nothing else. It never moves a deadline later, so a repeat, or an at past
+// the stored deadline, is a no-op that succeeds. Every older build's drain
+// poll then flips the drain once the deadline passes and sends the final DMs.
+// ctx bounds the wait for the write lock: a spent ctx is a retryable "gave
+// up waiting" error. It returns ErrDrainMoved when drainID is not the
+// draining drain.
+func (c *DrainControl) CapDeadline(ctx context.Context, drainID int64, at time.Time) error {
+	res, err := c.db.ExecContext(ctx, "UPDATE upgrade_drain SET deadline_at = min(deadline_at, ?) WHERE id=1 AND phase='draining' AND drain_id=?",
+		at.UnixMilli(), drainID)
 	if err != nil {
-		return internal(err)
+		return internal(waitErr(err))
 	}
 	n, err := res.RowsAffected()
 	if err != nil {

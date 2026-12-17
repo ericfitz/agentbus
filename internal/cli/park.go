@@ -18,16 +18,16 @@ var ErrNoIdentity = errors.New("this session has not registered, and another ses
 
 // parkIdentity is the name `park` and `unpark` act on: as when given, else the
 // session this process runs for (SessionIdentity, ADR 0017); "" when there is
-// none.
+// none. A failed bus read is an ErrIdentityRead and no name (ADR 0035).
 //
 // h and herr are the harness lookup the caller made (findHarness) before it
 // opened the bus; with as given the caller skips the lookup and they are unused.
-func parkIdentity(b *bus.Bus, as string, h procs.Ref, herr error, cwd string, warn io.Writer) string {
+func parkIdentity(b *bus.Bus, as string, h procs.Ref, herr error, cwd string, warn io.Writer) (string, error) {
 	if as != "" {
-		return as
+		return as, nil
 	}
-	name, _ := sessionIdentityFor(b, h, herr, cwd, warn)
-	return name
+	name, _, err := sessionIdentityFor(b, h, herr, cwd, warn)
+	return name, err
 }
 
 // harnessUnlessNamed looks the harness up for a caller that has no -as; with
@@ -41,7 +41,8 @@ func harnessUnlessNamed(as string) (procs.Ref, error) {
 
 // Park is `agentbus park` (ADR 0025 decision 3): only as's direct messages
 // wake it until an unpark. Parking a parked session succeeds. Without as it
-// parks the session this process runs for, or fails with ErrNoIdentity.
+// parks the session this process runs for, or fails with ErrNoIdentity (or
+// ErrIdentityRead when the bus could not be read: nothing is parked).
 func Park(cfg config.Config, as, cwd string, out, warn io.Writer) error {
 	h, herr := harnessUnlessNamed(as) // before the bus opens: outside the hook's deadline
 	b, done, err := hookBus(cfg)
@@ -49,7 +50,10 @@ func Park(cfg config.Config, as, cwd string, out, warn io.Writer) error {
 		return err
 	}
 	defer done()
-	name := parkIdentity(b, as, h, herr, cwd, warn)
+	name, err := parkIdentity(b, as, h, herr, cwd, warn)
+	if err != nil {
+		return err
+	}
 	if name == "" {
 		return ErrNoIdentity
 	}

@@ -3,6 +3,7 @@ package cli
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -139,7 +140,10 @@ func IdentityHook(cfg *config.Config, hi HookInput, cwd string, out, warn io.Wri
 		}
 	}
 	// sessionIdentityFor already warned about a bad identity file.
-	name, _ := sessionIdentityFor(b, h, herr, cwd, warn)
+	name, _, ierr := sessionIdentityFor(b, h, herr, cwd, warn)
+	if ierr != nil {
+		_, _ = fmt.Fprintln(warn, "agentbus:", ierr)
+	}
 	if name == "" {
 		name = IdentityName(cwd, io.Discard)
 	}
@@ -233,6 +237,15 @@ func bindSessionStart(b *bus.Bus, h procs.Ref, key, cwd string, workspacePaths [
 // ancestor (ADR 0014). Tests replace it.
 var findHarness = func() (procs.Ref, error) { return procs.FindHarness(procs.System, os.Getpid()) }
 
+// ErrIdentityRead is the error of an identity lookup that could not read the
+// bus (the hook deadline spent, a busy database): no identity, as opposed to
+// "" with a nil error, which means another session holds the name. A read
+// error never yields a name, because the name might be another session's.
+var ErrIdentityRead = errors.New("could not read the bus to find this session's identity")
+
+// identityReadErr wraps a bus read error as ErrIdentityRead.
+func identityReadErr(err error) error { return fmt.Errorf("%w: %w", ErrIdentityRead, err) }
+
 // SessionIdentity is the identity of the session this process runs for
 // (ADR 0017): the live top-level session registered from the same harness
 // process, else IdentityName(cwd). IdentityName is only the name a session
@@ -240,24 +253,34 @@ var findHarness = func() (procs.Ref, error) { return procs.FindHarness(procs.Sys
 // It returns "" when this harness has registered no session and the cwd
 // name is live under another known harness: that name is provably another
 // session's, so a session that has not registered yet does not borrow it.
+// It also returns "" when a bus read fails: the name might be another
+// session's, so a read error never yields one (ADR 0035).
 func SessionIdentity(b *bus.Bus, cwd string, warn io.Writer) string {
-	name, _ := sessionIdentity(b, cwd, warn)
+	name, _, _ := sessionIdentity(b, cwd, warn)
 	return name
 }
 
 // sessionIdentity is SessionIdentity plus where the name came from:
-// SourceSession for the harness's registered session, else SourceCwd.
-func sessionIdentity(b *bus.Bus, cwd string, warn io.Writer) (name, source string) {
+// SourceSession for the harness's registered session, else SourceCwd. err is
+// an ErrIdentityRead when a bus read failed (name is then "").
+func sessionIdentity(b *bus.Bus, cwd string, warn io.Writer) (name, source string, err error) {
 	h, herr := findHarness()
 	return sessionIdentityFor(b, h, herr, cwd, warn)
 }
 
 // sessionIdentityFor is sessionIdentity for a harness the caller already
-// looked up (h, herr as findHarness returned them).
-func sessionIdentityFor(b *bus.Bus, h procs.Ref, herr error, cwd string, warn io.Writer) (name, source string) {
+// looked up (h, herr as findHarness returned them). A failed IdentityForHarness
+// read ends the resolution with no name and an ErrIdentityRead: it does not
+// fall through to the cwd name. A failed harness lookup (herr) is not a bus
+// read: the harness rules are skipped and the cwd name applies.
+func sessionIdentityFor(b *bus.Bus, h procs.Ref, herr error, cwd string, warn io.Writer) (name, source string, err error) {
 	if herr == nil {
-		if name, err := b.IdentityForHarness(h); err == nil && name != "" {
-			return name, SourceSession
+		name, err := b.IdentityForHarness(h)
+		if err != nil {
+			return "", "", identityReadErr(err)
+		}
+		if name != "" {
+			return name, SourceSession, nil
 		}
 	}
 	return cwdIdentity(b, h, herr, cwd, warn)
@@ -275,56 +298,90 @@ func sessionIdentityFor(b *bus.Bus, h procs.Ref, herr error, cwd string, warn io
 // cannot be found, the working-directory fallback with its other-harness
 // guard applies.
 //
+// A failed bus read at any step ends the resolution with "" (ADR 0035): no
+// later rule and no cwd fallback runs, and the error is written to warn.
+//
 // h and herr are the harness lookup the entry point made before it opened the
 // bus (findHarness), so the lookup stays outside the hook's deadline.
 func hookSessionIdentity(b *bus.Bus, hi HookInput, h procs.Ref, herr error, cwd string, warn io.Writer) string {
-	if !bus.ValidSessionKey(hi.SessionID) {
-		name, _ := sessionIdentityFor(b, h, herr, cwd, warn)
-		return name
+	name, err := hookSessionIdentityErr(b, hi, h, herr, cwd, warn)
+	if err != nil {
+		_, _ = fmt.Fprintln(warn, "agentbus:", err)
 	}
-	if name, err := b.SuggestedNameForSessionKey(hi.SessionID); err == nil && name != "" {
-		return name
-	}
-	if herr == nil {
-		if held, keyed, err := b.HarnessSession(h); err == nil && held != "" {
-			if keyed {
-				return ""
-			}
-			return held
-		}
-	}
-	name, _ := cwdIdentity(b, h, herr, cwd, warn)
 	return name
 }
 
-// cwdIdentity is the working-directory fallback of sessionIdentity: the cwd
-// name, or "" when it is live under another known harness than h.
-func cwdIdentity(b *bus.Bus, h procs.Ref, herr error, cwd string, warn io.Writer) (name, source string) {
-	name = IdentityName(cwd, warn)
+// hookSessionIdentityErr is hookSessionIdentity with the read error returned
+// instead of written.
+func hookSessionIdentityErr(b *bus.Bus, hi HookInput, h procs.Ref, herr error, cwd string, warn io.Writer) (string, error) {
+	if !bus.ValidSessionKey(hi.SessionID) {
+		name, _, err := sessionIdentityFor(b, h, herr, cwd, warn)
+		return name, err
+	}
+	name, err := b.SuggestedNameForSessionKey(hi.SessionID)
+	if err != nil {
+		return "", identityReadErr(err)
+	}
+	if name != "" {
+		return name, nil
+	}
 	if herr == nil {
-		if other, live, err := b.SessionHarness(name); err == nil && live && other.Pid > 0 && other != h {
-			return "", SourceCwd
+		held, keyed, err := b.HarnessSession(h)
+		if err != nil {
+			return "", identityReadErr(err)
+		}
+		if held != "" {
+			if keyed {
+				return "", nil
+			}
+			return held, nil
 		}
 	}
-	return name, SourceCwd
+	name, _, err = cwdIdentity(b, h, herr, cwd, warn)
+	return name, err
+}
+
+// cwdIdentity is the working-directory fallback of sessionIdentity: the cwd
+// name, or "" when it is live under another known harness than h. A failed
+// SessionHarness read returns "" and an ErrIdentityRead: an unreadable name
+// is not a free one.
+func cwdIdentity(b *bus.Bus, h procs.Ref, herr error, cwd string, warn io.Writer) (name, source string, err error) {
+	name = IdentityName(cwd, warn)
+	if herr == nil {
+		other, live, err := b.SessionHarness(name)
+		if err != nil {
+			return "", "", identityReadErr(err)
+		}
+		if live && other.Pid > 0 && other != h {
+			return "", SourceCwd, nil
+		}
+	}
+	return name, SourceCwd, nil
 }
 
 // WaitIdentity is SessionIdentity for a caller with no bus open: `agentbus
 // wait` without -as, "" included. If the bus cannot be opened it falls back
-// to IdentityName(cwd); the wait itself then reports the open error. The
+// to IdentityName(cwd); the wait itself then reports the open error. A bus
+// that opens but cannot be read yields "" (see WaitIdentitySource). The
 // caller waits out the floor guard (AwaitDrainGuard) first, or the fallback
 // would pick the cwd name while a drain is refusing Open.
 func WaitIdentity(cfg config.Config, cwd string, warn io.Writer) string {
-	name, _ := WaitIdentitySource(cfg, cwd, warn)
+	name, _, _ := WaitIdentitySource(cfg, cwd, warn)
 	return name
 }
 
+// openWaitBus opens the bus for WaitIdentitySource. Tests replace it.
+var openWaitBus = bus.Open
+
 // WaitIdentitySource is WaitIdentity plus how the name was chosen
-// (SourceSession or SourceCwd), for the wait's pidfile.
-func WaitIdentitySource(cfg config.Config, cwd string, warn io.Writer) (name, source string) {
-	b, err := bus.Open(cfg, slog.New(slog.NewTextHandler(io.Discard, nil)))
-	if err != nil {
-		return IdentityName(cwd, warn), SourceCwd
+// (SourceSession or SourceCwd), for the wait's pidfile. When the bus opens
+// but a read fails, name is "" and err is an ErrIdentityRead: the caller must
+// not wait under the cwd name (ADR 0035). A failed Open keeps the cwd
+// fallback and a nil err.
+func WaitIdentitySource(cfg config.Config, cwd string, warn io.Writer) (name, source string, err error) {
+	b, oerr := openWaitBus(cfg, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	if oerr != nil {
+		return IdentityName(cwd, warn), SourceCwd, nil
 	}
 	defer func() { _ = b.Close() }()
 	return sessionIdentity(b, cwd, warn)

@@ -481,12 +481,12 @@ func TestWaitIdentityAfterGuardIsTheSessionName(t *testing.T) {
 	if err := os.MkdirAll(cwd, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	name, source := WaitIdentitySource(cfg, cwd, io.Discard)
+	name, source, _ := WaitIdentitySource(cfg, cwd, io.Discard)
 	if name != "myrepo" || source != SourceCwd {
 		t.Fatalf("while guarded: %q, %q, want the cwd name and SourceCwd", name, source)
 	}
 	awaitLifted(t, cfg, newGuardLift(cfg))
-	name, source = WaitIdentitySource(cfg, cwd, io.Discard)
+	name, source, _ = WaitIdentitySource(cfg, cwd, io.Discard)
 	if name != "Zed" || source != SourceSession {
 		t.Fatalf("after the guard: %q, %q, want Zed and SourceSession", name, source)
 	}

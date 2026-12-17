@@ -192,7 +192,7 @@ func TestIdentityChangesAfterStaleSweepWhileHarnessSame(t *testing.T) {
 	if r.Sender != first || r.Sender == second {
 		t.Fatalf("re-registered as %q, want the bare name %q (was %q)", r.Sender, first, second)
 	}
-	name, src := WaitIdentitySource(cfg, cwd, io.Discard)
+	name, src, _ := WaitIdentitySource(cfg, cwd, io.Discard)
 	if name != first || src != SourceSession {
 		t.Fatalf("WaitIdentitySource = %q, %q; want %q, session", name, src, first)
 	}
@@ -201,7 +201,7 @@ func TestIdentityChangesAfterStaleSweepWhileHarnessSame(t *testing.T) {
 func TestWaitIdentitySourceCwdFallback(t *testing.T) {
 	cfg, cwd, first, _, _ := twoSessions(t)
 	setHarness(t, procs.Ref{}, procs.ErrGone)
-	name, src := WaitIdentitySource(cfg, cwd, io.Discard)
+	name, src, _ := WaitIdentitySource(cfg, cwd, io.Discard)
 	if name != first || src != SourceCwd {
 		t.Fatalf("WaitIdentitySource = %q, %q; want %q, cwd", name, src, first)
 	}

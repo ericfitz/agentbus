@@ -1222,7 +1222,10 @@ the Codex app-server daemon, after installing the build and restarting Codex.
   session registered from its own harness. `agentbus wait`, `watch` and
   `park` without `-as` use that harness lookup. Without a match (or on a
   platform other than macOS, Linux and Windows) they use the working
-  directory's identity, what `agentbus identity` prints. So a second session
+  directory's identity, what `agentbus identity` prints. If the bus opens
+  but cannot be read (a busy database, the hook deadline spent), they have no
+  identity instead: the hooks do nothing, `park` and `set-status` fail, and
+  `wait` and `watch` exit 2 asking you to retry or pass `-as`. So a second session
   in one repository, registered as `<name>2`, gets its own hooks and wait.
 - `agentbus subagent-hook` is the Claude Code SubagentStart hook. It reads
   `cwd` and `agent_type` from stdin and, when its session is registered,

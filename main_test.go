@@ -1410,3 +1410,25 @@ func TestNoTerminalQueryInTUI(t *testing.T) {
 		}
 	}
 }
+
+// A wait or watch without -as prints its own message for each way it can have
+// no identity, and exits 2 for both (#90).
+func TestNoIdentityExitMessages(t *testing.T) {
+	read := fmt.Errorf("%w: database is locked", cli.ErrIdentityRead)
+	var buf bytes.Buffer
+	if code := noIdentityExit(read, &buf); code != 2 {
+		t.Fatalf("code %d", code)
+	}
+	for _, want := range []string{"could not read the bus", "database is locked", "retry", "-as"} {
+		if !strings.Contains(buf.String(), want) {
+			t.Fatalf("read error message %q lacks %q", buf.String(), want)
+		}
+	}
+	if strings.Contains(buf.String(), "holds this repository's name") {
+		t.Fatalf("read error message must not blame another session: %q", buf.String())
+	}
+	buf.Reset()
+	if code := noIdentityExit(nil, &buf); code != 2 || !strings.Contains(buf.String(), "another session holds this repository's name") {
+		t.Fatalf("code %d, message %q", code, buf.String())
+	}
+}

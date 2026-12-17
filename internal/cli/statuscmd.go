@@ -24,7 +24,10 @@ func SetStatusCmd(cfg config.Config, as, cwd, tag, text, problem string, out, wa
 		return err
 	}
 	defer func() { _ = b.Close() }()
-	name := parkIdentity(b, as, h, herr, cwd, warn)
+	name, err := parkIdentity(b, as, h, herr, cwd, warn)
+	if err != nil {
+		return err
+	}
 	if name == "" {
 		return ErrNoIdentity
 	}

@@ -53,6 +53,18 @@ func waitMismatchLine(as string) string {
 	return "agentbus: " + as + " is registered from a different harness process than this wait's (a wrapper such as bwrap or op run sits between them?); not waiting"
 }
 
+// noIdentityExit prints why a wait or watch without -as has no identity and
+// returns its exit code 2: the bus could not be read (err is an
+// ErrIdentityRead), or another session holds this repository's name.
+func noIdentityExit(err error, stderr io.Writer) int {
+	if errors.Is(err, cli.ErrIdentityRead) {
+		_, _ = fmt.Fprintf(stderr, "agentbus: %v; retry, or pass -as\n", err)
+	} else {
+		_, _ = fmt.Fprintln(stderr, "agentbus: this session has not registered, and another session holds this repository's name; register first or pass -as")
+	}
+	return 2
+}
+
 // waitRestartLine is what a wait prints on stderr before exiting 5.
 const waitRestartLine = "agentbus: upgrade in progress or this build is too old; restart or reconnect your agentbus session, register again, then start a new wait"
 
@@ -270,9 +282,9 @@ func run(cmd string, args []string) int {
 				fmt.Fprintln(os.Stderr, "agentbus:", err)
 				return 2
 			}
-			if o.As, o.IdentitySource = cli.WaitIdentitySource(cfg, cwd, os.Stderr); o.As == "" {
-				fmt.Fprintln(os.Stderr, "agentbus: this session has not registered, and another session holds this repository's name; register first or pass -as")
-				return 2
+			var ierr error
+			if o.As, o.IdentitySource, ierr = cli.WaitIdentitySource(cfg, cwd, os.Stderr); o.As == "" {
+				return noIdentityExit(ierr, os.Stderr)
 			}
 		}
 		switch err := cli.Wait(ctx, o, os.Stdout); {
@@ -333,9 +345,9 @@ func run(cmd string, args []string) int {
 				fmt.Fprintln(os.Stderr, "agentbus:", err)
 				return 2
 			}
-			if o.As, o.IdentitySource = cli.WaitIdentitySource(cfg, cwd, os.Stderr); o.As == "" {
-				fmt.Fprintln(os.Stderr, "agentbus: this session has not registered, and another session holds this repository's name; register first or pass -as")
-				return 2
+			var ierr error
+			if o.As, o.IdentitySource, ierr = cli.WaitIdentitySource(cfg, cwd, os.Stderr); o.As == "" {
+				return noIdentityExit(ierr, os.Stderr)
 			}
 		}
 		switch err := cli.Watch(ctx, o, os.Stdout); {

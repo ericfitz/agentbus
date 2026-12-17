@@ -81,9 +81,17 @@ func peerOpen(t *testing.T, cfg config.Config) *bus.Bus {
 
 func runIdentityHook(t *testing.T, cfg config.Config, hi HookInput) string {
 	t.Helper()
-	var out bytes.Buffer
-	if err := IdentityHook(&cfg, hi, hi.Cwd, &out, io.Discard); err != nil {
-		t.Fatal(err)
+	var out, warn bytes.Buffer
+	start := time.Now()
+	err := IdentityHook(&cfg, hi, hi.Cwd, &out, &warn)
+	took := time.Since(start).Round(time.Millisecond)
+	t.Cleanup(func() { // the hook's warning says why it printed the line it did
+		if t.Failed() {
+			t.Logf("IdentityHook(session %q, source %q) took %v and warned %q", hi.SessionID, hi.Source, took, warn.String())
+		}
+	})
+	if err != nil {
+		t.Fatalf("%v; warn %q", err, warn.String())
 	}
 	return out.String()
 }

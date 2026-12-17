@@ -6,6 +6,7 @@ import (
 	"errors"
 	"slices"
 	"strings"
+	"time"
 )
 
 // prefixKinds maps each channel-name prefix to the kind it implies: a
@@ -312,8 +313,17 @@ func (b *Bus) deleteChannel(name, except string, expiryCutoff int64) (Channel, b
 	return c, true, nil
 }
 
+// emptyChannelGrace is how long an empty, unsubscribed channel is spared
+// after its creation. It is long enough that an agent which creates a
+// channel or a task list and first uses it later in the same piece of work
+// (or a slow host's round trips) keeps it, and short enough that an
+// abandoned empty channel is still cleaned up. Not configurable.
+const emptyChannelGrace = time.Hour
+
 // reapEmptyChannels is the tick's step: drop non-default channels holding no
 // messages (tombstones included) and no subscription from a live session,
+// and created more than emptyChannelGrace ago (a new channel has had no
+// chance to be used yet; create_channel does not subscribe its creator),
 // along with every subscription to a channel that no longer exists (the
 // stale sessions' rows on the channels just dropped). A subscription
 // without its channel makes the subscriber's every receive fail on the
@@ -333,18 +343,44 @@ func (b *Bus) reapEmptyChannels() error {
 	if err != nil {
 		return err
 	}
-	if _, err := tx.Exec(`DELETE FROM channels WHERE name NOT IN (`+strings.Repeat("?,", len(names)-1)+`?)
+	// RETURNING names exactly the rows this delete removed, so the log
+	// cannot name a channel that survived.
+	rows, err := tx.Query(`DELETE FROM channels WHERE name NOT IN (`+strings.Repeat("?,", len(names)-1)+`?)
 	  AND name NOT LIKE 'dm/%'
+	  AND created_at < ?
 	  AND NOT EXISTS (SELECT 1 FROM messages m WHERE m.channel=channels.name)
-	  AND NOT EXISTS (SELECT 1 FROM subscriptions s JOIN sessions x ON x.sender=s.sender WHERE s.channel=channels.name AND x.heartbeat>=?)`,
-		append(names, cutoff)...); err != nil {
+	  AND NOT EXISTS (SELECT 1 FROM subscriptions s JOIN sessions x ON x.sender=s.sender WHERE s.channel=channels.name AND x.heartbeat>=?)
+	  RETURNING name`,
+		append(names, b.nowMs()-emptyChannelGrace.Milliseconds(), cutoff)...)
+	if err != nil {
 		return err
 	}
+	var reaped []string
+	for rows.Next() {
+		var n string
+		if err := rows.Scan(&n); err != nil {
+			_ = rows.Close()
+			return err
+		}
+		reaped = append(reaped, n)
+	}
+	if err := rows.Err(); err != nil {
+		_ = rows.Close()
+		return err
+	}
+	_ = rows.Close()
 	// The tags/ pseudo row (tag subscriptions) has no channel behind it on purpose.
 	if _, err := tx.Exec(`DELETE FROM subscriptions WHERE channel NOT IN (SELECT name FROM channels) AND channel<>?`, tagSource); err != nil {
 		return err
 	}
-	return tx.Commit()
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	if len(reaped) > 0 {
+		slices.Sort(reaped)
+		b.log.Info("empty channels reaped", "count", len(reaped), "channels", strings.Join(reaped, ","))
+	}
+	return nil
 }
 
 // RenameChannel moves channel from to to, carrying its messages and

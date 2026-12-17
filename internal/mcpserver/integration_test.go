@@ -163,6 +163,13 @@ func spawn(t *testing.T, dataDir string) *proc {
 			t.Logf("close client session: %v", err)
 		}
 	})
+	// Runs before the close above (cleanups are last in, first out): a failed
+	// test shows what the process itself logged, such as a maintenance reap.
+	t.Cleanup(func() {
+		if t.Failed() {
+			t.Logf("agentbus mcp stderr:\n%s", stderr.String())
+		}
+	})
 	return p
 }
 

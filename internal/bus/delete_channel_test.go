@@ -91,6 +91,17 @@ func TestTickReapsEmptyUnsubscribedChannels(t *testing.T) {
 		t.Fatal(err)
 	}
 	fill(t, b, sam, "full", 1, 10)
+	// Inside the grace nothing is reaped, the empty channel included (#97).
+	b.Tick(context.Background())
+	if n := countRows(t, b, "SELECT count(*) FROM channels WHERE name='empty'"); n != 1 {
+		t.Fatal("empty channel reaped inside the grace")
+	}
+	// Past the grace, with Sam still alive, the empty one goes.
+	pastGrace := time.Now().Add(2 * emptyChannelGrace)
+	b.Now = func() time.Time { return pastGrace }
+	if err := b.Heartbeat(); err != nil {
+		t.Fatal(err)
+	}
 	b.Tick(context.Background())
 	for name, want := range map[string]int{"empty": 0, "subscribed": 1, "full": 1, "general": 1, "memory": 1} {
 		if n := countRows(t, b, "SELECT count(*) FROM channels WHERE name=?", name); n != want {
@@ -99,7 +110,7 @@ func TestTickReapsEmptyUnsubscribedChannels(t *testing.T) {
 	}
 	// A channel whose only subscriber went stale is reaped once the
 	// session expires, even though its subscription row lingers.
-	b.Now = func() time.Time { return time.Now().Add(time.Minute) }
+	b.Now = func() time.Time { return pastGrace.Add(time.Minute) }
 	b.Tick(context.Background())
 	if n := countRows(t, b, "SELECT count(*) FROM channels WHERE name='subscribed'"); n != 0 {
 		t.Fatal("stale-subscribed empty channel not reaped")

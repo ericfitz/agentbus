@@ -54,3 +54,23 @@ Design: `docs/superpowers/specs/2026-09-27-task-channel-and-memory-expiry-design
 - A memory that is only ever read through `history` or the TUI expires.
 - Schema v7; all hosts must upgrade and restart together.
 - Amended by ADR 0033 (items 6 and 7: serving, feedback, soft pruning).
+
+## Amendment (2026-12-16): the empty-channel reaper spares a new channel (#97)
+
+The empty-channel reaper (a tick step) deleted any non-default, non-`dm/`
+channel with no messages and no live subscriber, however new. `create_channel`
+does not subscribe its creator, so a tick landing between a create and its
+first `send`, `subscribe` or `task_create` removed the channel and the next
+call failed with `not_found`; slow hosts (Windows arm64 CI) widened the window.
+
+The reaper now also requires `created_at` to be more than one hour before the
+tick, by the bus clock. A task list (`tasks/<effort>`) gets the same grace. The
+reap logs once at Info (`empty channels reaped`, with the count and names)
+when it deletes anything. The text above is the original decision and is left
+unchanged.
+
+The one-hour grace is a builder choice (the controller's, 2026-12-16), not a
+human decision, and awaits Eric's confirmation. It is a constant
+(`emptyChannelGrace`), not configuration. Channels that exist when the new
+build first ticks keep their stored `created_at` (a migrated channel carries
+its migration time), so an old empty channel is reaped as before.

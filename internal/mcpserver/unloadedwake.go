@@ -427,7 +427,7 @@ func (p *unloadedPass) target(ctx context.Context, t bus.CodexWakeTarget) (fired
 		w.backoff = map[string]unloadedBackoff{}
 	}
 	w.backoff[as] = bo
-	w.log.Debug("codex unloaded wake: backing off this target", "as", as, "delay", bo.delay)
+	w.log.Debug("codex unloaded wake: attempt started; the next one waits this long if it fails", "as", as, "delay", bo.delay)
 	// Rule 4.
 	c, ok := p.conn(ctx)
 	if !ok {

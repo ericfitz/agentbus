@@ -799,6 +799,7 @@ func TestUnloadedDaemonUnreachable(t *testing.T) {
 	e.d.Stop()
 	before := e.samRow()
 	e.mustPass(0)
+	e.advance(unloadedBackoffMax)
 	e.mustPass(0)
 	if e.q.count() != 0 || e.samRow() != before {
 		t.Fatalf("a claim or command happened: %d, %+v", e.q.count(), e.samRow())

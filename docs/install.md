@@ -195,8 +195,9 @@ What `agentbus upgrade` does:
    prints how many agents restarted and how many exited, and a closing line
    goes to `general` and to every participant as a direct message, so an
    agent that reads the old drain notice later knows the upgrade is over. A
-   1.26.0 build sends neither the reminder nor the closing direct message, so
-   both first appear when upgrading from 1.27.0.
+   1.26.0 build sends no reminder, so that first appears when upgrading from
+   1.27.0; the closing message is sent by whichever process ends the drain, so
+   in the 1.26.0 to 1.27.0 upgrade the new build sends it.
 
 The deadline is `upgrade_drain_minutes` in the config file (default 30, 1
 to 1440). It is stored when the drain starts, so it passes even if no
@@ -226,8 +227,9 @@ notice cannot stall the upgrade: the printed deadline is the capped time. The
 `identity`, `unpark` and `subagent-hook` hooks do not do this, and a failure
 to write it changes nothing else. Release 1.27.0 raises the floor to schema
 18, so an upgrade from 1.26.0 to 1.27.0 takes this path, and every 1.26.0
-process still running once 1.27.0 opens the database answers
-`restart_required` (`agentbus wait` exits 5); restoring a database backup is
+process still running once 1.27.0 opens the database answers every tool,
+`receive` included, with `restart_required` (`agentbus wait` exits 5), and a
+1.26.0 server exits about a minute after the final phase; restoring a database backup is
 the only way back to 1.26.0.
 
 **macOS and Linux.** The command prints the install command as soon as the
@@ -239,8 +241,13 @@ new binary. Claude Code's `/mcp` reconnect keeps the conversation, and
 path and restarts itself when a different build appears there (it checks
 that the new file runs `agentbus version`); press `r` to restart at once if
 you installed before starting it, `esc` to keep the old build running, `q` to
-quit. An agent that restarts before you install loads the old build again,
-and is not upgraded.
+quit. Install while the drain runs and before you reconnect or restart any
+agent. An agent that restarts before you install loads the old build again,
+and from 1.27.0 on the new build cuts it off with `restart_required` the
+first time it opens the database, so it must restart again. On macOS and
+Linux `agentbus upgrade` returns only when the drain has ended (phase `none`,
+after every participant has restarted or exited), so do not chain the install
+after it with `&&`.
 
 **Windows.** Windows cannot replace a running program, so do not install
 yet. The final message tells each agent to stop using agentbus and to tell

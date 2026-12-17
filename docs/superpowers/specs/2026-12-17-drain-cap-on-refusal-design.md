@@ -113,8 +113,9 @@ Design (agent's proposal, accepted by Eric):
 - **With the cap.** The 75% point is computed from the deadline as it stands, so when the cap
   or `--force` brings the deadline in past that point the reminder is due at the next check
   (and is skipped when the drain flips to `final` in that same check).
-- **Limit.** A 1.26.0 process has no reminder and no finish DM. In the 1.26.0 to 1.27.0
-  upgrade the old processes do the sending, so both first appear when upgrading from 1.27.0.
+- **Limit.** A 1.26.0 process has no reminder. The finish DM is sent by whichever process
+  ends the drain, so in the 1.26.0 to 1.27.0 upgrade the new build sends it; only the
+  reminder first appears when upgrading from 1.27.0.
 - **Tests.** Reminder: not before 75%; once at 75% to pending participants only (not ready,
   not gone); a second advance and a second process send nothing more; a deadline moved in
   makes it due; none after `final`. Finish: each participant gets the DM and `general` still

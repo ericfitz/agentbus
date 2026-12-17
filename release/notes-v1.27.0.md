@@ -6,15 +6,29 @@ refresh the skill and the Codex prompt (their text changed). The database
 moves to schema 18, which adds one table and one lease row, and this
 release raises the compatibility floor to 18 (#78). Every agent session
 must restart: a 1.26.0 process still running after 1.27.0 opens the
-database answers `restart_required` to every tool but `receive`, and its
-`agentbus wait` exits 5. There is no downgrade to 1.26.0 without restoring a
+database answers every tool, `receive` included, with `restart_required`,
+and its `agentbus wait` exits 5. When this happens in the middle of a drain,
+the agent reads the restart message and the finish message only after its
+session reconnects. A 1.26.0 server exits on its own about a minute after
+the drain's final phase. There is no downgrade to 1.26.0 without restoring a
 database backup.
 
-On macOS and Linux, once you install early (while agents are still
-pausing), the new build's Stop hook and `agentbus wait` cannot open the
-database yet. The first one that is refused brings the drain's deadline
-forward to 5 minutes from now, so the drain ends within 5 minutes of the
-first agent turn end or `agentbus wait` start under the new build.
+On macOS and Linux, install while the drain runs and before you reconnect
+or restart any agent, and do not chain the install after `agentbus upgrade`
+with `&&`: that command returns only once the drain has ended, after every
+agent has already restarted. An agent restarted before the install loads
+1.26.0 again, and the new build cuts it off with `restart_required` the
+first time it opens the database.
+
+Once you install early (while agents are still pausing), the new build's
+Stop hook and `agentbus wait` cannot open the database yet. The first one
+that is refused brings the drain's deadline forward to 5 minutes from now,
+so the drain reaches its final phase (the restart message) within 5 minutes
+of the first agent turn end or `agentbus wait` start under the new build.
+Those 5 minutes apply to every agent, including one that the first message
+told 30 minutes and that is still checkpointing. If your agents need more
+than 5 minutes to reach a pause point, wait for their replies before you
+install.
 
 `agentbus install` also changes Codex's Stop and UserPromptSubmit hook
 lines (they now carry `-format codex`, see #100 below). Codex asks you to
@@ -58,8 +72,10 @@ check.
   guard refuses brings the deadline forward to 5 minutes from now (#78).
 - An upgrade drain sends a participant that has not replied one reminder
   direct message at 75% of the time to the deadline, and a direct message
-  when it finishes, as well as the post on `general`. A 1.26.0 build does
-  neither, so both first appear when upgrading from 1.27.0 (#78).
+  when it finishes, as well as the post on `general`. A 1.26.0 build sends
+  no reminder, so that first appears when upgrading from 1.27.0; the finish
+  message is sent by whichever process ends the drain, so in the 1.26.0 to
+  1.27.0 upgrade the new build sends it (#78).
 - Codex and Claude Code hooks find a resumed session's name before its agent
   registers again, through the key's session binding (#98). A prompt typed
   into a resumed Codex thread was not seen as a person's prompt when another

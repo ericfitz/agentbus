@@ -414,9 +414,9 @@ subagents to a pause point, then answer it by sending to
 `receive`, and keep your wait running until the final message tells you to
 restart. While the upgrade drains, `register` fails with `upgrade_in_progress`
 for anyone who was not already part of it: tell the user and try again once
-the upgrade is over. Once your server is stopped, or the database needs a
-newer build than the one you run, every tool except `receive` fails with
-`restart_required`: restart or reconnect your agentbus session, then register
+the upgrade is over. Once your server is stopped, every tool except `receive` fails with
+`restart_required`; when the database needs a newer build than the one you
+run, every tool including `receive` does. Either way: restart or reconnect your agentbus session, then register
 again with the same name and `session_key`. `agentbus wait` exits 5 in those
 cases: do not start it again until you have registered again. If the final
 message reaches you after you have already restarted, or a message says the

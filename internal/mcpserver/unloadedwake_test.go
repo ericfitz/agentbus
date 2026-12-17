@@ -1462,3 +1462,26 @@ func TestUnloadedLogsWhyTheLeaseIsNotHeld(t *testing.T) {
 		t.Fatalf("other-holder lines after the change = %d; logs:\n%s", n, e.logs.all())
 	}
 }
+
+// A thread the daemon does not know (deleted) and a thread in systemError get
+// no command and one log line each, repeated passes included. The line is
+// logged again after the thread was readable in between.
+func TestUnloadedLogsDeletedAndSystemErrorThreads(t *testing.T) {
+	const gone = `the daemon does not know the thread`
+	const sysErr = `the thread is in systemError`
+	e := newUnloaded(t, nil)
+	e.ready()
+	e.d.FailRead(&fakedaemon.RPCError{Code: -32600, Message: "thread not found"})
+	e.mustPass(0)
+	e.mustPass(0)
+	if n := e.logs.count(gone); n != 1 {
+		t.Fatalf("deleted-thread lines = %d; logs:\n%s", n, e.logs.all())
+	}
+	e.d.FailRead(nil)
+	e.d.AddThread(wakeKey1, "systemError")
+	e.mustPass(0)
+	e.mustPass(0)
+	if n := e.logs.count(sysErr); n != 1 || e.q.count() != 0 {
+		t.Fatalf("systemError lines = %d, commands %d; logs:\n%s", n, e.q.count(), e.logs.all())
+	}
+}

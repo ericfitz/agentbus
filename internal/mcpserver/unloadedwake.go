@@ -300,21 +300,28 @@ func (p *unloadedPass) conn(ctx context.Context) (*codexwake.Client, bool) {
 func (p *unloadedPass) read(ctx context.Context, c *codexwake.Client, threadID string) (string, error) {
 	ids, err := c.LoadedThreads(ctx)
 	if err != nil {
-		return p.rpc(err)
+		return p.rpc(err, threadID)
 	}
 	st, err := c.StatusOf(ctx, threadID)
 	if err != nil {
-		return p.rpc(err)
+		return p.rpc(err, threadID)
 	}
+	p.w.clear("rpc:" + threadID)
 	listed := slices.Contains(ids, threadID)
 	switch {
 	case listed && st == codexwake.StatusIdle:
+		p.w.clear("systemerror:" + threadID)
 		return readLoaded, nil
 	case !listed && st == codexwake.StatusNotLoaded:
+		p.w.clear("systemerror:" + threadID)
 		return readUnloaded, nil
 	}
 	switch st {
-	case codexwake.StatusIdle, codexwake.StatusActive, codexwake.StatusNotLoaded, codexwake.StatusSystemError:
+	case codexwake.StatusSystemError:
+		if p.w.set("systemerror:" + threadID) {
+			p.w.log.Warn("codex unloaded wake: the thread is in systemError; no command", "thread", threadID)
+		}
+	case codexwake.StatusIdle, codexwake.StatusActive, codexwake.StatusNotLoaded:
 	default:
 		if p.w.set("unknown:" + string(st)) {
 			p.w.log.Warn("codex unloaded wake: unknown thread status; no command", "status", string(st))
@@ -323,9 +330,12 @@ func (p *unloadedPass) read(ctx context.Context, c *codexwake.Client, threadID s
 	return readOther, nil
 }
 
-func (p *unloadedPass) rpc(err error) (string, error) {
+func (p *unloadedPass) rpc(err error, threadID string) (string, error) {
 	var re *codexwake.RPCError
 	if errors.As(err, &re) {
+		if p.w.set("rpc:" + threadID) {
+			p.w.log.Warn("codex unloaded wake: the daemon does not know the thread (deleted?); no command", "thread", threadID, "err", err)
+		}
 		return readOther, nil
 	}
 	return readOther, err

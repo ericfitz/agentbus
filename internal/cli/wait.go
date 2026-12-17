@@ -90,6 +90,7 @@ func AwaitDrainGuard(ctx context.Context, cfg config.Config, timeout time.Durati
 		}
 		if !warned {
 			warned = true
+			capDrainOnRefusal(cfg, err, time.Now())
 			_, _ = fmt.Fprintln(warn, "agentbus:", err)
 		}
 		select {

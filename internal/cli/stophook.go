@@ -73,6 +73,7 @@ func stopHookWith(cfg config.Config, in io.Reader, out, warn io.Writer, nudgeAlo
 	h, herr := findHarness() // before the bus opens: outside the hook's deadline
 	b, done, err := hookBus(cfg)
 	if err != nil {
+		capDrainOnRefusal(cfg, err, time.Now())
 		_, _ = fmt.Fprintln(warn, "agentbus stop-hook:", err)
 		return
 	}

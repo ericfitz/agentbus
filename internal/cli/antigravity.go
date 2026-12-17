@@ -6,6 +6,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"time"
 
 	"github.com/ericfitz/agentbus/internal/bus"
 	"github.com/ericfitz/agentbus/internal/config"
@@ -32,12 +33,16 @@ func agyInput(hi HookInput, ok bool, event string) (sub, valid bool) {
 }
 
 // agyBus opens the bus for an adapter; nil on failure, after a warning that
-// names only the open error.
+// names only the open error. capOnRefusal, set only by the Stop hook, also
+// caps the drain a floor-guard refusal names (#78).
 // It opens through hookBus, so the hook gives up after hookBusWait; done
 // closes the bus and is nil with it.
-func agyBus(cfg config.Config, warn io.Writer) (*bus.Bus, func()) {
+func agyBus(cfg config.Config, warn io.Writer, capOnRefusal bool) (*bus.Bus, func()) {
 	b, done, err := hookBus(cfg)
 	if err != nil {
+		if capOnRefusal {
+			capDrainOnRefusal(cfg, err, time.Now())
+		}
 		_, _ = fmt.Fprintln(warn, "agentbus:", err)
 		return nil, nil
 	}
@@ -92,7 +97,7 @@ func IdentityAntigravity(cfg *config.Config, hi HookInput, ok bool, out, warn io
 	if !sub {
 		h, herr = findHarness() // before the bus opens: outside the hook's deadline
 	}
-	b, done := agyBus(*cfg, warn)
+	b, done := agyBus(*cfg, warn, false)
 	if b == nil {
 		return
 	}
@@ -150,7 +155,7 @@ func StopHookAntigravity(cfg config.Config, hi HookInput, ok bool, out, warn io.
 		(hi.TerminationReason != "" && hi.TerminationReason != "NO_TOOL_CALL") {
 		return
 	}
-	b, done := agyBus(cfg, warn)
+	b, done := agyBus(cfg, warn, true)
 	if b == nil {
 		return
 	}
@@ -180,7 +185,7 @@ func UnparkAntigravity(cfg config.Config, hi HookInput, ok bool) {
 	if !valid || sub || hi.InvocationNum != 0 {
 		return
 	}
-	b, done := agyBus(cfg, io.Discard)
+	b, done := agyBus(cfg, io.Discard, false)
 	if b == nil {
 		return
 	}

@@ -39,7 +39,11 @@ const (
 )
 
 // optOutMethods are notifications the daemon is asked not to send. The
-// daemon may ignore the field; the reader drops what arrives anyway.
+// daemon may ignore the field; the reader drops what arrives anyway. Codex
+// 0.178.0 accepts the field (testdata/spike-0.178.0-probe.jsonl, line 3) and
+// honors it: with it no remoteControl/status/changed followed initialize; a
+// recording without it had one. thread/goal/updated and thread/closed were
+// not emitted in either run.
 var optOutMethods = []string{
 	"thread/goal/updated",
 	"account/updated",

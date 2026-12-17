@@ -379,7 +379,7 @@ func TestUnknownThreadReadErrors(t *testing.T) {
 	const id = "00000000-0000-7000-8000-0000000000ff"
 	m := call(t, ws, 2, "thread/read", `{"threadId":"`+id+`"}`)
 	e, _ := m["error"].(map[string]any)
-	if e == nil || e["code"] != float64(-32603) || e["message"] != "no rollout found for thread id "+id {
+	if e == nil || e["code"] != float64(-32600) || e["message"] != "thread not loaded: "+id {
 		t.Fatalf("reply = %v", m)
 	}
 

@@ -30,7 +30,9 @@ import (
 )
 
 // StdoutQueued is the line `codex queue` printed in the spike; %s is the
-// thread passed.
+// thread passed. Codex 0.178.0 printed the same single line, exit 0 and nothing
+// on stderr, for `--resume` with the thread loaded and not loaded
+// (testdata/queue-resume-0.178.0.txt).
 const StdoutQueued = "Queued message 00000000-0000-7000-8000-0000000000aa for thread %s.\n"
 
 // StderrNoRollout is what `codex queue` printed for a thread with no rollout.

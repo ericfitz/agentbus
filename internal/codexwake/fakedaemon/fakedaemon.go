@@ -505,6 +505,7 @@ func (d *Daemon) loadedList(raw json.RawMessage, reply func(any), fail func(int,
 			return
 		}
 	}
+	// Codex 0.178.0 accepts limit (testdata/spike-0.178.0-probe.jsonl, line 6).
 	start, limit := 0, defaultPageSize
 	if p.Cursor != nil {
 		n, err := strconv.Atoi(*p.Cursor)
@@ -554,7 +555,8 @@ func (d *Daemon) threadRead(raw json.RawMessage, reply func(any), fail func(int,
 		return
 	}
 	if !known {
-		fail(codeInternal, "no rollout found for thread id "+p.ThreadID)
+		// Codex 0.178.0 (testdata/spike-0.178.0-probe.jsonl, line 8).
+		fail(codeInvalidRequest, "thread not loaded: "+p.ThreadID)
 		return
 	}
 	reply(map[string]any{

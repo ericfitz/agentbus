@@ -1,0 +1,23 @@
+# codex queue --thread=<id> --message=<text> --resume, Codex CLI 0.178.0 (stdout and stderr merged, then /usr/bin/time -p and the exit code).
+# Ids are placeholders. loaded-1 and loaded-2: thread open in the TUI. unloaded: thread not loaded in the daemon.
+
+## loaded-1
+Queued message 00000000-0000-7000-8000-0000000000aa for thread 00000000-0000-7000-8000-000000000001.
+real 0.05
+user 0.01
+sys 0.03
+exit=0
+
+## loaded-2
+Queued message 00000000-0000-7000-8000-0000000000aa for thread 00000000-0000-7000-8000-000000000001.
+real 0.04
+user 0.01
+sys 0.03
+exit=0
+
+## unloaded
+Queued message 00000000-0000-7000-8000-0000000000aa for thread 00000000-0000-7000-8000-000000000001.
+real 0.08
+user 0.01
+sys 0.03
+exit=0

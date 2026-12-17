@@ -1,0 +1,4 @@
+{"ms":4978,"dir":"recv","frame":{"emittedAtMs":1797536404885,"method":"thread/status/changed","params":{"status":{"activeFlags":[],"type":"active"},"threadId":"00000000-0000-7000-8000-000000000001"}}}
+{"ms":33072,"dir":"recv","frame":{"emittedAtMs":1797536432979,"method":"thread/status/changed","params":{"status":{"type":"idle"},"threadId":"00000000-0000-7000-8000-000000000001"}}}
+{"ms":33083,"dir":"recv","frame":{"emittedAtMs":1797536432990,"method":"thread/status/changed","params":{"status":{"activeFlags":[],"type":"active"},"threadId":"00000000-0000-7000-8000-000000000001"}}}
+{"ms":34921,"dir":"recv","frame":{"emittedAtMs":1797536434828,"method":"thread/status/changed","params":{"status":{"type":"idle"},"threadId":"00000000-0000-7000-8000-000000000001"}}}

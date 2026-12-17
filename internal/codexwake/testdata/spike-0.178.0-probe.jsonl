@@ -1,0 +1,8 @@
+{"ms":0,"dir":"http","frame":{"responseHeaders":{"Connection":["Upgrade"],"Sec-Websocket-Accept":["7BQFTYrc35skutmEICHzCuwY2b4="],"Upgrade":["websocket"],"X-Codex-Websocket-Max-Unfragmented-Message-Bytes":["16777216"]},"status":101,"url":"ws://localhost/"}}
+{"ms":0,"dir":"send","frame":{"id":1,"method":"initialize","params":{"capabilities":{"optOutNotificationMethods":["thread/goal/updated","account/updated","remoteControl/status/changed","thread/closed"]},"clientInfo":{"name":"agentbus-spike","version":"0"}}}}
+{"ms":0,"dir":"recv","frame":{"id":1,"result":{"codexHome":"/home/user/.codex","platformFamily":"unix","platformOs":"macos","userAgent":"redacted"}}}
+{"ms":1,"dir":"send","frame":{"method":"initialized"}}
+{"ms":1,"dir":"send","frame":{"id":2,"method":"thread/loaded/list","params":{"limit":100}}}
+{"ms":1,"dir":"recv","frame":{"id":2,"result":{"data":[],"nextCursor":null}}}
+{"ms":1,"dir":"send","frame":{"id":3,"method":"thread/read","params":{"threadId":"00000000-0000-7000-8000-000000000001"}}}
+{"ms":2,"dir":"recv","frame":{"error":{"code":-32600,"message":"thread not loaded: 00000000-0000-7000-8000-000000000001"},"id":3}}

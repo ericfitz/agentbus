@@ -491,7 +491,10 @@ func TestUnlistedIdleThreadNeverQueues(t *testing.T) {
 }
 
 // Finding 11: the daemon reports idle for a few ms between queued turns. An
-// idle blip shorter than Settle, then active again, must not fire.
+// idle blip shorter than Settle, then active again, must not fire. Codex
+// 0.178.0 showed an 11 ms gap (idle, then active) between a queued turn and
+// the next, far under the default Settle of 2 s
+// (testdata/spike-0.178.0-queue-status.jsonl, lines 2 and 3).
 func TestIdleBlipAfterActiveNeverFires(t *testing.T) {
 	slow := testTiming
 	slow.Settle = 200 * time.Millisecond
@@ -1382,9 +1385,9 @@ func TestCoordinatorOnlyWakeStillTripsLoopGuard(t *testing.T) {
 	r.promptUncounted.Store(true)
 	r.start()
 	r.pending.Store(1)
-	max := r.b.t.MaxWakes
-	eventually(t, "wakes up to the guard", r.calls(max))
-	r.noMoreThan(t, max)
+	limit := r.b.t.MaxWakes
+	eventually(t, "wakes up to the guard", r.calls(limit))
+	r.noMoreThan(t, limit)
 	if n := r.log.count(slog.LevelWarn, "wake loop guard tripped"); n != 1 {
 		t.Fatalf("guard warnings = %d, want 1", n)
 	}

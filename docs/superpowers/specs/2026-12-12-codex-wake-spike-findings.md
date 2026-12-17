@@ -203,3 +203,36 @@ build. Times are UTC.
   `headless_wakes` was 1. Step 4 passes.
 - Driving Codex through tmux: send the Enter about a second after the text. An Enter sent at
   once is taken as a newline in the composer, and the prompt is never submitted.
+
+## #101 live checks (2026-12-17)
+
+Codex CLI 0.178.0, app-server daemon 0.178.0, macOS arm64. Runs 1 and 2 used a throwaway
+`CODEX_HOME` that was never signed in (the daemon started normally). Runs 3 and 4 used a signed-in
+home with a scratch working directory and one thread (id starts `01a28584`), four short turns.
+Recordings: `internal/codexwake/testdata/spike-0.178.0-probe.jsonl`,
+`internal/codexwake/testdata/spike-0.178.0-queue-status.jsonl` (only the test thread's status
+lines) and `internal/codexwake/fakecodex/testdata/queue-resume-0.178.0.txt`. Raw recordings from the
+signed-in home are not kept in the repository.
+
+| Item | Observed | Box |
+| --- | --- | --- |
+| 1. `limit` | `thread/loaded/list` with `{"limit":100}` was accepted: `{"data":[],"nextCursor":null}`, the same as with `{}`. | ticked |
+| 2. Opt-out | `initialize` with `optOutNotificationMethods` succeeded with the same reply as without it. Without the list `remoteControl/status/changed` arrived right after `initialize`; with it, it did not. A loaded-thread recording made with the list had no `account/updated` or `remoteControl/status/changed`; the unloaded one, made without it, had one of each. `thread/goal/updated` and `thread/closed` were not emitted in either run, so those two are unobserved. | ticked |
+| 3. `--resume` output | All three commands (loaded twice, unloaded once) printed exactly one stdout line, `Queued message <message-id> for thread <thread-id>.`, exit 0, nothing on stderr. No warning line appeared. | ticked |
+| 4. `thread/read` error | For a thread id the daemon does not know: code -32600, message `thread not loaded: <thread-id>`. The fake used -32603 `no rollout found for thread id` (the wording `codex queue` prints); it now uses the recorded code and message. | ticked |
+| 5. Idle flicker | Command 2 was queued while turn 1 ran, so this is a measurement. Status lines for the thread: active at 4978 ms, idle at 33072, active at 33083, idle at 34921. The gap between turn 1's idle and turn 2's active is 11 ms, far under the default `Settle` (2 s). `TestIdleBlipAfterActiveNeverFires` already drives such a blip. | ticked |
+| 6. Command duration | `real` 0.05 s and 0.04 s (loaded), 0.08 s (unloaded). `codex queue --resume` does not stay attached: command 1 returned in 0.05 s while its turn ran about 28 s. | ticked |
+| 7. Turn during the command | The turn's `active` is emitted at about the moment the command returns (10 ms apart for turn 1); its `idle` always falls after the command has returned. For the unloaded thread, the load's idle and the turn's active came 17 ms apart, about 5 s into the recording, after the command had returned. No turn went active and back to idle inside a command. | ticked |
+| #102 layout | With a `CODEX_HOME` whose standard socket path exceeds the limit, `<home>/app-server-control/app-server-control.sock` is a symlink to a 94-byte path under `/private/tmp/codex-daemon-<uid>/`, named by 64 hex characters. `codex app-server daemon version` reports `socketPath` as the long standard path, not the short target, so the `daemon version` fallback cannot help a long home; resolving the symlink is the fix that works. | n/a |
+
+Notes:
+
+- Item 6 implies `queueTimeout` (60 s) bounds only the command's own run, never a turn. Whether to
+  change it, or the outcome mapping, is a design decision and was not made here.
+- Item 7 implies a wake's command returns before its turn becomes visible as `active`; the bridge's
+  existing settle and poll timing already covers that order. No timing change was made.
+- Side effects: the signed-in home's own hooks registered the test thread on the agent bus under a
+  name taken from its working directory, and its Stop hook blocked once, so turn 1 holds a second
+  short response. No message was sent to it, so no bridge wake added turns. No approval prompt
+  appeared for `sleep 20`.
+- All items ran; no box stays open.

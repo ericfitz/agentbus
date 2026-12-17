@@ -2000,11 +2000,7 @@ func TestSchema17FromThreeStarts(t *testing.T) {
 	}{{"fresh", fresh}, {"v16", v16}, {"dev17", dev}} {
 		for pass := 1; pass <= 2; pass++ {
 			b := reopenQuiet(t, tc.cfg)
-			wantPhase := "none"
-			if pass == 2 {
-				wantPhase = "draining"
-			}
-			checkDrainSchema(t, tc.name, b, wantPhase)
+			checkDrainSchema(t, tc.name, b, "none")
 			if tc.name == "v16" {
 				if n := countRows(t, b, "SELECT count(*) FROM sessions WHERE sender='Old'"); n != 1 {
 					t.Fatalf("pass %d: session row lost", pass)
@@ -2014,13 +2010,14 @@ func TestSchema17FromThreeStarts(t *testing.T) {
 				}
 			}
 			if pass == 1 {
-				mustExec(t, b.sqldb, "UPDATE upgrade_drain SET phase='draining', drain_id=1, started_at=5, deadline_at=9, started_build='b'")
+				// The phase stays none: a reopen that finds a due drain advances it (Open), and this test is about the tables surviving a reopen.
+				mustExec(t, b.sqldb, "UPDATE upgrade_drain SET drain_id=1, started_at=5, deadline_at=9, started_build='b'")
 				mustExec(t, b.sqldb, "INSERT INTO upgrade_participants(sender,drain_dm_seq,ready_text) VALUES('Sam',7,'ok')")
 			} else {
 				var phase, build, text string
 				var id, started, deadline, dm int64
 				if err := b.db.QueryRow("SELECT phase, drain_id, started_at, deadline_at, started_build FROM upgrade_drain").Scan(&phase, &id, &started, &deadline, &build); err != nil ||
-					phase != "draining" || id != 1 || started != 5 || deadline != 9 || build != "b" {
+					phase != "none" || id != 1 || started != 5 || deadline != 9 || build != "b" {
 					t.Fatalf("%s: drain row changed: %q %d %d %d %q, %v", tc.name, phase, id, started, deadline, build, err)
 				}
 				if err := b.db.QueryRow("SELECT drain_dm_seq, ready_text FROM upgrade_participants WHERE sender='Sam'").Scan(&dm, &text); err != nil || dm != 7 || text != "ok" {

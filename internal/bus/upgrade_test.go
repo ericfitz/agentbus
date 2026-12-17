@@ -368,13 +368,18 @@ func TestFlipSendsOneFinalDMPerRecipient(t *testing.T) {
 	if _, _, err := b.StartDrain("1"); err != nil {
 		t.Fatal(err)
 	}
+	// Open the buses before the drain is due: an Open on an overdue drain
+	// flips it, and then nothing would race.
+	var others []*Bus
+	for range 8 {
+		others = append(others, otherBus(t, b.cfg))
+	}
 	if _, err := b.db.Exec("UPDATE upgrade_drain SET deadline_at=1"); err != nil {
 		t.Fatal(err)
 	}
 	var wg sync.WaitGroup
 	start := make(chan struct{})
-	for range 8 {
-		o := otherBus(t, b.cfg)
+	for _, o := range others {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
@@ -689,6 +694,7 @@ func TestParticipantState(t *testing.T) {
 func TestStartDrainCompletesLeftoverFinal(t *testing.T) {
 	b := newTestBus(t)
 	repo := agentOn(t, b.cfg, "repo", "")
+	second := otherBus(t, b.cfg) // opened before ForceDrain: an Open on a due drain advances it
 	if _, _, err := b.StartDrain("1"); err != nil {
 		t.Fatal(err)
 	}
@@ -698,7 +704,7 @@ func TestStartDrainCompletesLeftoverFinal(t *testing.T) {
 	if err := repo.EndSessions(); err != nil {
 		t.Fatal(err)
 	}
-	st, started, err := otherBus(t, b.cfg).StartDrain("2")
+	st, started, err := second.StartDrain("2")
 	if err != nil || !started || st.ID != 2 || st.StartedBuild != "2" {
 		t.Fatalf("started=%v err=%v %+v", started, err, st)
 	}
@@ -991,11 +997,11 @@ func TestRegisterAdvancesAStaleDrain(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	re := otherBus(t, b.cfg) // opened before the drain is due: an Open on a due drain advances it
 	if err := repo.EndSessions(); err != nil {
 		t.Fatal(err)
 	}
 	// Nothing polls; the deadline passes.
-	re := otherBus(t, b.cfg)
 	re.Now = func() time.Time { return time.UnixMilli(st.DeadlineAt + 1000) }
 	if _, err := re.RegisterSession(RegisterOptions{Name: "unrelated", Context: "repo", Resume: true}); err != nil {
 		t.Fatal(err)
@@ -2652,5 +2658,114 @@ func TestDrainFinishDMs(t *testing.T) {
 		if n != 1 {
 			t.Fatalf("%s has %d finish messages, want 1", ch, n)
 		}
+	}
+}
+
+func phaseOf(t *testing.T, b *Bus) string {
+	t.Helper()
+	var phase string
+	if err := b.db.QueryRow("SELECT phase FROM upgrade_drain WHERE id=1").Scan(&phase); err != nil {
+		t.Fatal(err)
+	}
+	return phase
+}
+
+func finalDMCount(t *testing.T, b *Bus, channel string) int {
+	t.Helper()
+	var n int
+	if err := b.db.QueryRow("SELECT count(*) FROM messages WHERE channel=? AND subject=?", channel, finalDMSubject).Scan(&n); err != nil {
+		t.Fatal(err)
+	}
+	return n
+}
+
+// Fails without the advance in Open: the phase stays draining, B is drained,
+// and the re-registered row is old.
+func TestOpenAfterDeadlineFlipsAndIsNotDrained(t *testing.T) {
+	a := newTestBus(t)
+	p := agentOn(t, a.cfg, "repo", "K1")
+	if _, _, err := a.StartDrain("1"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.db.Exec("UPDATE upgrade_drain SET deadline_at=?", time.Now().UnixMilli()-1); err != nil {
+		t.Fatal(err)
+	}
+	if got := phaseOf(t, a); got != string(DrainDraining) {
+		t.Fatalf("phase %q before the open", got)
+	}
+	b := otherBus(t, a.cfg)
+	if got := phaseOf(t, b); got != string(DrainFinal) {
+		t.Fatalf("phase %q after Open, want final", got)
+	}
+	if n := finalDMCount(t, b, "dm/repo"); n != 1 {
+		t.Fatalf("%d final DMs", n)
+	}
+	var finalAt int64
+	if err := b.db.QueryRow("SELECT final_at FROM upgrade_drain WHERE id=1").Scan(&finalAt); err != nil || b.OpenedAt() <= finalAt {
+		t.Fatalf("OpenedAt=%d final_at=%d err=%v", b.OpenedAt(), finalAt, err)
+	}
+	if d, _, _, err := b.DrainExit(); err != nil || d {
+		t.Fatalf("B drained=%v err=%v", d, err)
+	}
+	if d, _, left, err := p.DrainExit(); err != nil || !d || left <= 0 {
+		t.Fatalf("participant drained=%v left=%v err=%v", d, left, err)
+	}
+	c := otherBus(t, a.cfg)
+	if d, _, _, err := c.DrainExit(); err != nil || d {
+		t.Fatalf("C drained=%v err=%v", d, err)
+	}
+	if n := finalDMCount(t, c, "dm/repo"); n != 1 {
+		t.Fatalf("%d final DMs after the third open", n)
+	}
+	if _, err := b.RegisterSession(RegisterOptions{Name: "repo", Context: "repo", Resume: true, SessionKey: "K1"}); err != nil {
+		t.Fatal(err)
+	}
+	st, err := b.DrainStatus()
+	if err != nil || len(st.Participants) != 1 || st.Participants[0].Old || st.Phase != DrainNone {
+		t.Fatalf("%+v %v", st, err)
+	}
+}
+
+// Fails without the advance in Open: B is drained.
+func TestOpenWithNobodyPendingFlipsAndIsNotDrained(t *testing.T) {
+	a := newTestBus(t)
+	p := agentOn(t, a.cfg, "repo", "K1")
+	if _, _, err := a.StartDrain("1"); err != nil {
+		t.Fatal(err)
+	}
+	if err := p.EndSessions(); err != nil {
+		t.Fatal(err)
+	}
+	b := otherBus(t, a.cfg)
+	if got := phaseOf(t, b); got != string(DrainNone) {
+		t.Fatalf("phase %q after Open, want none", got)
+	}
+	if d, _, _, err := b.DrainExit(); err != nil || d {
+		t.Fatalf("B drained=%v err=%v", d, err)
+	}
+	if n := finalDMCount(t, b, "dm/repo"); n != 1 {
+		t.Fatalf("%d final DMs", n)
+	}
+	var n int
+	if err := b.db.QueryRow("SELECT count(*) FROM messages WHERE channel='dm/repo' AND subject=?", finishedSubject).Scan(&n); err != nil || n != 1 {
+		t.Fatalf("%d finish messages err=%v", n, err)
+	}
+}
+
+func TestOpenSurvivesAFailedAdvance(t *testing.T) {
+	a := newTestBus(t)
+	agentOn(t, a.cfg, "repo", "K1")
+	if _, _, err := a.StartDrain("1"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.db.Exec("UPDATE upgrade_drain SET deadline_at=?", time.Now().UnixMilli()-1); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.db.Exec("CREATE TRIGGER fail_drain BEFORE UPDATE ON upgrade_drain BEGIN SELECT RAISE(ABORT,'boom'); END"); err != nil {
+		t.Fatal(err)
+	}
+	b := otherBus(t, a.cfg)
+	if got := phaseOf(t, b); got != string(DrainDraining) {
+		t.Fatalf("phase %q, want draining", got)
 	}
 }

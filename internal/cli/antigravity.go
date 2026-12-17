@@ -98,6 +98,8 @@ func IdentityAntigravity(cfg *config.Config, hi HookInput, ok bool, out, warn io
 	}
 	defer done()
 	if sub {
+		// The live row only, unlike the stop hook and unpark: a subagent
+		// pointed at a lapsed parent's name could not register under it.
 		parent, err := b.IdentityForSessionKey(hi.RootConversationID)
 		if err != nil || parent == "" {
 			return
@@ -137,7 +139,9 @@ func IdentityAntigravity(cfg *config.Config, hi HookInput, ok bool, out, warn io
 
 // StopHookAntigravity is `agentbus stop-hook -format antigravity` (Stop). It
 // prints {"decision":"continue","reason":...} for a top-level conversation
-// with a live session when stopReason has something to say, and only for the
+// whose key resolves to a name (its live session, else the name
+// session_bindings records for it while no live session holds that name; an
+// error means none) when stopReason has something to say, and only for the
 // first stop of a turn (agy 1.5.25 reports continuationActive false on its
 // second stop, so executionNum is checked too).
 func StopHookAntigravity(cfg config.Config, hi HookInput, ok bool, out, warn io.Writer) {
@@ -151,7 +155,7 @@ func StopHookAntigravity(cfg config.Config, hi HookInput, ok bool, out, warn io.
 		return
 	}
 	defer done()
-	as, err := b.IdentityForSessionKey(hi.RootConversationID)
+	as, err := b.SuggestedNameForSessionKey(hi.RootConversationID)
 	if err != nil || as == "" {
 		return
 	}
@@ -167,8 +171,10 @@ func StopHookAntigravity(cfg config.Config, hi HookInput, ok bool, out, warn io.
 }
 
 // UnparkAntigravity is `agentbus unpark -format antigravity` (PreInvocation):
-// the first invocation of a top-level conversation unparks its session. It
-// prints nothing.
+// the first invocation of a top-level conversation unparks the name its key
+// resolves to: its live session, else the name session_bindings records for
+// it while no live session holds that name. An error or no name does nothing.
+// It prints nothing.
 func UnparkAntigravity(cfg config.Config, hi HookInput, ok bool) {
 	sub, valid := agyInput(hi, ok, "PreInvocation")
 	if !valid || sub || hi.InvocationNum != 0 {
@@ -179,7 +185,7 @@ func UnparkAntigravity(cfg config.Config, hi HookInput, ok bool) {
 		return
 	}
 	defer done()
-	if as, err := b.IdentityForSessionKey(hi.RootConversationID); err == nil && as != "" {
+	if as, err := b.SuggestedNameForSessionKey(hi.RootConversationID); err == nil && as != "" {
 		_ = b.Unpark(as)
 	}
 }

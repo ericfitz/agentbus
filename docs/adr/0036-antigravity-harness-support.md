@@ -58,6 +58,8 @@ A live verification spike against `agy` 1.5.25 ([2026-12-08-antigravity-research
      - **Builder's call 5, confirmed by Eric as a human decision on 2026-12-14.** The classification travels in `hook_handoffs.source` (`startup` for a Desktop or IDE conversation), not in a new column: a column is a schema 18 migration.
      - **Verified live and not.** The CLI payload was recorded from `agy` 1.5.30 (`internal/cli/testdata/agy/session-start-cli.json`, redacted): both paths contain `.gemini/antigravity-cli`. The Desktop and IDE directory names come from Antigravity's `hooks.md` only; no Desktop or IDE payload has been recorded. Issue #80 asks for one.
 
+   - **Amendment 2026-12-16 (issue #99; human-made decision, Eric, 2026-12-16).** `agentbus stop-hook -format antigravity` and `agentbus unpark -format antigravity` resolve `rootConversationId` as the Claude Code and Codex hooks do after #98 (ADR 0035): the live top-level session row, else the name `session_bindings` records for the key while no live session holds that name. A resumed conversation whose row has lapsed is therefore unparked by its first invocation, and its stop hook reports the bound name's waiting messages (the status nudge needs a live row and is not sent for a lapsed one). Where the bullets above say "no live session binding", read "no name resolved this way". An error from the lookup resolves no name and the hook does nothing (ADR 0035, #90). **Exception:** the subagent note in `SessionStart` keeps the live-row lookup, because it is emitted only when the parent has a live row: a subagent pointed at a lapsed parent's name could not register under it.
+
 4. **Terminal sandbox policy (preserve user settings; document optional shell commands):**
    - `agentbus install` **never** edits `~/.gemini/antigravity-cli/settings.json`.
    - **Default sandbox works out of the box for MCP and hooks:** All MCP tools and all three lifecycle hooks (`SessionStart`, `PreInvocation`, `Stop`) run outside Antigravity's terminal sandbox with zero settings changes.
@@ -70,5 +72,5 @@ A live verification spike against `agy` 1.5.25 ([2026-12-08-antigravity-research
 
 - `agentbus install` and `agentbus uninstall` support `claude`, `codex`, `grok`, and `antigravity` from one table, with exact handler matching, JSON type validation, idempotency, and backups.
 - Existing Claude Code, Codex, and Grok installations are unaffected by Antigravity's hook formats.
-- Antigravity hooks act only for live conversation bindings, keep repository paths out of model instructions, and leave the user's sandbox settings untouched.
+- Antigravity hooks act only for conversations whose key resolves to a name (amendment 2026-12-16), keep repository paths out of model instructions, and leave the user's sandbox settings untouched.
 - Antigravity 2.0 Desktop and Antigravity IDE can reuse the `~/.gemini/config/` layout, hook adapters, and ADR 0035 `session_key` + `cwd` design directly without throwaway work.

@@ -162,7 +162,7 @@ func TestActionSitesUseTheActionDeadline(t *testing.T) {
 			}
 		}},
 		{"drain", nil, func(t *testing.T, f *fixture) { f.key("esc"); f.key("U") }, func(f *fixture) { f.key("y") }, func(t *testing.T, f *fixture) {
-			if st, err := f.ab.DrainStatus(); err != nil || st.Phase != "none" && st.Phase != "" {
+			if st, err := f.ab.DrainStatus(); err != nil || st.Phase != "none" {
 				t.Fatalf("drain = %+v, %v", st, err)
 			}
 		}},
@@ -181,5 +181,48 @@ func TestActionSitesUseTheActionDeadline(t *testing.T) {
 			}
 			tc.check(t, f)
 		})
+	}
+}
+
+// The subscribe after a successful CreateChannel takes its own action
+// deadline: with only that one spent, the channel exists, the toast says the
+// bus gave up, and nothing is subscribed.
+func TestCreateChannelSubscribeGivesUpOnItsOwnDeadline(t *testing.T) {
+	f := newFixture(t)
+	f.key("esc")
+	f.key("c")
+	for _, r := range "ops" {
+		f.key(string(r))
+	}
+	old := newActionContext
+	calls := 0
+	newActionContext = func(parent context.Context, d time.Duration) (context.Context, context.CancelFunc) {
+		calls++
+		if calls > 1 { // the subscribe's view; the first is CreateChannel's
+			d = -time.Millisecond
+		}
+		return old(parent, d)
+	}
+	t.Cleanup(func() { newActionContext = old })
+	f.key("enter")
+	if calls != 2 {
+		t.Fatalf("action deadlines made = %d, want 2 (create, then subscribe)", calls)
+	}
+	if !strings.Contains(f.m.toast, gaveUpText) {
+		t.Fatalf("toast = %q, want it to contain %q", f.m.toast, gaveUpText)
+	}
+	chans, err := f.ab.ListChannels(f.sam)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var made bool
+	for _, c := range chans {
+		made = made || c.Name == "ops"
+	}
+	if !made {
+		t.Fatal("ops was not created")
+	}
+	if n := subscriptionRows(t, f, "ops"); n != 0 {
+		t.Fatalf("ops has %d subscription rows despite the give-up", n)
 	}
 }

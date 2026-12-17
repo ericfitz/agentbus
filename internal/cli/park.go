@@ -31,11 +31,16 @@ func parkIdentity(b *bus.Bus, as string, h procs.Ref, herr error, cwd string, wa
 	return name, err
 }
 
+// errHarnessNotLooked is harnessUnlessNamed's error when as was given and no
+// lookup ran.
+var errHarnessNotLooked = errors.New("no harness lookup: -as was given")
+
 // harnessUnlessNamed looks the harness up for a caller that has no -as; with
-// as given nothing consults it, so no lookup runs.
+// as given nothing consults it, so no lookup runs and the result is a zero Ref
+// with errHarnessNotLooked, never a zero Ref that reads as a harness found.
 func harnessUnlessNamed(as string) (procs.Ref, error) {
 	if as != "" {
-		return procs.Ref{}, nil
+		return procs.Ref{}, errHarnessNotLooked
 	}
 	return findHarness()
 }

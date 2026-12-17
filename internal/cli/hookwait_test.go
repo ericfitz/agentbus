@@ -260,6 +260,21 @@ func TestHooksGiveUpAfterOpen(t *testing.T) {
 		hi := HookInput{HookEventName: "Stop", ConversationID: "ROOT", RootConversationID: "ROOT", TerminationReason: "NO_TOOL_CALL"}
 		noOut(t, func(out, warn io.Writer) { StopHookAntigravity(e.cfg, hi, true, out, warn) })
 	})
+	t.Run("IdentityAntigravity", func(t *testing.T) {
+		e := newAgyEnv(t)
+		hi := HookInput{HookEventName: "SessionStart", ConversationID: "ROOT3", RootConversationID: "ROOT3", Cwd: t.TempDir()}
+		// Without the give-up this call hands the workspace to register and
+		// injects the identity line (TestAntigravityCwdFallback).
+		spentHookDeadline(t)
+		var out, warn bytes.Buffer
+		IdentityAntigravity(&e.cfg, hi, true, &out, &warn)
+		if out.Len() != 0 || !strings.Contains(warn.String(), gaveUp) {
+			t.Fatalf("out %q warn %q; want no output and %q", out.String(), warn.String(), gaveUp)
+		}
+		if _, found, err := e.b.HookHandoffFor("ROOT3"); err != nil || found {
+			t.Fatalf("a hook that gave up must leave no handoff: found=%v err=%v", found, err)
+		}
+	})
 	t.Run("Park -as", func(t *testing.T) {
 		cfg, b, _ := parkEnv(t)
 		spentHookDeadline(t)

@@ -2,6 +2,10 @@
 
 agentbus: a Go CLI, MCP server and TUI for coordinating agents (see README.md and docs/).
 
+Use cases:
+
+- One person, one machine, a few agents per repo; Codex runs one MCP server per thread.
+
 ## Commands
 
 - Build: `make build` (`CGO_ENABLED=0 -trimpath` like release.sh; stamps `git describe` as the version, see Makefile). Pure Go; SQLite is `modernc.org/sqlite`.

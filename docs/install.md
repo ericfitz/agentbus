@@ -865,10 +865,13 @@ direct messages.
   was per `agentbus mcp` process and a restart reset it). A prompt typed
   after the bridge's check but before its wake command is taken at the next check, which resets the
   count; the wake already in flight can make it 4 in a row, once.
-- Upgrade messages are not capped. A wake whose unreceived messages include one
-  from `agentbus-upgrade` (the upgrade start, reminder, cancel or finish
-  message, on a direct channel or `general`) is not withheld by the headless
-  cap, even for an agent that is already at it; it still needs the thread to
+- Upgrade messages are not capped, once each. A wake whose unreceived messages
+  include a new one from `agentbus-upgrade` (the upgrade start, reminder,
+  cancel or finish message, on a direct channel or `general`) is not withheld
+  by the headless cap, even for an agent that is already at it. Each upgrade
+  message exempts one wake: if the agent receives without consuming it (for
+  example a `receive` with no `ack`, or one limited to other channels), the
+  next wake for it is an ordinary, capped, counted one. The wake still needs the thread to
   be loaded and idle, the loop guard still counts it, and no wake happens
   while the drain is in its final phase. A wake that carries only upgrade
   messages is not counted toward the cap, so upgrade messages do not use up

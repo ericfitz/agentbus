@@ -125,9 +125,13 @@ check.
   message from the closed-thread waker. They still never wake a closed
   thread (#101).
 - Upgrade messages no longer use up a Codex agent's 3 headless wakes, and they
-  reach an agent that is already at the cap: a wake that carries one is not
-  withheld by the cap, and a wake that carries only upgrade messages is not
-  counted toward it. Because the cap no longer limits them, whoever can run
+  reach an agent that is already at the cap: a wake that carries a new one is
+  not withheld by the cap, and a wake that carries only upgrade messages is not
+  counted toward it. Each upgrade message exempts one wake (human decision,
+  Eric, 2026-12-17; the bridge tracks the highest upgrade-message sequence
+  number it has already woken for, in memory), so an agent that receives
+  without consuming it is not woken past the cap again and again. Because the
+  cap does not limit them, whoever can run
   `agentbus upgrade` can cause up to three such wakes per drain (#101).
 - A headless wake cap that another process cleared (the closed-thread waker's
   holder, on a typed prompt) takes effect at once; the bridge's own count no

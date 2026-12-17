@@ -536,22 +536,29 @@ func TestUnloadedWakePromptPendingBatch(t *testing.T) {
 func TestIdleWakePromptCoordinatorFlags(t *testing.T) {
 	cfg, sam, pat := wakeTestBus(t)
 	wakeSend(t, pat, "Pat", bus.DMChannel("Sam"))
-	if got, has, only := IdleWakePrompt(sam, cfg, "Sam"); got == "" || has || only {
-		t.Fatalf("peer DM only: text %q has=%v only=%v, want text and both false", got, has, only)
+	if got, has, only := IdleWakePrompt(sam, cfg, "Sam"); got == "" || has != 0 || only {
+		t.Fatalf("peer DM only: text %q seq=%d only=%v, want text, seq 0 and only false", got, has, only)
 	}
 	if _, _, err := pat.StartDrain("test"); err != nil {
 		t.Fatal(err)
 	}
-	if got, has, only := IdleWakePrompt(sam, cfg, "Sam"); got == "" || !has || only {
-		t.Fatalf("mixed: text %q has=%v only=%v, want has true, only false", got, has, only)
+	got, seq1, only := IdleWakePrompt(sam, cfg, "Sam")
+	if got == "" || seq1 == 0 || only {
+		t.Fatalf("mixed: text %q seq=%d only=%v, want seq set, only false", got, seq1, only)
+	}
+	if _, _, err := pat.CancelDrain(); err != nil {
+		t.Fatal(err)
+	}
+	if _, seq2, _ := IdleWakePrompt(sam, cfg, "Sam"); seq2 <= seq1 {
+		t.Fatalf("a newer coordinator message: seq %d, want above %d", seq2, seq1)
 	}
 
 	cfg2, sam2, pat2 := wakeTestBus(t)
 	if _, _, err := pat2.StartDrain("test"); err != nil {
 		t.Fatal(err)
 	}
-	if got, has, only := IdleWakePrompt(sam2, cfg2, "Sam"); got == "" || !has || !only {
-		t.Fatalf("drain only: text %q has=%v only=%v, want both true", got, has, only)
+	if got, has, only := IdleWakePrompt(sam2, cfg2, "Sam"); got == "" || has == 0 || !only {
+		t.Fatalf("drain only: text %q seq=%d only=%v, want seq set and only true", got, has, only)
 	}
 }
 
@@ -565,7 +572,7 @@ func TestIdleWakePromptCoordinatorOnlyNotAtPeekLimit(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if got, has, only := IdleWakePrompt(sam, cfg, "Sam"); got == "" || !has || only {
-		t.Fatalf("at the peek limit: text %q has=%v only=%v, want has true, only false", got, has, only)
+	if got, has, only := IdleWakePrompt(sam, cfg, "Sam"); got == "" || has == 0 || only {
+		t.Fatalf("at the peek limit: text %q seq=%d only=%v, want seq set, only false", got, has, only)
 	}
 }

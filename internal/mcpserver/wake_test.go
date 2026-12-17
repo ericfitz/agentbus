@@ -1028,3 +1028,67 @@ func TestWakeCoordinatorMessagesAndTheCap(t *testing.T) {
 	eventually(t, "the mixed wake", func() bool { return e.q.count() == 4 })
 	headless(2)
 }
+
+// Each coordinator message exempts one wake from the cap, not every later
+// wake: an agent that receives without consuming the message does not keep the
+// bridge firing (decision 12, amended 2026-12-17).
+func TestWakeCoordinatorMessageExemptsOneWake(t *testing.T) {
+	recv := func(e *wakeEnv, cs *mcp.ClientSession, args map[string]any) {
+		t.Helper()
+		out, res := call(t, cs, "receive", args)
+		if res.IsError {
+			t.Fatalf("receive: %v", out)
+		}
+		setStatus(e.t, e.d, wakeKey1, "idle")
+	}
+	t.Run("bare receive", func(t *testing.T) {
+		e := newWakeEnv(t, wakeOpts{timing: func(tm *codexwake.Timing) { tm.MaxHeadlessWakes = 1 }})
+		cs := e.connect("codex-mcp-client")
+		e.register(cs, "Sam", wakeKey1)
+		// A peer DM received and not acked puts the count at the cap.
+		e.dm("Sam", "hello")
+		eventually(t, "wake 1", func() bool { return e.q.count() == 1 })
+		recv(e, cs, map[string]any{"as": "Sam"})
+		eventually(t, "headless count 1", func() bool { row, ok := e.targetRow("Sam"); return ok && row.HeadlessWakes == 1 })
+		if _, _, err := e.peer.StartDrain("test"); err != nil {
+			t.Fatal(err)
+		}
+		// The drain messages wake once, through the cap. A bare receive gets
+		// the unacked batch back and consumes neither of them.
+		eventually(t, "the exempt wake", func() bool { return e.q.count() == 2 })
+		recv(e, cs, map[string]any{"as": "Sam"})
+		steady(t, "no further command", func() bool { return e.q.count() == 2 })
+		if row, _ := e.targetRow("Sam"); row.HeadlessWakes != 1 {
+			t.Fatalf("headless count = %d, want 1", row.HeadlessWakes)
+		}
+	})
+	t.Run("filtered receive", func(t *testing.T) {
+		e := newWakeEnv(t, wakeOpts{timing: func(tm *codexwake.Timing) { tm.MaxHeadlessWakes = 1 }})
+		cs := e.connect("codex-mcp-client")
+		e.register(cs, "Sam", wakeKey1)
+		if _, _, err := e.peer.StartDrain("test"); err != nil {
+			t.Fatal(err)
+		}
+		// The agent acks correctly but only ever reads its inbox, so the
+		// notice on general stays unreceived.
+		ack := ""
+		for i := 1; i <= 2; i++ {
+			eventually(t, fmt.Sprintf("wake %d", i), func() bool { return e.q.count() == i })
+			args := map[string]any{"as": "Sam", "channels": []string{"dm/Sam"}}
+			if ack != "" {
+				args["ack"] = ack
+			}
+			out, res := call(t, cs, "receive", args)
+			if res.IsError {
+				t.Fatalf("receive: %v", out)
+			}
+			if b, _ := out["batch"].(string); b != "" {
+				ack = b
+			}
+			setStatus(e.t, e.d, wakeKey1, "idle")
+		}
+		// Wake 1 was exempt; wake 2 is an ordinary one for the leftover
+		// notice, counted and so the last one under the cap of 1.
+		steady(t, "no command past the cap", func() bool { return e.q.count() == 2 })
+	})
+}

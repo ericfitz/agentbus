@@ -80,10 +80,15 @@ type Deps struct {
 	// blocking until then. It must honor ctx: a Wait that ignores it keeps Run
 	// from ever returning.
 	Wait func(ctx context.Context) error
-	// Prompt returns the turn text now, or "" for "do not wake now". An
-	// uncapped wake skips the headless cap step; an uncounted wake adds
-	// nothing to the headless count. The loop guard counts every wake.
-	Prompt func() (text string, uncapped, uncounted bool)
+	// Prompt returns the turn text now, or "" for "do not wake now".
+	// coordSeq is the highest seq of an unreceived coordinator message in the
+	// wake (0 for none); coordinatorOnly is true when the wake is made up of
+	// coordinator messages alone. Each coordinator message exempts one wake: a
+	// prompt whose coordSeq is above every seq the bridge has fired an exempt
+	// wake for skips the headless cap step, and adds nothing to the headless
+	// count when coordinatorOnly. Any other prompt is capped and counted. The
+	// loop guard counts every wake.
+	Prompt func() (text string, coordSeq int64, coordinatorOnly bool)
 	// HumanTurn reports once that a human typed a prompt since it last said so
 	// (and consumes that signal). Nil means never. The bridge calls it only
 	// after Prompt returned text, so only the identity's owner consumes it.
@@ -98,8 +103,8 @@ type Deps struct {
 	// durable count does not (failed Counted calls, or all wakes when nil); an
 	// error withholds the wake.
 	Headless func() (int, error)
-	// Counted runs once per counted wake, after the in-memory count. An
-	// error is one warning per state change.
+	// Counted runs once per counted wake; the in-memory count takes the wake
+	// only when this is nil or fails. An error is one warning per state change.
 	Counted func() error
 	Log     *slog.Logger
 	Timing  Timing
@@ -126,6 +131,14 @@ type Bridge struct {
 	// does not hold. Run's goroutine only; it lives here so a reconnect keeps
 	// it, and NoteReceive leaves it alone.
 	headless int
+
+	// exemptSeq is the highest coordinator seq an exempt wake has fired for.
+	// Run's goroutine only.
+	// shortcut: the exemption record lives in the bridge's memory, so a new
+	// MCP server process can fire one more exempt wake per unreceived
+	// coordinator message; upgrade to a durable column if a field report
+	// shows repeated restarts.
+	exemptSeq int64
 }
 
 // New returns a Bridge. A zero Timing means DefaultTiming.
@@ -415,11 +428,13 @@ func (b *Bridge) evaluate(ctx context.Context, c *Client, q Queuer) (nextStep, e
 			return nextArm, b.guardOK(ctx, c)
 		}
 		b.guardCleared()
-		text, uncapped, uncounted := b.d.Prompt()
+		text, coordSeq, coordinatorOnly := b.d.Prompt()
+		exempt := coordSeq > b.exemptSeq
+		uncounted := exempt && coordinatorOnly
 		if text == "" {
 			return nextArm, b.pause(ctx, c, b.t.Poll, false)
 		}
-		if !uncapped && b.headlessCapped() {
+		if !exempt && b.headlessCapped() {
 			return nextArm, b.pause(ctx, c, b.t.Poll, false)
 		}
 		// Decision 7: only a thread the daemon lists as loaded.
@@ -456,7 +471,7 @@ func (b *Bridge) evaluate(ctx context.Context, c *Client, q Queuer) (nextStep, e
 				}
 				continue
 			}
-			return b.fire(ctx, c, q, text, uncounted)
+			return b.fire(ctx, c, q, text, uncounted, coordSeq)
 		case StatusNotLoaded:
 			return nextRecheck, nil
 		case StatusActive:
@@ -524,7 +539,7 @@ func (b *Bridge) noteLoaded() {
 }
 
 // fire runs the command and handles its result.
-func (b *Bridge) fire(ctx context.Context, c *Client, q Queuer, text string, uncounted bool) (nextStep, error) {
+func (b *Bridge) fire(ctx context.Context, c *Client, q Queuer, text string, uncounted bool, coordSeq int64) (nextStep, error) {
 	res, err := q.Queue(ctx, b.d.ThreadID, text)
 	if ctx.Err() != nil {
 		return 0, ctx.Err()
@@ -538,7 +553,7 @@ func (b *Bridge) fire(ctx context.Context, c *Client, q Queuer, text string, unc
 	b.clear("refused")
 	switch res.Outcome {
 	case OutcomeQueued:
-		b.counted(uncounted)
+		b.counted(uncounted, coordSeq)
 		b.cmdBackoff = b.t.QueueBackoffMin
 		if b.flags["queuefail"] {
 			b.clear("queuefail")
@@ -564,7 +579,7 @@ func (b *Bridge) fire(ctx context.Context, c *Client, q Queuer, text string, unc
 			"exit", res.ExitCode, "stderr", res.Stderr)
 		return 0, offError(offRejected)
 	default: // OutcomeUnknown and any value this code does not know
-		b.counted(uncounted)
+		b.counted(uncounted, coordSeq)
 		b.l.Warn("codex queue result unknown; the message may be stored, not retrying",
 			"as", b.d.As, "outcome", res.Outcome.String(), "exit", res.ExitCode, "stderr", res.Stderr)
 		return nextWoken, nil
@@ -579,8 +594,10 @@ func (b *Bridge) failed(ctx context.Context, c *Client) (nextStep, error) {
 
 // counted counts one wake: it trips the loop guard at MaxWakes and, unless
 // uncounted, adds to the headless count. The in-memory count takes only a wake
-// the durable count did not record.
-func (b *Bridge) counted(uncounted bool) {
+// the durable count did not record. It also records coordSeq as spent, so the
+// same coordinator message exempts no further wake.
+func (b *Bridge) counted(uncounted bool, coordSeq int64) {
+	b.exemptSeq = max(b.exemptSeq, coordSeq)
 	if !uncounted {
 		var err error
 		if b.d.Counted != nil {

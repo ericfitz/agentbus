@@ -170,10 +170,11 @@ const nudgeTextRunes = 80
 
 // wakeHead is the new-message sentence for as, or "" when no unreceived
 // message passes WakeMatch or the bus cannot say. It has no trailing space.
-// hasCoordinator is true when any peeked message came from the upgrade
-// coordinator; coordinatorOnly when all did and the peek is below
-// receive_max_count (a peek at the limit cannot prove "only").
-func wakeHead(b *bus.Bus, cfg config.Config, as string, withChannels bool) (head string, hasCoordinator, coordinatorOnly bool) {
+// coordSeq is the highest seq of a peeked message from the upgrade
+// coordinator, 0 when there is none; coordinatorOnly is true when all peeked
+// messages came from it and the peek is below receive_max_count (a peek at the
+// limit cannot prove "only").
+func wakeHead(b *bus.Bus, cfg config.Config, as string, withChannels bool) (head string, coordSeq int64, coordinatorOnly bool) {
 	// A nanosecond timeout makes Wait check once and return.
 	// A parked session keeps only its direct messages (ADR 0025 decision 3).
 	// A parked agent keeps only its DMs: restrict the peek to the inbox, because
@@ -185,14 +186,14 @@ func wakeHead(b *bus.Bus, cfg config.Config, as string, withChannels bool) (head
 	}
 	msgs, err := b.Wait(context.Background(), as, only, false, WakeMatch(b, as), time.Nanosecond)
 	if err != nil || len(msgs) == 0 {
-		return "", false, false
+		return "", 0, false
 	}
 	seen := map[string]bool{}
 	var chans []string
 	coordinatorOnly = len(msgs) < cfg.ReceiveMaxCount
 	for _, m := range msgs {
 		if m.Sender == bus.CoordinatorName {
-			hasCoordinator = true
+			coordSeq = max(coordSeq, m.Seq)
 		} else {
 			coordinatorOnly = false
 		}
@@ -206,7 +207,7 @@ func wakeHead(b *bus.Bus, cfg config.Config, as string, withChannels bool) (head
 	if withChannels {
 		where = " on " + strings.Join(chans, ", ")
 	}
-	return wakeSentence(cfg, as, len(msgs), where), hasCoordinator, coordinatorOnly
+	return wakeSentence(cfg, as, len(msgs), where), coordSeq, coordinatorOnly
 }
 
 // wakeSentence is the head text for n unreceived messages; where is "" or
@@ -249,22 +250,22 @@ const wakeHeadEnd = "Call receive (ack the previous batch) and handle what conce
 // there is one), a space, and the head without channels; every result begins
 // with "Agentbus: ". Channel names are chosen by peers (tag subscriptions) and
 // the text lands in a user-role turn, so it names none (human decision 8).
-// hasCoordinator and coordinatorOnly are wakeHead's flags (rule 12).
-func IdleWakePrompt(b *bus.Bus, cfg config.Config, as string) (text string, hasCoordinator, coordinatorOnly bool) {
+// coordSeq and coordinatorOnly are wakeHead's (rule 12).
+func IdleWakePrompt(b *bus.Bus, cfg config.Config, as string) (text string, coordSeq int64, coordinatorOnly bool) {
 	if b.DrainSilencesStop(as) {
-		return "", false, false
+		return "", 0, false
 	}
 	if live, err := b.SessionLive(as); err != nil || !live {
-		return "", false, false
+		return "", 0, false
 	}
-	head, hasCoordinator, coordinatorOnly := wakeHead(b, cfg, as, false)
+	head, coordSeq, coordinatorOnly := wakeHead(b, cfg, as, false)
 	if head == "" {
-		return "", false, false
+		return "", 0, false
 	}
 	if nudge := statusNudge(b, cfg, as, time.Now()); nudge != "" {
-		return nudge + " " + head, hasCoordinator, coordinatorOnly
+		return nudge + " " + head, coordSeq, coordinatorOnly
 	}
-	return head, hasCoordinator, coordinatorOnly
+	return head, coordSeq, coordinatorOnly
 }
 
 // wakePromptRE is the shape of IdleWakePrompt: an optional status nudge, then

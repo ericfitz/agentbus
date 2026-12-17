@@ -147,18 +147,22 @@ type rig struct {
 	// an evaluation to have finished.
 	promptOff   atomic.Bool
 	promptCalls atomic.Int64
-	// promptUncapped and promptUncounted are the Prompt flags (rule 12).
-	promptUncapped, promptUncounted atomic.Bool
-	waitRet                         chan struct{} // a token each time Wait returned nil
-	dials                           atomic.Int64
-	finds                           atomic.Int64
-	mu                              sync.Mutex
-	clients                         []*Client
-	cancel                          context.CancelFunc
-	done                            chan string
-	result                          string
-	stopped                         bool
-	exited                          bool // Run's result has been read from done
+	// promptSeq is the coordinator seq Prompt returns (0 for none);
+	// promptFresh makes every wake carry a new coordinator message instead;
+	// promptUncounted is the coordinatorOnly flag (rule 12).
+	promptSeq       atomic.Int64
+	promptFresh     atomic.Bool
+	promptUncounted atomic.Bool
+	waitRet         chan struct{} // a token each time Wait returned nil
+	dials           atomic.Int64
+	finds           atomic.Int64
+	mu              sync.Mutex
+	clients         []*Client
+	cancel          context.CancelFunc
+	done            chan string
+	result          string
+	stopped         bool
+	exited          bool // Run's result has been read from done
 }
 
 type rigOpts struct {
@@ -232,15 +236,19 @@ func newRig(t *testing.T, o rigOpts) *rig {
 				}
 			}
 		},
-		Prompt: func() (string, bool, bool) {
+		Prompt: func() (string, int64, bool) {
 			r.promptCalls.Add(1)
 			if r.promptOff.Load() {
-				return "", false, false
+				return "", 0, false
 			}
 			if n := r.pending.Load(); n > 0 {
-				return fmt.Sprintf("Agentbus: wake %d", n), r.promptUncapped.Load(), r.promptUncounted.Load()
+				seq := r.promptSeq.Load()
+				if r.promptFresh.Load() {
+					seq = int64(r.q.count()) + 1
+				}
+				return fmt.Sprintf("Agentbus: wake %d", n), seq, r.promptUncounted.Load()
 			}
-			return "", false, false
+			return "", 0, false
 		},
 		HumanTurn: o.humanTurn,
 		Loaded:    o.loaded,
@@ -1353,35 +1361,10 @@ func TestHeadlessCapLiftsWhenTheDurableCountIsZeroed(t *testing.T) {
 	}
 }
 
-func TestCoordinatorOnlyWakeIsNotCounted(t *testing.T) {
-	l := &ledger{}
-	r := newRig(t, l.opts(rigOpts{timing: capTiming(2)}))
-	r.q.leave = true
-	r.promptUncapped.Store(true)
-	r.promptUncounted.Store(true)
-	r.start()
-	r.pending.Store(1)
-	for i := 1; i <= 4; i++ {
-		wakeAndReceive(t, r, i)
-	}
-	if got := l.n.Load(); got != 0 {
-		t.Fatalf("ledger = %d, want 0", got)
-	}
-	if n := r.log.count(slog.LevelWarn, "headless wake cap reached"); n != 0 {
-		t.Fatalf("cap warnings = %d, want 0", n)
-	}
-	r.promptUncapped.Store(false)
-	r.promptUncounted.Store(false)
-	wakeAndReceive(t, r, 5)
-	if got := l.n.Load(); got != 1 {
-		t.Fatalf("ledger = %d, want 1", got)
-	}
-}
-
 func TestCoordinatorOnlyWakeStillTripsLoopGuard(t *testing.T) {
 	r := newRig(t, rigOpts{timing: capTiming(2)})
 	r.q.leave = true
-	r.promptUncapped.Store(true)
+	r.promptFresh.Store(true)
 	r.promptUncounted.Store(true)
 	r.start()
 	r.pending.Store(1)
@@ -1409,7 +1392,7 @@ func TestCoordinatorWakeFiresAtCap(t *testing.T) {
 	}
 	// Uncapped and uncounted: fires, the ledger stays, the marker is not taken.
 	h.pending.Store(1)
-	r.promptUncapped.Store(true)
+	r.promptSeq.Store(1)
 	r.promptUncounted.Store(true)
 	wakeAndReceive(t, r, 3)
 	if got := l.n.Load(); got != 2 {
@@ -1422,17 +1405,18 @@ func TestCoordinatorWakeFiresAtCap(t *testing.T) {
 		t.Fatalf("cap cleared logs = %d, want 0", n)
 	}
 	h.pending.Store(0)
-	// The mixed case: uncapped but counted.
+	// The mixed case: a new coordinator message, uncapped but counted.
+	r.promptSeq.Store(2)
 	r.promptUncounted.Store(false)
 	wakeAndReceive(t, r, 4)
 	if got := l.n.Load(); got != 3 {
 		t.Fatalf("ledger = %d, want 3", got)
 	}
 	// An unreadable count does not withhold an uncapped wake.
+	r.promptSeq.Store(3)
 	l.readErr.Store(true)
 	wakeAndReceive(t, r, 5)
 	l.readErr.Store(false)
-	// An ordinary prompt is still withheld.
-	r.promptUncapped.Store(false)
+	// The same coordinator message exempts no further wake: it is withheld.
 	r.noMoreThan(t, 5)
 }

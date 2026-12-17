@@ -1850,8 +1850,8 @@ func TestMigrate16To17KeepsRunningV16Sessions(t *testing.T) {
 				t.Fatalf("pass %d: missing %s %s", pass, o[0], o[1])
 			}
 		}
-		if err := b.db.QueryRow("SELECT value FROM meta WHERE key='min_compatible_schema'").Scan(&minc); err != nil || minc != 17 {
-			t.Fatalf("pass %d: min_compatible_schema = %d, %v, want 17", pass, minc, err)
+		if err := b.db.QueryRow("SELECT value FROM meta WHERE key='min_compatible_schema'").Scan(&minc); err != nil || minc != 18 {
+			t.Fatalf("pass %d: min_compatible_schema = %d, %v, want 18", pass, minc, err)
 		}
 		if err := b.db.QueryRow("SELECT value FROM meta WHERE key='reset_generation'").Scan(&gen); err != nil || gen != 3 {
 			t.Fatalf("pass %d: reset_generation = %d, %v, want 3", pass, gen, err)
@@ -1956,8 +1956,8 @@ func checkDrainSchema(t *testing.T, label string, b *Bus, wantPhase string) {
 	if err := b.db.QueryRow("PRAGMA user_version").Scan(&uv); err != nil || uv != 18 {
 		t.Fatalf("%s: user_version = %d, %v, want 18", label, uv, err)
 	}
-	if err := b.db.QueryRow("SELECT value FROM meta WHERE key='min_compatible_schema'").Scan(&floor); err != nil || floor != 17 {
-		t.Fatalf("%s: floor = %d, %v, want 17", label, floor, err)
+	if err := b.db.QueryRow("SELECT value FROM meta WHERE key='min_compatible_schema'").Scan(&floor); err != nil || floor != 18 {
+		t.Fatalf("%s: floor = %d, %v, want 18", label, floor, err)
 	}
 	var rows int
 	var phase string
@@ -2092,9 +2092,9 @@ func TestSessionKeyUniqueIndex(t *testing.T) {
 // back the earlier ones too. Not parallel: it replaces migrations[15] and
 // migrations[16].
 func TestMigrateIsAtomicAcrossSteps(t *testing.T) {
-	cfg := drainingAtFloor16(t)
+	cfg := drainingAtFloor17(t)
 	db := rawDB(t, cfg)
-	setFloorState(t, db, 15, 17)
+	setFloorState(t, db, 15, 18)
 	orig15, orig16 := migrations[15], migrations[16]
 	t.Cleanup(func() { migrations[15], migrations[16] = orig15, orig16 })
 	migrations[15] = func(tx *sql.Tx) error {
@@ -2126,7 +2126,7 @@ func TestMigrateIsAtomicAcrossSteps(t *testing.T) {
 }
 
 // shapeV17 opens a fresh database, drops everything schema 18 added, applies
-// stmts, stamps it 17 and closes. The floor stays 17: schema 18 is additive.
+// stmts, stamps it 17 and closes. The floor stays 17 (the 17-to-18 step raises it).
 func shapeV17(t *testing.T, stmts ...string) config.Config {
 	t.Helper()
 	cfg := config.Default()
@@ -2158,8 +2158,8 @@ func checkSchema18(t *testing.T, label string, db *sql.DB) {
 	if err := db.QueryRow("PRAGMA user_version").Scan(&uv); err != nil || uv != 18 {
 		t.Fatalf("%s: user_version = %d, %v, want 18", label, uv, err)
 	}
-	if err := db.QueryRow("SELECT value FROM meta WHERE key='min_compatible_schema'").Scan(&floor); err != nil || floor != 17 {
-		t.Fatalf("%s: floor = %d, %v, want 17", label, floor, err)
+	if err := db.QueryRow("SELECT value FROM meta WHERE key='min_compatible_schema'").Scan(&floor); err != nil || floor != 18 {
+		t.Fatalf("%s: floor = %d, %v, want 18", label, floor, err)
 	}
 	rows, err := db.Query("SELECT name FROM pragma_table_info('codex_wake_targets') ORDER BY cid")
 	if err != nil {
@@ -2333,56 +2333,6 @@ func TestSchema18Leftovers(t *testing.T) {
 			t.Fatal("existing target row lost")
 		}
 	})
-}
-
-// Statements a schema 17 build runs, copied from the code before schema 18
-// (sessions.go Heartbeat and DELETE FROM session_bindings, maintenance.go
-// claimLease, admin.go Reset).
-const (
-	v17HeartbeatSQL = "UPDATE sessions SET heartbeat=? WHERE owner=?"
-	v17BindingsSQL  = "DELETE FROM session_bindings"
-	v17LeaseTakeSQL = "UPDATE leases SET owner=?, expires_at=?, holder_version=?, holder_kind=?, holder_pid=?, holder_owner=? WHERE name='maintenance' AND owner=? AND expires_at=?"
-	v17ResetLease   = "UPDATE leases SET owner='', expires_at=0, holder_version='', holder_kind='', holder_pid=0, holder_owner='', last_tick_at=0"
-)
-
-// TestSchema17HandleOnSchema18: a schema 17 process opens a schema 18 file
-// (version 18, floor 17) and its statements keep working, leaving the target
-// row alone.
-func TestSchema17HandleOnSchema18(t *testing.T) {
-	b := newTestBus(t)
-	cfg := b.cfg
-	mustExec(t, b.sqldb, "INSERT INTO sessions(sender,context,owner,heartbeat,registered_at) VALUES('Old','c','oldowner',1,1)")
-	mustExec(t, b.sqldb, "INSERT INTO codex_wake_targets(sender,thread_id,socket_path,headless_wakes) VALUES('Cx','t1','/s',1)")
-	if err := b.Close(); err != nil {
-		t.Fatal(err)
-	}
-	old := rawDB(t, cfg)
-	var uv, floor int
-	if err := old.QueryRow("PRAGMA user_version").Scan(&uv); err != nil || uv != 18 {
-		t.Fatalf("user_version = %d, %v, want 18", uv, err)
-	}
-	// A schema 17 Open accepts a file whose floor is at most 17.
-	if err := old.QueryRow("SELECT value FROM meta WHERE key='min_compatible_schema'").Scan(&floor); err != nil || floor > 17 {
-		t.Fatalf("floor = %d, %v, want 17 (a schema 17 build refuses more)", floor, err)
-	}
-	if n := affected(t, old, v17HeartbeatSQL, 2000, "oldowner"); n != 1 {
-		t.Fatalf("heartbeat affected %d rows, want 1", n)
-	}
-	mustExec(t, old, v17BindingsSQL)
-	if n := affected(t, old, v17LeaseTakeSQL, "oldowner", 5000, "1.0", "release", 9, "oldowner", "", 0); n != 1 {
-		t.Fatalf("maintenance lease take affected %d rows, want 1", n)
-	}
-	mustExec(t, old, v17ResetLease)
-	var wakes, leaseRows int
-	if err := old.QueryRow("SELECT headless_wakes FROM codex_wake_targets WHERE sender='Cx'").Scan(&wakes); err != nil || wakes != 1 {
-		t.Fatalf("target row = %d, %v, want intact", wakes, err)
-	}
-	if err := old.QueryRow("SELECT count(*) FROM leases WHERE name='codex-wake'").Scan(&leaseRows); err != nil || leaseRows != 1 {
-		t.Fatalf("codex-wake lease rows = %d, %v, want 1", leaseRows, err)
-	}
-	b2 := reopenQuiet(t, cfg)
-	defer func() { _ = b2.Close() }()
-	checkSchema18(t, "reopen after schema 17 handle", b2.sqldb)
 }
 
 func TestResetClearsCodexWakeTargets(t *testing.T) {

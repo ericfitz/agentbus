@@ -1,13 +1,16 @@
 package bus
 
+import "strconv"
+
 const schemaVersion = 18
 
 // minCompatibleSchema is the lowest schema version whose binaries may keep
 // using the database. The drain tables raised it to 17: a schema 16 process
 // knows nothing of a drain and must be restarted (ADR 0037). Schema 18 (the
-// codex_wake_targets table and the codex-wake lease row, ADR 0039) is
-// additive: a schema 17 build ignores both, so the floor stays 17.
-const minCompatibleSchema = 17
+// codex_wake_targets table and the codex-wake lease row, ADR 0039) raised it
+// to 18 (#78): a schema 17 build has no drain cap on a floor-guard refusal, so
+// it is restarted with the upgrade.
+const minCompatibleSchema = 18
 
 // upgradeDDL holds the coordinated-upgrade drain state: one row for the drain
 // itself and one row per participant. Shared by schema.go and the 16 -> 17
@@ -261,7 +264,7 @@ CREATE TABLE IF NOT EXISTS meta (
   key TEXT PRIMARY KEY,
   value INTEGER NOT NULL
 );
-INSERT INTO meta(key,value) VALUES('min_compatible_schema',17) ON CONFLICT(key) DO UPDATE SET value=max(value,excluded.value);
+INSERT INTO meta(key,value) VALUES('min_compatible_schema',` + strconv.Itoa(minCompatibleSchema) + `) ON CONFLICT(key) DO UPDATE SET value=max(value,excluded.value);
 CREATE TABLE IF NOT EXISTS notices (
   kind TEXT PRIMARY KEY,
   message TEXT NOT NULL,

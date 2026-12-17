@@ -74,7 +74,7 @@ func TestOpenDrainControlNoDatabase(t *testing.T) {
 		t.Fatalf("OpenDrainControl created %v", m)
 	}
 
-	cfg = drainingAtFloor16(t)
+	cfg = drainingAtFloor17(t)
 	mustExec(t, rawDB(t, cfg), "DROP TABLE upgrade_participants")
 	mustExec(t, rawDB(t, cfg), "DROP TABLE upgrade_drain")
 	c, err := OpenDrainControl(cfg)
@@ -88,7 +88,7 @@ func TestOpenDrainControlNoDatabase(t *testing.T) {
 }
 
 func TestDrainControlStatusReadsWithoutMigrating(t *testing.T) {
-	cfg := drainingAtFloor16(t)
+	cfg := drainingAtFloor17(t)
 	db := rawDB(t, cfg)
 	before := snapshot(t, db)
 	row := drainRowOf(t, db)
@@ -110,13 +110,13 @@ func TestDrainControlStatusReadsWithoutMigrating(t *testing.T) {
 	if after := snapshot(t, db); after != before {
 		t.Fatalf("snapshot changed: %+v -> %+v", before, after)
 	}
-	if before.userVersion != 16 || before.floor != 16 {
+	if before.userVersion != 17 || before.floor != 17 {
 		t.Fatalf("fixture user_version=%d floor=%d", before.userVersion, before.floor)
 	}
 }
 
 func TestDrainControlStatusDoesNotAdvance(t *testing.T) {
-	cfg := drainingAtFloor16(t)
+	cfg := drainingAtFloor17(t)
 	db := rawDB(t, cfg)
 	mustExec(t, db, "UPDATE upgrade_drain SET deadline_at=1 WHERE id=1")
 	before := drainRowOf(t, db)
@@ -134,7 +134,7 @@ func TestDrainControlStatusDoesNotAdvance(t *testing.T) {
 }
 
 func TestDrainControlForce(t *testing.T) {
-	cfg := drainingAtFloor16(t)
+	cfg := drainingAtFloor17(t)
 	db := rawDB(t, cfg)
 	before := snapshot(t, db)
 	c := openControl(t, cfg)
@@ -177,7 +177,7 @@ func TestDrainControlForce(t *testing.T) {
 }
 
 func TestDrainControlForceMoved(t *testing.T) {
-	cfg := drainingAtFloor16(t)
+	cfg := drainingAtFloor17(t)
 	db := rawDB(t, cfg)
 	c := openControl(t, cfg)
 	if err := c.Force(2); !errors.Is(err, ErrDrainMoved) {
@@ -200,7 +200,7 @@ func TestDrainControlForceMoved(t *testing.T) {
 // An unknown phase in the row is the internal error readDrainRow gives, on
 // the drain-control path (Status) as on a Bus; Force refuses it too.
 func TestDrainControlRejectsUnknownPhase(t *testing.T) {
-	cfg := drainingAtFloor16(t)
+	cfg := drainingAtFloor17(t)
 	db := rawDB(t, cfg)
 	// The PRAGMA is per connection: pin one so the UPDATE runs under it.
 	conn, err := db.Conn(context.Background())
@@ -236,7 +236,7 @@ func TestDrainControlRejectsUnknownPhase(t *testing.T) {
 
 func TestDrainControlOverlap(t *testing.T) {
 	for round := range 20 {
-		cfg := drainingAtFloor16(t)
+		cfg := drainingAtFloor17(t)
 		db := rawDB(t, cfg)
 		before := snapshot(t, db)
 		cs := []*DrainControl{openControl(t, cfg), openControl(t, cfg)}
@@ -364,8 +364,8 @@ func TestFloorCurrent(t *testing.T) {
 	if FloorCurrent(cfg) {
 		t.Fatal("a missing floor row is not current")
 	}
-	if FloorCurrent(drainingAtFloor16(t)) {
-		t.Fatal("floor 16 is below this build's floor")
+	if FloorCurrent(drainingAtFloor17(t)) {
+		t.Fatal("floor 17 is below this build's floor")
 	}
 	empty := config.Default()
 	empty.DataDirectory = t.TempDir()
@@ -422,7 +422,7 @@ func TestDrainControlOpenNeverCreatesTheFile(t *testing.T) {
 }
 
 func TestDrainControlStatusReadyGoneAndStrangers(t *testing.T) {
-	cfg := drainingAtFloor16(t)
+	cfg := drainingAtFloor17(t)
 	db := rawDB(t, cfg)
 	mustExec(t, db, "UPDATE upgrade_participants SET ready_at=1234, ready_text='paused at step 3' WHERE sender='Sam'")
 	mustExec(t, db, "INSERT INTO upgrade_participants(sender, drain_dm_seq) VALUES('Gone', 2)")

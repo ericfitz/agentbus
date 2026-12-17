@@ -211,8 +211,8 @@ func TestWriteTransactionsStartSerialized(t *testing.T) {
 	}
 }
 
-// raiseFloor is a raw statement, as a newer binary's migration would run.
-func raiseFloor(t *testing.T, b *Bus) {
+// raiseFloorAboveBuild is a raw statement, as a newer binary's migration would run.
+func raiseFloorAboveBuild(t *testing.T, b *Bus) {
 	t.Helper()
 	if _, err := b.db.Exec("UPDATE meta SET value=? WHERE key='min_compatible_schema'", schemaVersion+1); err != nil {
 		t.Fatal(err)
@@ -231,7 +231,7 @@ func TestWaitEndsWhenFloorRises(t *testing.T) {
 			done <- err
 		}()
 		time.Sleep(30 * time.Millisecond)
-		raiseFloor(t, b)
+		raiseFloorAboveBuild(t, b)
 		select {
 		case err := <-done:
 			if !errors.Is(err, ErrRestartRequired) {
@@ -249,7 +249,7 @@ func TestWaitEndsWhenFloorRises(t *testing.T) {
 			done <- err
 		}()
 		time.Sleep(30 * time.Millisecond)
-		raiseFloor(t, b)
+		raiseFloorAboveBuild(t, b)
 		select {
 		case err := <-done:
 			if !errors.Is(err, ErrRestartRequired) {

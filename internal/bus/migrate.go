@@ -22,8 +22,8 @@ import (
 // binary opening the upgraded file refuses it (ADR 0003 A6); every running
 // old-binary session must be restarted. Schema 17 is additive, but schema 16
 // processes are no longer expected to keep working: min_compatible_schema is
-// 17 (ADR 0037). Schema 18 is additive and the floor stays 17: a schema 17
-// process keeps working against a schema 18 file (ADR 0039).
+// 17 (ADR 0037). Schema 18 is additive but raises the floor to 18 (#78): a
+// schema 17 process is restarted with the upgrade (ADR 0039).
 var migrations = map[int]func(tx *sql.Tx) error{
 	1:  dropMessagesBytes,
 	2:  addTables,                               // message_tags (ADR 0009)
@@ -45,9 +45,9 @@ var migrations = map[int]func(tx *sql.Tx) error{
 	// sessions.session_key, .binding_epoch; session_bindings, hook_handoffs,
 	// meta.min_compatible_schema (session-key spec 3.1)
 	16: addSessionKeys,
-	// codex_wake_targets and the codex-wake leases row (ADR 0039); additive,
-	// the floor stays 17
-	17: addTables,
+	// codex_wake_targets and the codex-wake leases row (ADR 0039); raises the
+	// floor to 18 (#78)
+	17: raiseFloor,
 }
 
 // addTables is the step for a version that only adds tables: the schema DDL
@@ -382,6 +382,13 @@ func addSessionKeys(tx *sql.Tx) error {
 	if _, err := tx.Exec(upgradeDDL); err != nil {
 		return err
 	}
+	return raiseFloor(tx)
+}
+
+// raiseFloor writes this build's minCompatibleSchema to meta. It is a step's
+// floor write, so it runs inside the migration transaction after the floor
+// guard has cleared it.
+func raiseFloor(tx *sql.Tx) error {
 	_, err := tx.Exec("INSERT INTO meta(key,value) VALUES('min_compatible_schema',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", minCompatibleSchema)
 	return err
 }

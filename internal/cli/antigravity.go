@@ -16,7 +16,7 @@ import (
 // session key (rootConversationId): no process or working-directory fallback
 // and no keyless-row check: a keyless row is one registered without a session
 // key (by a harness with no session hook, or by one whose hook did not run),
-// and Antigravity has a session key (min_compatible_schema is 17, so no
+// and Antigravity has a session key (min_compatible_schema is 18, so no
 // pre-upgrade server exists). Any invalid, missing or malformed input prints
 // nothing and changes nothing. Diagnostics never contain stdin, subjects or
 // message bodies.

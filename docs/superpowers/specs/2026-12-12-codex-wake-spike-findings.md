@@ -229,8 +229,9 @@ Notes:
 
 - Item 6 implies `queueTimeout` (60 s) bounds only the command's own run, never a turn. Whether to
   change it, or the outcome mapping, is a design decision and was not made here.
-- Item 7 implies a wake's command returns before its turn becomes visible as `active`; the bridge's
-  existing settle and poll timing already covers that order. No timing change was made.
+- Item 7 measured the turn's `active` about 10 ms before the command returned, and its `idle`
+  after the return. No test drives that exact ordering against the bridge's settle and poll
+  timing; it is not tested. No timing change was made.
 - Side effects: the signed-in home's own hooks registered the test thread on the agent bus under a
   name taken from its working directory, and its Stop hook blocked once, so turn 1 holds a second
   short response. No message was sent to it, so no bridge wake added turns. No approval prompt

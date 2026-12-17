@@ -56,7 +56,7 @@ func TestStopHookGivesUpOnHeldLock(t *testing.T) {
 	body, _ := json.Marshal(map[string]any{"cwd": cwd})
 	var out, warn bytes.Buffer
 	start := time.Now()
-	stopHook(cfg, bytes.NewReader(body), &out, &warn, func(out io.Writer, reason string) { _, _ = io.WriteString(out, reason) })
+	stopHook(cfg, bytes.NewReader(body), &out, &warn, true, func(out io.Writer, reason string) { _, _ = io.WriteString(out, reason) })
 	underASecond(t, "stopHook", start)
 	if out.Len() != 0 {
 		t.Fatalf("a hook that gave up must print nothing: %q", out.String())
@@ -244,7 +244,7 @@ func TestHooksGiveUpAfterOpen(t *testing.T) {
 		spentHookDeadline(t)
 		body, _ := json.Marshal(map[string]any{"cwd": cwd})
 		noOut(t, func(out, warn io.Writer) {
-			stopHook(cfg, bytes.NewReader(body), out, warn, func(out io.Writer, reason string) { _, _ = io.WriteString(out, reason) })
+			stopHook(cfg, bytes.NewReader(body), out, warn, true, func(out io.Writer, reason string) { _, _ = io.WriteString(out, reason) })
 		})
 	})
 	t.Run("SubagentHook", func(t *testing.T) {
@@ -273,11 +273,12 @@ func TestHooksGiveUpAfterOpen(t *testing.T) {
 		registeredWithMessage(t, cfg, me)
 		spentHookDeadline(t)
 		prev := subagentIdentity
-		subagentIdentity = func(*bus.Bus, HookInput, procs.Ref, error, string, io.Writer) string { return me }
+		subagentIdentity = func(*bus.Bus, HookInput, procs.Ref, error, string, io.Writer) (string, error) { return me, nil }
 		t.Cleanup(func() { subagentIdentity = prev })
 		body, _ := json.Marshal(map[string]any{"cwd": cwd, "agent_type": "Explore"})
 		noOut(t, func(out, warn io.Writer) { SubagentHook(cfg, bytes.NewReader(body), out, warn) })
 	})
+	// No mutation proof for its guard (err != nil || as == ""): the mutant is equivalent, since a failed name read returns an empty name and every later read returns nothing for it.
 	t.Run("StopHookAntigravity", func(t *testing.T) {
 		e := newAgyEnv(t) // keyed session bound to ROOT with an unread DM
 		spentHookDeadline(t)
@@ -365,17 +366,17 @@ func TestHooksLookUpHarnessBeforeOpen(t *testing.T) {
 		}},
 		{"stopHook key with no row", 1, func(t *testing.T) {
 			cfg, cwd, _ := stopHookDirs(t)
-			stopHook(cfg, stopBody(cwd, "K1"), io.Discard, io.Discard, func(io.Writer, string) {})
+			stopHook(cfg, stopBody(cwd, "K1"), io.Discard, io.Discard, true, func(io.Writer, string) {})
 		}},
 		{"stopHook key with a row", 1, func(t *testing.T) {
 			cfg, cwd, me := stopHookDirs(t)
 			registeredWithMessage(t, cfg, me)
 			keyRow(t, cfg, me, "K1")
-			stopHook(cfg, stopBody(cwd, "K1"), io.Discard, io.Discard, func(io.Writer, string) {})
+			stopHook(cfg, stopBody(cwd, "K1"), io.Discard, io.Discard, true, func(io.Writer, string) {})
 		}},
 		{"stopHook no key", 1, func(t *testing.T) {
 			cfg, cwd, _ := stopHookDirs(t)
-			stopHook(cfg, stopBody(cwd, ""), io.Discard, io.Discard, func(io.Writer, string) {})
+			stopHook(cfg, stopBody(cwd, ""), io.Discard, io.Discard, true, func(io.Writer, string) {})
 		}},
 		{"SubagentHook", 1, func(t *testing.T) {
 			cfg, cwd, _ := stopHookDirs(t)

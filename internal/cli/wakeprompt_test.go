@@ -36,16 +36,16 @@ func TestStopReasonGolden(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := wantWakeHead + " " + wakeTail("Sam")
-	if got := stopReason(b, cfg, "Sam", true); got != want {
+	if got := stopReason(b, cfg, "Sam", true, true); got != want {
 		t.Fatalf("with channels:\n got %q\nwant %q", got, want)
 	}
 	wantNo := "Agentbus: 1 new message(s) for Sam. Call receive (ack the previous batch) and handle what concerns you. " + wakeTail("Sam")
-	if got := stopReason(b, cfg, "Sam", false); got != wantNo {
+	if got := stopReason(b, cfg, "Sam", false, true); got != wantNo {
 		t.Fatalf("without channels:\n got %q\nwant %q", got, wantNo)
 	}
 	cfg.StatusStaleMinutes = 30
 	wantNudge := "Agentbus: you have no status; call set_status. " + want
-	if got := stopReason(b, cfg, "Sam", true); got != wantNudge {
+	if got := stopReason(b, cfg, "Sam", true, true); got != wantNudge {
 		t.Fatalf("with nudge:\n got %q\nwant %q", got, wantNudge)
 	}
 }
@@ -89,7 +89,7 @@ func TestIdleWakePromptMatchesStopReasonHead(t *testing.T) {
 	got, _, _ := IdleWakePrompt(sam, cfg, "Sam")
 	// The bridge text is the Stop hook's head minus the channel list.
 	want := strings.Replace(wantWakeHead, " on dm/Sam", "", 1)
-	if got != want || !strings.HasPrefix(stopReason(sam, cfg, "Sam", false), got+" Then, except on Codex") {
+	if got != want || !strings.HasPrefix(stopReason(sam, cfg, "Sam", false, true), got+" Then, except on Codex") {
 		t.Fatalf("got %q want %q; stopReason(false) must start with it", got, want)
 	}
 }
@@ -322,7 +322,7 @@ func TestUnparkHookAgentbusTextIsNotHuman(t *testing.T) {
 	plain, _, _ := IdleWakePrompt(sam, cfg, "Sam")
 	cfg.StatusStaleMinutes = 30
 	nudged, _, _ := IdleWakePrompt(sam, cfg, "Sam")
-	stop := stopReason(sam, cfg, "Sam", true)
+	stop := stopReason(sam, cfg, "Sam", true, true)
 	cwd := t.TempDir()
 	notHuman := []HookInput{
 		{Prompt: plain},

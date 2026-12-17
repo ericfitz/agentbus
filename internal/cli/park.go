@@ -18,7 +18,7 @@ import (
 var ErrNoIdentity = errors.New("this session has not registered, and another session holds this repository's name; register first or pass -as")
 
 // parkIdentity is the name `park` and `unpark` act on: as when given, else the
-// session this process runs for (SessionIdentity, ADR 0017); "" when there is
+// session this process runs for (sessionIdentity, ADR 0017); "" when there is
 // none. A failed bus read is an ErrIdentityRead and no name (ADR 0035).
 //
 // h and herr are the harness lookup the caller made (findHarness) before it
@@ -130,7 +130,11 @@ func unparkHook(cfg config.Config, as string, hi HookInput, cwd string, warn io.
 	defer done()
 	name := as
 	if name == "" {
-		name = hookSessionIdentity(b, hi, h, herr, cwd, warn)
+		var ierr error
+		name, ierr = hookSessionIdentity(b, hi, h, herr, cwd, warn)
+		if ierr != nil {
+			_, _ = fmt.Fprintln(warn, "agentbus:", ierr)
+		}
 	}
 	if name != "" {
 		_ = b.Unpark(name)

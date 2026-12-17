@@ -129,11 +129,11 @@ func TestHookSessionIdentityKeepsKeylessFallback(t *testing.T) {
 	b := peerBus(t, cfg, "Pat")
 	hi := HookInput{Cwd: cwd, SessionID: "NOROW"}
 	h, herr := findHarness()
-	if got := hookSessionIdentity(b, hi, h, herr, cwd, io.Discard); got != first {
+	if got, _ := hookSessionIdentity(b, hi, h, herr, cwd, io.Discard); got != first {
 		t.Fatalf("keyless row: got %q, want %q", got, first)
 	}
 	keyRow(t, cfg, first, "K1")
-	if got := hookSessionIdentity(b, hi, h, herr, cwd, io.Discard); got != "" {
+	if got, _ := hookSessionIdentity(b, hi, h, herr, cwd, io.Discard); got != "" {
 		t.Fatalf("keyed row: got %q, want empty", got)
 	}
 }
@@ -153,7 +153,7 @@ func TestHookSessionIdentityUsesBindingOfLapsedKey(t *testing.T) {
 	b := peerOpen(t, cfg)
 	hi := HookInput{Cwd: cwd, SessionID: "K1", Prompt: "a person typed this"}
 	h, herr := findHarness()
-	if got := hookSessionIdentity(b, hi, h, herr, cwd, io.Discard); got != bound {
+	if got, _ := hookSessionIdentity(b, hi, h, herr, cwd, io.Discard); got != bound {
 		t.Fatalf("hookSessionIdentity = %q, want the bound name %q", got, bound)
 	}
 	UnparkHook(cfg, "", hi, cwd, io.Discard)
@@ -175,7 +175,7 @@ func TestHookSessionIdentitySkipsBindingHeldElsewhere(t *testing.T) {
 	}
 	b := peerOpen(t, cfg)
 	h, herr := findHarness()
-	if got := hookSessionIdentity(b, HookInput{Cwd: cwd, SessionID: "K1"}, h, herr, cwd, io.Discard); got != "" {
+	if got, _ := hookSessionIdentity(b, HookInput{Cwd: cwd, SessionID: "K1"}, h, herr, cwd, io.Discard); got != "" {
 		t.Fatalf("hookSessionIdentity = %q, want empty", got)
 	}
 }
@@ -191,7 +191,7 @@ func TestHookSessionIdentityBindingBeatsKeylessNeighbor(t *testing.T) {
 	b := peerOpen(t, cfg)
 	hi := HookInput{Cwd: cwd, SessionID: "K1", Prompt: "a person typed this"}
 	h, herr := findHarness()
-	if got := hookSessionIdentity(b, hi, h, herr, cwd, io.Discard); got != bound {
+	if got, _ := hookSessionIdentity(b, hi, h, herr, cwd, io.Discard); got != bound {
 		t.Fatalf("hookSessionIdentity = %q, want %q (not the keyless neighbor %q)", got, bound, first)
 	}
 }

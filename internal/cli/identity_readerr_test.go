@@ -73,7 +73,7 @@ func TestIdentityFunctionsReadErrorGivesNoName(t *testing.T) {
 	}
 	hookFn := func(b func(*testing.T, config.Config) *bus.Bus, id string, h procs.Ref) fn {
 		return func(t *testing.T, cfg config.Config, cwd string) (string, error) {
-			return hookSessionIdentityErr(b(t, cfg), HookInput{SessionID: id}, h, nil, cwd, io.Discard)
+			return hookSessionIdentity(b(t, cfg), HookInput{SessionID: id}, h, nil, cwd, io.Discard)
 		}
 	}
 	// live is the bus twoSessions opened before the test broke the database.
@@ -125,13 +125,12 @@ func TestIdentityFunctionsReadErrorGivesNoName(t *testing.T) {
 	}
 }
 
-// hookSessionIdentity writes the read error to warn and returns "".
-func TestHookSessionIdentityWarnsOnReadError(t *testing.T) {
+// hookSessionIdentity returns "" and the read error; the caller reports it.
+func TestHookSessionIdentityReturnsReadError(t *testing.T) {
 	cfg, cwd, _, _, _ := twoSessions(t)
-	var warn bytes.Buffer
-	got := hookSessionIdentity(closedBus(t, cfg), HookInput{SessionID: "K1"}, procs.Ref{Pid: 300, Start: 3}, nil, cwd, &warn)
-	if got != "" || !strings.Contains(warn.String(), "could not read the bus") {
-		t.Fatalf("got %q, warn %q", got, warn.String())
+	got, err := hookSessionIdentity(closedBus(t, cfg), HookInput{SessionID: "K1"}, procs.Ref{Pid: 300, Start: 3}, nil, cwd, io.Discard)
+	if got != "" || !errors.Is(err, ErrIdentityRead) {
+		t.Fatalf("got %q, %v", got, err)
 	}
 }
 
@@ -204,7 +203,7 @@ func TestUnparkHookReadErrorDoesNotUnparkAnotherSession(t *testing.T) {
 }
 
 // WaitIdentitySource with a bus that opens but cannot be read returns no
-// name and an ErrIdentityRead; WaitIdentity returns "". A bus that does not
+// name and an ErrIdentityRead. A bus that does not
 // open keeps the cwd fallback with no error.
 func TestWaitIdentitySourceReadError(t *testing.T) {
 	cfg, cwd, _, _, _ := twoSessions(t)
@@ -216,9 +215,6 @@ func TestWaitIdentitySourceReadError(t *testing.T) {
 	name, src, err := WaitIdentitySource(cfg, cwd, io.Discard)
 	if name != "" || src != "" || !errors.Is(err, ErrIdentityRead) {
 		t.Fatalf("got %q, %q, %v; want no name and ErrIdentityRead", name, src, err)
-	}
-	if got := WaitIdentity(cfg, cwd, io.Discard); got != "" {
-		t.Fatalf("WaitIdentity = %q, want none", got)
 	}
 	openWaitBus = func(config.Config, *slog.Logger) (*bus.Bus, error) { return nil, errors.New("refused") }
 	name, src, err = WaitIdentitySource(cfg, cwd, io.Discard)

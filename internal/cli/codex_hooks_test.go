@@ -91,10 +91,10 @@ func TestStopReasonNudgeAloneUnchanged(t *testing.T) {
 	cfg, _, me := nudgeEnv(t, "", "", 0, nil)
 	b := peerBus(t, cfg, "Obs")
 	for _, withChannels := range []bool{true, false} {
-		if got := stopReason(b, cfg, me, withChannels); got != "Agentbus: you have no status; call set_status." {
+		if got := stopReason(b, cfg, me, withChannels, true); got != "Agentbus: you have no status; call set_status." {
 			t.Fatalf("withChannels=%v: %q", withChannels, got)
 		}
-		if got := stopReasonFor(b, cfg, me, withChannels, false); got != "" {
+		if got := stopReason(b, cfg, me, withChannels, false); got != "" {
 			t.Fatalf("withChannels=%v, nudge alone not allowed: %q", withChannels, got)
 		}
 	}

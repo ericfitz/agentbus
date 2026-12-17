@@ -164,7 +164,7 @@ func StopHookAntigravity(cfg config.Config, hi HookInput, ok bool, out, warn io.
 	if err != nil || as == "" {
 		return
 	}
-	reason := stopReason(b, cfg, as, false)
+	reason := stopReason(b, cfg, as, false, true)
 	if reason == "" {
 		return
 	}

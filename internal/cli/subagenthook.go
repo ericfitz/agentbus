@@ -62,7 +62,7 @@ func SubagentHook(cfg config.Config, in io.Reader, out, warn io.Writer) {
 		return
 	}
 	defer done()
-	parent := subagentIdentity(b, hi, h, herr, hi.Cwd, io.Discard)
+	parent, _ := subagentIdentity(b, hi, h, herr, hi.Cwd, io.Discard)
 	if parent == "" {
 		return
 	}

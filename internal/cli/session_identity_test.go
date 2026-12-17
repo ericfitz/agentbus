@@ -113,11 +113,11 @@ func TestSubagentHookParentIsSessionFromItsHarness(t *testing.T) {
 func TestWaitIdentityUsesSessionFromItsHarness(t *testing.T) {
 	cfg, cwd, first, second, _ := twoSessions(t)
 	setHarness(t, procs.Ref{Pid: 200, Start: 2}, nil)
-	if got := WaitIdentity(cfg, cwd, io.Discard); got != second {
+	if got, _, _ := WaitIdentitySource(cfg, cwd, io.Discard); got != second {
 		t.Fatalf("WaitIdentity = %q, want %q", got, second)
 	}
 	setHarness(t, procs.Ref{}, procs.ErrGone)
-	if got := WaitIdentity(cfg, cwd, io.Discard); got != first {
+	if got, _, _ := WaitIdentitySource(cfg, cwd, io.Discard); got != first {
 		t.Fatalf("no harness: WaitIdentity = %q, want %q", got, first)
 	}
 }
@@ -132,10 +132,10 @@ func TestUnregisteredSessionDoesNotBorrowAnotherHarnessName(t *testing.T) {
 		t.Fatal(err)
 	}
 	setHarness(t, procs.Ref{Pid: 300, Start: 3}, nil)
-	if got := SessionIdentity(b, cwd, io.Discard); got != "" {
+	if got, _, _ := sessionIdentity(b, cwd, io.Discard); got != "" {
 		t.Fatalf("SessionIdentity = %q, want none", got)
 	}
-	if got := WaitIdentity(cfg, cwd, io.Discard); got != "" {
+	if got, _, _ := WaitIdentitySource(cfg, cwd, io.Discard); got != "" {
 		t.Fatalf("WaitIdentity = %q, want none", got)
 	}
 	var out bytes.Buffer
@@ -161,7 +161,7 @@ func TestIdentityChangesAfterStaleSweepWhileHarnessSame(t *testing.T) {
 	}
 	h2 := procs.Ref{Pid: 200, Start: 2}
 	setHarness(t, h2, nil)
-	if got := WaitIdentity(cfg, cwd, io.Discard); got != second {
+	if got, _, _ := WaitIdentitySource(cfg, cwd, io.Discard); got != second {
 		t.Fatalf("before the sweep WaitIdentity = %q, want %q", got, second)
 	}
 	// Both sessions' heartbeats are now older than the expiry; any Register sweeps them.

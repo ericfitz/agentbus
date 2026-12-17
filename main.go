@@ -420,16 +420,13 @@ func run(cmd string, args []string) int {
 			// As the UserPromptSubmit hook, resolve from the hook's cwd like
 			// the stop hook does (ADR 0025 "Unpark hook").
 			hi, ok := cli.StdinHookInput(os.Stdin)
+			if hi.Cwd != "" {
+				cwd = hi.Cwd
+			}
 			switch *format {
 			case "":
-				if hi.Cwd != "" {
-					cwd = hi.Cwd
-				}
 				cli.UnparkHook(cfg, *as, hi, cwd, io.Discard)
 			case "codex":
-				if hi.Cwd != "" {
-					cwd = hi.Cwd
-				}
 				cli.UnparkHookCodex(cfg, *as, hi, cwd, os.Stdout, io.Discard)
 			case "antigravity":
 				cli.UnparkAntigravity(cfg, hi, ok)

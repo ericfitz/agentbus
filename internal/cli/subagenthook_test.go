@@ -104,7 +104,7 @@ func TestSubagentHookEmptyParent(t *testing.T) {
 		calls++
 		return origLive(b, name)
 	}
-	subagentIdentity = func(*bus.Bus, HookInput, procs.Ref, error, string, io.Writer) string { return "" }
+	subagentIdentity = func(*bus.Bus, HookInput, procs.Ref, error, string, io.Writer) (string, error) { return "", nil }
 	t.Cleanup(func() { subagentSessionLive, subagentIdentity = origLive, origID })
 	body, _ := json.Marshal(map[string]any{"cwd": t.TempDir(), "agent_type": "x"})
 	var out bytes.Buffer

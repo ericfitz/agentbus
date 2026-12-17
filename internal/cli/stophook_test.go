@@ -108,7 +108,7 @@ func TestStopHookReasonKeepsChannels(t *testing.T) {
 		t.Fatal(err)
 	}
 	peerDM(t, cfg, me, "x")
-	if r := stopReason(b, cfg, me, true); !strings.Contains(r, "new message(s) for "+me+" on "+bus.DMChannel(me)+". Call receive") {
+	if r := stopReason(b, cfg, me, true, true); !strings.Contains(r, "new message(s) for "+me+" on "+bus.DMChannel(me)+". Call receive") {
 		t.Errorf("reason = %q, want the channel list", r)
 	}
 }

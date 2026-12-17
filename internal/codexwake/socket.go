@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"sync"
+	"syscall"
 	"time"
 )
 
@@ -29,34 +30,60 @@ var (
 	}
 	socketRunVersion = runDaemonVersion
 	socketTimeout    = 5 * time.Second
+	socketNow        = time.Now
 
-	// The fallback runs at most once per process; a result is kept unless the
-	// caller's context ended it.
+	// A fallback success is kept for the life of the process; a failure for
+	// fallbackErrTTL. A call whose context ended is never kept.
 	fallbackMu   sync.Mutex
 	fallbackDone bool
 	fallbackPath string
 	fallbackErr  error
+	fallbackAt   time.Time // when the call that produced the result started
 )
 
+// fallbackErrTTL is how long a failed fallback is reused. The waker re-probes
+// 60 s after the start of the probe that failed; a lifetime counted from the
+// start of the failing call and shorter than that leaves 10 s of slack, so
+// every second re-probe runs the command again.
+const fallbackErrTTL = 50 * time.Second
+
+// dialable reports whether a Unix socket address of p fits the OS limit
+// (103 bytes on macOS, 107 on Linux).
+func dialable(p string) bool { return len(p) < len(syscall.RawSockaddrUnix{}.Path) }
+
+func isSocket(p string) bool {
+	fi, err := os.Stat(p)
+	return err == nil && fi.Mode()&os.ModeSocket != 0
+}
+
 // SocketPath is the daemon's control socket: $CODEX_HOME (else ~/.codex)
-// /app-server-control/app-server-control.sock when that is a socket;
-// otherwise socketPath from `<codex> app-server daemon version`, run at most
-// once per process with a 5 s timeout. An error means no socket.
+// /app-server-control/app-server-control.sock when that is a socket and short
+// enough to dial, returned byte for byte (the string is stored and compared
+// exactly). A socket too long to dial is returned as its symlink-resolved
+// path when that is a dialable socket. Otherwise socketPath from `<codex>
+// app-server daemon version`, run with a 5 s timeout; its success is kept for
+// the process and its failure for fallbackErrTTL. An error means no socket.
 func SocketPath(ctx context.Context) (string, error) {
 	if home := codexHome(); home != "" {
 		p := filepath.Join(home, socketRel)
-		if fi, err := os.Stat(p); err == nil && fi.Mode()&os.ModeSocket != 0 {
-			return p, nil
+		if isSocket(p) {
+			if dialable(p) {
+				return p, nil
+			}
+			if r, err := filepath.EvalSymlinks(p); err == nil && dialable(r) && isSocket(r) {
+				return r, nil
+			}
 		}
 	}
 	fallbackMu.Lock()
 	defer fallbackMu.Unlock()
-	if fallbackDone {
+	if fallbackDone && (fallbackErr == nil || socketNow().Sub(fallbackAt) < fallbackErrTTL) {
 		return fallbackPath, fallbackErr
 	}
+	started := socketNow()
 	p, err := fallbackSocket(ctx)
 	if ctx.Err() == nil {
-		fallbackDone, fallbackPath, fallbackErr = true, p, err
+		fallbackDone, fallbackPath, fallbackErr, fallbackAt = true, p, err, started
 	}
 	return p, err
 }

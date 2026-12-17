@@ -194,9 +194,15 @@ func TestResponsesMatchRecordedShapes(t *testing.T) {
 	read := call(t, ws, 3, "thread/read", `{"threadId":"`+id+`"}`)
 	check("thread/read", read, 9)
 
-	status := func(m map[string]any) map[string]any {
-		return m["result"].(map[string]any)["thread"].(map[string]any)["status"].(map[string]any)
+	// The thread object carries every key the real daemon sends, so a client
+	// that starts to read one finds it.
+	thread := func(m map[string]any) map[string]any {
+		return m["result"].(map[string]any)["thread"].(map[string]any)
 	}
+	if got, want := keys(thread(read)), keys(thread(recorded(t, 9))); !reflect.DeepEqual(got, want) {
+		t.Errorf("thread keys %v, recorded %v", got, want)
+	}
+	status := func(m map[string]any) map[string]any { return thread(m)["status"].(map[string]any) }
 	if got := status(read); !reflect.DeepEqual(got, map[string]any{"type": "idle"}) {
 		t.Errorf("idle status = %v", got)
 	}

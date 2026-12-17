@@ -16,6 +16,7 @@ package fakecodex
 
 import (
 	_ "embed"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -324,7 +325,8 @@ func (f *Fake) Pids() []int {
 
 // alive reports whether pid is a running process. An exited process nobody
 // has waited on (a zombie) still answers signal 0, so on Unix ps decides:
-// state Z is not alive. Without ps the signal answer stands.
+// state Z is not alive. Without ps, or when ps fails for any reason but "no
+// such process" (exit status 1), the signal answer stands.
 func alive(pid int) bool {
 	p, err := os.FindProcess(pid)
 	if err != nil {
@@ -339,11 +341,20 @@ func alive(pid int) bool {
 	if _, err := exec.LookPath("ps"); err != nil {
 		return true
 	}
-	out, err := exec.Command("ps", "-o", "stat=", "-p", strconv.Itoa(pid)).Output()
+	out, err := psStat(pid)
 	if err != nil {
-		return false // ps found no such process: it exited between the two checks
+		var ee *exec.ExitError
+		if errors.As(err, &ee) && ee.ExitCode() == 1 {
+			return false // ps found no such process: it exited between the two checks
+		}
+		return true // ps itself failed: the signal answer stands
 	}
 	return !strings.HasPrefix(strings.TrimSpace(string(out)), "Z")
+}
+
+// psStat is ps's state column for pid; a variable so a test can fail ps.
+var psStat = func(pid int) ([]byte, error) {
+	return exec.Command("ps", "-o", "stat=", "-p", strconv.Itoa(pid)).Output()
 }
 
 // Running returns how many recorded invocations are still alive.

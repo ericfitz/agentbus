@@ -365,3 +365,50 @@ func TestAliveExcludesZombie(t *testing.T) {
 		t.Fatalf("alive(%d) = true after Wait", pid)
 	}
 }
+
+// TestAliveWhenPsFails: only "no such process" (ps exit status 1) reads as
+// not alive; any other ps failure leaves the signal answer, which for this
+// running test process is alive.
+func TestAliveWhenPsFails(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("alive does not run ps on Windows")
+	}
+	if _, err := exec.LookPath("ps"); err != nil {
+		t.Skip("ps is not installed")
+	}
+	exit1 := exec.Command("sh", "-c", "exit 1").Run() // a real *exec.ExitError, status 1
+	exit2 := exec.Command("sh", "-c", "exit 2").Run()
+	old := psStat
+	t.Cleanup(func() { psStat = old })
+	pid := os.Getpid()
+	for _, tc := range []struct {
+		name string
+		out  string
+		err  error
+		want bool
+	}{
+		{"running", "S\n", nil, true},
+		{"zombie", "Z+\n", nil, false},
+		{"no such process", "", exit1, false},
+		{"ps exits with another status", "", exit2, true},
+		{"ps cannot start", "", errors.New("fork/exec ps: resource temporarily unavailable"), true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			psStat = func(int) ([]byte, error) { return []byte(tc.out), tc.err }
+			if got := alive(pid); got != tc.want {
+				t.Fatalf("alive = %v, want %v", got, tc.want)
+			}
+		})
+	}
+	// A real ps agrees on the "no such process" status.
+	psStat = old
+	cmd := exec.Command("sh", "-c", "exit 0")
+	if err := cmd.Run(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := psStat(cmd.Process.Pid); err == nil {
+		t.Skip("pid was reused")
+	} else if ee := (*exec.ExitError)(nil); !errors.As(err, &ee) || ee.ExitCode() != 1 {
+		t.Fatalf("ps for a gone pid: %v, want exit status 1", err)
+	}
+}

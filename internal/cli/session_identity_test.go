@@ -114,11 +114,11 @@ func TestWaitIdentityUsesSessionFromItsHarness(t *testing.T) {
 	cfg, cwd, first, second, _ := twoSessions(t)
 	setHarness(t, procs.Ref{Pid: 200, Start: 2}, nil)
 	if got, _, _ := WaitIdentitySource(cfg, cwd, io.Discard); got != second {
-		t.Fatalf("WaitIdentity = %q, want %q", got, second)
+		t.Fatalf("WaitIdentitySource = %q, want %q", got, second)
 	}
 	setHarness(t, procs.Ref{}, procs.ErrGone)
 	if got, _, _ := WaitIdentitySource(cfg, cwd, io.Discard); got != first {
-		t.Fatalf("no harness: WaitIdentity = %q, want %q", got, first)
+		t.Fatalf("no harness: WaitIdentitySource = %q, want %q", got, first)
 	}
 }
 
@@ -133,10 +133,10 @@ func TestUnregisteredSessionDoesNotBorrowAnotherHarnessName(t *testing.T) {
 	}
 	setHarness(t, procs.Ref{Pid: 300, Start: 3}, nil)
 	if got, _, _ := sessionIdentity(b, cwd, io.Discard); got != "" {
-		t.Fatalf("SessionIdentity = %q, want none", got)
+		t.Fatalf("sessionIdentity = %q, want none", got)
 	}
 	if got, _, _ := WaitIdentitySource(cfg, cwd, io.Discard); got != "" {
-		t.Fatalf("WaitIdentity = %q, want none", got)
+		t.Fatalf("WaitIdentitySource = %q, want none", got)
 	}
 	var out bytes.Buffer
 	StopHook(cfg, strings.NewReader(`{"cwd":`+strconvQuote(cwd)+`}`), &out, io.Discard)
@@ -162,7 +162,7 @@ func TestIdentityChangesAfterStaleSweepWhileHarnessSame(t *testing.T) {
 	h2 := procs.Ref{Pid: 200, Start: 2}
 	setHarness(t, h2, nil)
 	if got, _, _ := WaitIdentitySource(cfg, cwd, io.Discard); got != second {
-		t.Fatalf("before the sweep WaitIdentity = %q, want %q", got, second)
+		t.Fatalf("before the sweep WaitIdentitySource = %q, want %q", got, second)
 	}
 	// Both sessions' heartbeats are now older than the expiry; any Register sweeps them.
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))

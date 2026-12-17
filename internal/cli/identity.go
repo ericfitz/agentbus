@@ -356,10 +356,9 @@ var openWaitBus = bus.Open
 // (SourceSession or SourceCwd), for the wait's pidfile. If the bus cannot be
 // opened it falls back to IdentityName(cwd). The caller waits out the floor
 // guard (AwaitDrainGuard) first, or the fallback would pick the cwd name
-// while a drain is refusing Open. When the bus opens
-// but a read fails, name is "" and err is an ErrIdentityRead: the caller must
-// not wait under the cwd name (ADR 0035). A failed Open keeps the cwd
-// fallback and a nil err.
+// while a drain is refusing Open. When the bus opens but a read fails, name is
+// "" and err is an ErrIdentityRead: the caller must not wait under the cwd name
+// (ADR 0035). A failed Open keeps the cwd fallback and a nil err.
 func WaitIdentitySource(cfg config.Config, cwd string, warn io.Writer) (name, source string, err error) {
 	b, oerr := openWaitBus(cfg, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	if oerr != nil {

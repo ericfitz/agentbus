@@ -194,17 +194,21 @@ func TestUnparkHookReadErrorDoesNotUnparkAnotherSession(t *testing.T) {
 			}
 			setHarness(t, procs.Ref{Pid: 300, Start: 3}, nil)
 			spentHookDeadline(t)
-			UnparkHook(cfg, "", HookInput{SessionID: key, Prompt: "hello"}, cwd, io.Discard)
+			var warn bytes.Buffer
+			UnparkHook(cfg, "", HookInput{SessionID: key, Prompt: "hello"}, cwd, &warn)
 			if !b.Parked(first) {
 				t.Fatalf("%s must stay parked", first)
+			}
+			if !strings.Contains(warn.String(), "agentbus: ") || !strings.Contains(warn.String(), "could not read the bus") {
+				t.Fatalf("warn = %q, want the read error", warn.String())
 			}
 		})
 	}
 }
 
 // WaitIdentitySource with a bus that opens but cannot be read returns no
-// name and an ErrIdentityRead. A bus that does not
-// open keeps the cwd fallback with no error.
+// name and an ErrIdentityRead. A bus that does not open keeps the cwd
+// fallback with no error.
 func TestWaitIdentitySourceReadError(t *testing.T) {
 	cfg, cwd, _, _, _ := twoSessions(t)
 	setHarness(t, procs.Ref{Pid: 300, Start: 3}, nil)

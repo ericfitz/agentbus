@@ -260,3 +260,57 @@ func TestWaitEndsWhenFloorRises(t *testing.T) {
 		}
 	})
 }
+
+func TestUnreceivedPeerDMs(t *testing.T) {
+	b := newTestBus(t)
+	sam := reg(t, b, "Sam")
+	kim := reg(t, b, "Kim")
+	if n, err := b.UnreceivedPeerDMs("Nobody"); err != nil || n != 0 {
+		t.Fatalf("no subscription: %d %v", n, err)
+	}
+	send := func(from string, content string) int64 {
+		t.Helper()
+		m, err := b.Send(from, SendInput{Channel: DMChannel(kim), Content: content})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return m.Seq
+	}
+	want := func(label string, n int) {
+		t.Helper()
+		if got, err := b.UnreceivedPeerDMs(kim); err != nil || got != n {
+			t.Fatalf("%s: got %d, %v; want %d", label, got, err, n)
+		}
+	}
+	want("empty", 0)
+	coord := send(sam, "coordinator")
+	if _, err := b.db.Exec("UPDATE messages SET sender=? WHERE seq=?", CoordinatorName, coord); err != nil {
+		t.Fatal(err)
+	}
+	gone := send(sam, "tombstoned")
+	if _, err := b.db.Exec("UPDATE messages SET tombstone=1 WHERE seq=?", gone); err != nil {
+		t.Fatal(err)
+	}
+	want("coordinator and tombstone only", 0)
+	if _, err := b.Send(kim, SendInput{Channel: DMChannel(sam), Content: "other inbox"}); err != nil {
+		t.Fatal(err)
+	}
+	want("another inbox", 0)
+	send(sam, "one")
+	send(sam, "two")
+	want("two peer DMs", 2)
+	r, err := b.Receive(kim, ReceiveInput{})
+	if err != nil || len(r.Messages) == 0 {
+		t.Fatalf("receive: %+v %v", r, err)
+	}
+	want("inside the pending batch", 0)
+	if _, err := b.Receive(kim, ReceiveInput{Ack: r.Batch}); err != nil {
+		t.Fatal(err)
+	}
+	want("at or below the cursor", 0)
+	b.cfg.ReceiveMaxCount = 2
+	for i := 0; i < 4; i++ {
+		send(sam, "more")
+	}
+	want("limit", 2)
+}

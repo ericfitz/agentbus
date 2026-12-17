@@ -2,6 +2,7 @@ package bus
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"strings"
 	"time"
@@ -366,6 +367,31 @@ func (b *Bus) peek(as string, channels []string, includeOwn bool, skipBelow map[
 		}
 	}
 	return msgs, nil
+}
+
+// UnreceivedPeerDMs is the number of messages on as's DM channel that as has
+// not been handed and that neither as nor the upgrade coordinator sent,
+// capped at receive_max_count. The exclusions apply in the query, before the
+// limit, so coordinator DMs cannot push a peer DM out of the count. As has no
+// subscription to the channel: 0. Read only.
+func (b *Bus) UnreceivedPeerDMs(as string) (int, error) {
+	ch := DMChannel(as)
+	var floor int64
+	err := b.db.QueryRow("SELECT max(cursor_seq, pending_end_seq) FROM subscriptions WHERE sender=? AND channel=?", as, ch).Scan(&floor)
+	if errors.Is(err, sql.ErrNoRows) {
+		return 0, nil
+	}
+	if err != nil {
+		return 0, internal(err)
+	}
+	var n int
+	err = b.db.QueryRow(`SELECT count(*) FROM (SELECT 1 FROM messages
+		WHERE channel=? AND seq>? AND tombstone=0 AND sender<>? AND sender<>?
+		ORDER BY seq LIMIT ?)`, ch, floor, as, CoordinatorName, b.cfg.ReceiveMaxCount).Scan(&n)
+	if err != nil {
+		return 0, internal(err)
+	}
+	return n, nil
 }
 
 func contains(list []string, s string) bool {

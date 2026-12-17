@@ -1473,13 +1473,16 @@ func TestUnloadedLogsDeletedAndSystemErrorThreads(t *testing.T) {
 	e.ready()
 	e.d.FailRead(&fakedaemon.RPCError{Code: -32600, Message: "thread not found"})
 	e.mustPass(0)
+	e.advance(unloadedBackoffMax)
 	e.mustPass(0)
 	if n := e.logs.count(gone); n != 1 {
 		t.Fatalf("deleted-thread lines = %d; logs:\n%s", n, e.logs.all())
 	}
 	e.d.FailRead(nil)
 	e.d.AddThread(wakeKey1, "systemError")
+	e.advance(unloadedBackoffMax)
 	e.mustPass(0)
+	e.advance(unloadedBackoffMax)
 	e.mustPass(0)
 	if n := e.logs.count(sysErr); n != 1 || e.q.count() != 0 {
 		t.Fatalf("systemError lines = %d, commands %d; logs:\n%s", n, e.q.count(), e.logs.all())
@@ -1507,7 +1510,9 @@ func TestUnloadedSystemErrorLogsPerEpisode(t *testing.T) {
 	e.ready()
 	for i, status := range []string{"systemError", "active", "systemError"} {
 		e.d.AddThread(wakeKey1, status)
+		e.advance(unloadedBackoffMax)
 		e.mustPass(0)
+		e.advance(unloadedBackoffMax)
 		e.mustPass(0)
 		want := 1
 		if i == 2 {
@@ -1516,5 +1521,159 @@ func TestUnloadedSystemErrorLogsPerEpisode(t *testing.T) {
 		if n := e.logs.count(sysErr); n != want {
 			t.Fatalf("after %s: lines = %d, want %d", status, n, want)
 		}
+	}
+}
+
+// listLoaded is the number of attempts the daemon has seen: a target whose
+// thread is active reads the loaded list once per attempt.
+func (e *uEnv) listLoaded() int { return len(e.d.Requests("thread/loaded/list")) }
+
+// A thread that stays active is tried at 0, 5, 15, 35, 75, 155, 315 and 615
+// seconds (gaps 5, 10, 20, 40, 80, 160, 300) and every 300 s after.
+func TestUnloadedBackoffDoublesToFiveMinutes(t *testing.T) {
+	e := newUnloaded(t, nil)
+	e.ready()
+	e.d.AddThread(wakeKey1, "active")
+	var at []int
+	last := 0
+	for s := 0; s <= 1300; s++ {
+		e.mustPass(0)
+		if n := e.listLoaded(); n != last {
+			if n != last+1 {
+				t.Fatalf("second %d: %d attempts in one pass", s, n-last)
+			}
+			last = n
+			at = append(at, s)
+		}
+		e.advance(time.Second)
+	}
+	want := []int{0, 5, 15, 35, 75, 155, 315, 615, 915, 1215}
+	if !slices.Equal(at, want) {
+		t.Fatalf("attempts at %v, want %v", at, want)
+	}
+}
+
+func TestUnloadedBackoffResetsOnSuccess(t *testing.T) {
+	e := newUnloaded(t, nil)
+	e.ready()
+	e.d.AddThread(wakeKey1, "active")
+	e.mustPass(0) // delay 5 s
+	e.advance(5 * time.Second)
+	e.mustPass(0) // delay 10 s
+	e.advance(9 * time.Second)
+	if err := e.d.RemoveThread(wakeKey1); err != nil {
+		t.Fatal(err)
+	}
+	e.mustPass(0) // still backing off
+	if e.q.count() != 0 {
+		t.Fatal("woke inside the backoff")
+	}
+	e.advance(time.Second)
+	e.mustPass(1) // the next allowed attempt
+	if _, ok := e.w.backoff["Sam"]; ok {
+		t.Fatalf("state kept after a passed attempt: %+v", e.w.backoff)
+	}
+	if err := e.holder.NoteCodexWakeReceive("Sam"); err != nil {
+		t.Fatal(err)
+	}
+	e.advance(time.Hour)
+	e.d.AddThread(wakeKey1, "active")
+	e.mustPass(0)
+	if got := e.w.backoff["Sam"].delay; got != unloadedBackoffMin {
+		t.Fatalf("delay after a later failure = %v, want %v", got, unloadedBackoffMin)
+	}
+}
+
+func TestUnloadedBackoffIsPerTarget(t *testing.T) {
+	e := newUnloaded(t, func(tm *unloadedTiming) { tm.Grace = time.Second })
+	pat := e.addTarget("Pat", uKey2)
+	e.quitTarget(e.sam)
+	e.quitTarget(pat)
+	e.dm("Sam")
+	e.dm("Pat")
+	e.d.AddThread(uKey2, "active")
+	e.mustPass(1) // Pat fails and backs off; Sam wakes
+	if got := e.w.backoff["Pat"].delay; got != unloadedBackoffMin {
+		t.Fatalf("Pat delay = %v", got)
+	}
+	if err := e.holder.NoteCodexWakeReceive("Sam"); err != nil {
+		t.Fatal(err)
+	}
+	e.advance(2 * time.Second) // past the grace, inside Pat's 5 s
+	e.mustPass(1)              // Sam wakes again; Pat is skipped
+	if got := e.w.backoff["Pat"].delay; got != unloadedBackoffMin {
+		t.Fatalf("Pat was tried again inside its backoff: delay %v", got)
+	}
+}
+
+func TestUnloadedBackoffClearsWhenNothingIsWaiting(t *testing.T) {
+	e := newUnloaded(t, nil)
+	e.ready()
+	e.d.AddThread(wakeKey1, "active")
+	e.mustPass(0)
+	if _, ok := e.w.backoff["Sam"]; !ok {
+		t.Fatal("no backoff state after a failed attempt")
+	}
+	e.register(e.sam, wakeKey1)
+	if res, err := e.sam.b.Receive("Sam", bus.ReceiveInput{}); err != nil || len(res.Messages) != 1 {
+		t.Fatalf("receive: %+v %v", res, err)
+	}
+	if err := e.sam.b.EndSessions(); err != nil {
+		t.Fatal(err)
+	}
+	e.mustPass(0)
+	if _, ok := e.w.backoff["Sam"]; ok {
+		t.Fatal("state kept with no DM waiting")
+	}
+	if err := e.d.RemoveThread(wakeKey1); err != nil {
+		t.Fatal(err)
+	}
+	e.dm("Sam")
+	e.mustPass(1) // no clock step: a new DM is tried at once
+}
+
+func TestUnloadedBackoffAfterDialFailure(t *testing.T) {
+	e := newUnloaded(t, nil)
+	e.ready()
+	e.d.Stop()
+	e.mustPass(0) // one dial: delay 5 s
+	if got := e.w.backoff["Sam"].delay; got != unloadedBackoffMin {
+		t.Fatalf("delay after the first dial = %v", got)
+	}
+	e.advance(4 * time.Second)
+	e.mustPass(0) // no dial
+	if got := e.w.backoff["Sam"].delay; got != unloadedBackoffMin {
+		t.Fatalf("dialed again inside the backoff: delay %v", got)
+	}
+	e.advance(time.Second)
+	e.mustPass(0) // dial at 5 s
+	if got := e.w.backoff["Sam"].delay; got != 2*unloadedBackoffMin {
+		t.Fatalf("delay after the second dial = %v", got)
+	}
+}
+
+// The list-RPC warning is logged again once the list worked in between, even
+// when the thread read after it failed.
+func TestUnloadedListRPCErrorLogsAgainAfterTheListRecovers(t *testing.T) {
+	const refused = "refused the loaded-thread list"
+	listErr := &codexwake.RPCError{Code: -32600, Message: "list refused"}
+	e := newUnloaded(t, nil)
+	e.ready()
+	p := &unloadedPass{w: e.w}
+	if _, err := p.rpc(listErr, ""); err != nil {
+		t.Fatal(err)
+	}
+	if n := e.logs.count(refused); n != 1 {
+		t.Fatalf("first list error: %d lines", n)
+	}
+	e.d.FailRead(&fakedaemon.RPCError{Code: -32600, Message: "thread not found"})
+	e.mustPass(0) // the list works, the thread read fails
+	e.d.FailRead(nil)
+	e.advance(unloadedBackoffMax)
+	if _, err := p.rpc(listErr, ""); err != nil {
+		t.Fatal(err)
+	}
+	if n := e.logs.count(refused); n != 2 {
+		t.Fatalf("list error after the list recovered: %d lines, want 2; logs:\n%s", n, e.logs.all())
 	}
 }

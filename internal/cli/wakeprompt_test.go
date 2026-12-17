@@ -492,6 +492,24 @@ func TestUnloadedWakePromptIgnoresCoordinator(t *testing.T) {
 	}
 }
 
+// Coordinator DMs ahead of a peer DM, as many as receive_max_count, must not
+// hide the peer DM from the closed-thread count.
+func TestUnloadedWakePromptCoordinatorDMsDoNotHideAPeerDM(t *testing.T) {
+	cfg, sam, pat := smallCapBus(t, 3)
+	for range 3 {
+		if _, _, err := sam.StartDrain("1"); err != nil {
+			t.Fatal(err)
+		}
+		if _, _, err := sam.CancelDrain(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	wakeSend(t, pat, "Pat", bus.DMChannel("Sam"))
+	if got := UnloadedWakePrompt(sam, cfg, "Sam"); got != wantUnloadedWake {
+		t.Fatalf("got %q want %q", got, wantUnloadedWake)
+	}
+}
+
 func TestUnloadedWakePromptOwnMessage(t *testing.T) {
 	cfg, sam, _ := wakeTestBus(t)
 	// The bus refuses a DM to oneself, and Sam's DM to Pat is not Sam's inbox.

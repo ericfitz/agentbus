@@ -43,6 +43,18 @@ const leaseHeld = "held"
 // offRejectedUnloaded is the reason the waker turns itself off on exit 2.
 const offRejectedUnloaded = "codex queue rejected the arguments"
 
+// Per-target backoff after an attempt that did not pass the daemon checks.
+const (
+	unloadedBackoffMin = 5 * time.Second
+	unloadedBackoffMax = 5 * time.Minute
+)
+
+// unloadedBackoff is one sender's current delay and earliest next attempt.
+type unloadedBackoff struct {
+	delay time.Duration
+	next  time.Time
+}
+
 // unloadedWaker wakes Codex threads whose own agentbus mcp has exited. One
 // pass checks every candidate row once; the loop, probes and lease around it
 // belong to the caller.
@@ -58,6 +70,9 @@ type unloadedWaker struct {
 	// flags marks log keys already logged, so a state logs once until it
 	// changes (the bridge's set/clear pattern).
 	flags map[string]bool
+	// backoff is the per-sender retry state of target, in memory and never
+	// pruned (it holds the few names this process has seen).
+	backoff map[string]unloadedBackoff
 
 	// Loop state, used by tick only: whether the probes passed, when to
 	// probe next, whether (and why not) this process held the lease at the
@@ -302,12 +317,12 @@ func (p *unloadedPass) read(ctx context.Context, c *codexwake.Client, threadID s
 	if err != nil {
 		return p.rpc(err, "")
 	}
+	p.w.clear("listrpc")
 	st, err := c.StatusOf(ctx, threadID)
 	if err != nil {
 		return p.rpc(err, threadID)
 	}
 	p.w.clear("rpc:" + threadID)
-	p.w.clear("listrpc")
 	if st != codexwake.StatusSystemError {
 		p.w.clear("systemerror:" + threadID)
 	}
@@ -371,6 +386,7 @@ func (p *unloadedPass) target(ctx context.Context, t bus.CodexWakeTarget) (fired
 	// Rule 5. No daemon connection exists before this passes.
 	text := cli.UnloadedWakePrompt(w.b, w.cfg, as)
 	if text == "" {
+		delete(w.backoff, as)
 		return 0, "", false
 	}
 	// A human prompt in the thread since the last read zeroes the headless
@@ -398,6 +414,20 @@ func (p *unloadedPass) target(ctx context.Context, t bus.CodexWakeTarget) (fired
 	if row.LastWakeAt != 0 && w.b.Now().UnixMilli()-row.LastWakeAt < w.t.Grace.Milliseconds() {
 		return 0, "", false
 	}
+	// Backoff: every way out of rule 4 below is a failed attempt, so the
+	// attempt is stamped once, before the dial.
+	now := w.b.Now()
+	bo := w.backoff[as]
+	if now.Before(bo.next) {
+		return 0, "", false
+	}
+	bo.delay = min(max(2*bo.delay, unloadedBackoffMin), unloadedBackoffMax)
+	bo.next = now.Add(bo.delay)
+	if w.backoff == nil {
+		w.backoff = map[string]unloadedBackoff{}
+	}
+	w.backoff[as] = bo
+	w.log.Debug("codex unloaded wake: backing off this target", "as", as, "delay", bo.delay)
 	// Rule 4.
 	c, ok := p.conn(ctx)
 	if !ok {
@@ -426,6 +456,7 @@ func (p *unloadedPass) target(ctx context.Context, t bus.CodexWakeTarget) (fired
 			return 0, "", false
 		}
 	}
+	delete(w.backoff, as)
 	// Rule 8 again: the last read before the claim.
 	if !w.drainNone() {
 		return 0, "", false

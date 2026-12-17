@@ -993,9 +993,11 @@ func TestWakeCoordinatorMessagesAndTheCap(t *testing.T) {
 	}
 	headless := func(want int) {
 		t.Helper()
-		if row, ok := e.targetRow("Sam"); !ok || row.HeadlessWakes != want {
-			t.Fatalf("row = %+v ok=%v, want headless %d", row, ok, want)
-		}
+		// The count is written after the command returns, so wait for it.
+		eventually(t, fmt.Sprintf("headless count %d", want), func() bool {
+			row, ok := e.targetRow("Sam")
+			return ok && row.HeadlessWakes == want
+		})
 	}
 
 	// Coordinator-only wakes are not counted.

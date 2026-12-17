@@ -344,9 +344,12 @@ func TestRefuseWhenDrainedReadErrorRefusesRetryable(t *testing.T) {
 			t.Fatalf("%s: %v", name, err)
 		}
 		res := got.(*mcp.CallToolResult)
-		tc, ok := res.Content[0].(*mcp.TextContent)
-		if !res.IsError || !ok {
+		if !res.IsError || len(res.Content) != 1 {
 			t.Fatalf("%s: want a refusal, got %+v", name, res)
+		}
+		tc, ok := res.Content[0].(*mcp.TextContent)
+		if !ok {
+			t.Fatalf("%s: want text content, got %+v", name, res.Content[0])
 		}
 		var env struct {
 			Code      string `json:"code"`

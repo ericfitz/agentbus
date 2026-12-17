@@ -2086,7 +2086,7 @@ func TestCancelKeepsDrainClockMonotonic(t *testing.T) {
 			t.Fatal(err)
 		}
 		if st.FinalAt < f1+1 || !drainedOf(t, late) {
-			t.Fatalf("FinalAt = %d (want >= %d), late.Drained = %v", st.FinalAt, f1+1, drainedOf(t, late))
+			t.Fatalf("FinalAt = %d (want >= %d), late.DrainedErr = %v", st.FinalAt, f1+1, drainedOf(t, late))
 		}
 	})
 	t.Run("cancel while draining", func(t *testing.T) {

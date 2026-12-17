@@ -1,6 +1,6 @@
 # ADR 0037: coordinated upgrade
 
-Status: Accepted for the decisions below marked "Human decisions" (approved by Eric 2026-12-09; human decisions 11 to 15 approved by Eric 2026-12-12; human decisions 16 and 17 by Eric 2026-12-15; ruling 20 by Eric 2026-12-16). The rulings were made while building the feature and are recorded as built; no open question remains. Amends ADR 0035 (decision 7 is removed; decision 5 and rulings 1 and 4 are superseded for the upgrade to this release). Issue #66.
+Status: Accepted for the decisions below marked "Human decisions" (approved by Eric 2026-12-09; human decisions 11 to 15 approved by Eric 2026-12-12; human decisions 16 and 17 by Eric 2026-12-15; human decision 18 by Eric 2026-12-16). The rulings were made while building the feature and are recorded as built; no open question remains. Amends ADR 0035 (decision 7 is removed; decision 5 and rulings 1 and 4 are superseded for the upgrade to this release). Issue #66.
 
 ## Context
 
@@ -40,6 +40,9 @@ Beyond these ten, Eric also decided (2026-12-09, recorded in the design) that re
 16. **#85: a drain check that fails does not admit.** During an upgrade drain a hook that gives up must not admit a non-participant. This replaces the fail-open reading of the check in the rulings below; the floor guard still fails open (human decision 14).
 17. **#85: a give-up inside `Open` still prints the keyless line.** Eric kept bus-context ruling 3 and ruling 16 "Callers" for a hook whose `Open` fails (a held lock, the floor guard, a bad key file): it prints the keyless line, and `drainGate` still refuses a non-participant at `register`. Only a give-up after a successful `Open` prints the drain-unknown line.
 
+### Human decisions (Eric, 2026-12-16)
+
+18. **#91: an unreadable drain state refuses a tool call.** A drained server that cannot read the drain state refuses every tool call except `receive` with a retryable error; it no longer lets the call through. See ruling 20.
 
 ### Proposed implementation rulings
 

@@ -478,3 +478,43 @@ func TestRecordToLeakLeavesNothing(t *testing.T) {
 		t.Fatalf("files left behind: %v", m)
 	}
 }
+
+func TestClientParamsFlagSendsLimitAndOptOut(t *testing.T) {
+	dir := t.TempDir()
+	s := newStub(t, dir)
+	o := testOpts(s, dir)
+	o.clientParams = true
+	if _, err := runIt(t, o); err != nil {
+		t.Fatal(err)
+	}
+	var init struct {
+		Capabilities struct {
+			Opt []string `json:"optOutNotificationMethods"`
+		} `json:"capabilities"`
+	}
+	if err := json.Unmarshal(s.param("initialize"), &init); err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"thread/goal/updated", "account/updated", "remoteControl/status/changed", "thread/closed"}
+	if !slices.Equal(init.Capabilities.Opt, want) {
+		t.Errorf("optOutNotificationMethods = %v, want %v", init.Capabilities.Opt, want)
+	}
+	var lp struct {
+		Limit int `json:"limit"`
+	}
+	if err := json.Unmarshal(s.param("thread/loaded/list"), &lp); err != nil || lp.Limit != 100 {
+		t.Errorf("thread/loaded/list params = %s (err %v), want limit 100", s.param("thread/loaded/list"), err)
+	}
+
+	// Without the flag the frames are unchanged.
+	s2 := newStub(t, dir)
+	if _, err := runIt(t, testOpts(s2, dir)); err != nil {
+		t.Fatal(err)
+	}
+	if got := string(s2.param("thread/loaded/list")); got != "{}" {
+		t.Errorf("plain thread/loaded/list params = %s, want {}", got)
+	}
+	if strings.Contains(string(s2.param("initialize")), "capabilities") {
+		t.Errorf("plain initialize carries capabilities: %s", s2.param("initialize"))
+	}
+}

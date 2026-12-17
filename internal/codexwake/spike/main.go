@@ -2,7 +2,10 @@
 // daemon's control socket for one thread, read-only unless -fire is given.
 // It is the tool to re-record when Codex changes its protocol. It sends only
 // initialize, initialized, thread/list, thread/loaded/list, thread/read and
-// turn/start, and refuses to touch any thread outside -cwd.
+// turn/start, and refuses to touch any thread outside -cwd. With
+// -client-params it sends the parameters the agentbus client sends (a page
+// limit on thread/loaded/list, the notification opt-out on initialize), to
+// learn whether a real daemon accepts them.
 package main
 
 import (
@@ -34,17 +37,30 @@ const (
 	requestTimeout = 10 * time.Second
 )
 
+// Copies of the agentbus client's values (this package cannot import
+// internal/codexwake's unexported names): loadedPageSize in client.go and
+// optOutMethods in protocol.go. Keep them in step.
+const clientLoadedPageSize = 100
+
+var clientOptOutMethods = []string{
+	"thread/goal/updated",
+	"account/updated",
+	"remoteControl/status/changed",
+	"thread/closed",
+}
+
 type options struct {
-	cwd       string
-	thread    string
-	socket    string
-	url       string
-	listen    time.Duration
-	fire      bool
-	pollEvery time.Duration // thread/read cadence after turn/start
-	idleFor   time.Duration // stop once idle this long after turn/start
-	maxWait   time.Duration // stop after this long after turn/start
-	stderr    io.Writer
+	cwd          string
+	thread       string
+	socket       string
+	url          string
+	listen       time.Duration
+	fire         bool
+	clientParams bool          // send the agentbus client's parameters instead of the minimal ones
+	pollEvery    time.Duration // thread/read cadence after turn/start
+	idleFor      time.Duration // stop once idle this long after turn/start
+	maxWait      time.Duration // stop after this long after turn/start
+	stderr       io.Writer
 }
 
 type record struct {
@@ -263,15 +279,21 @@ func run(ctx context.Context, o options, out io.Writer) (err error) {
 	defer stopRead()
 	go s.readLoop(rctx)
 
-	if _, err := s.call(ctx, "initialize", map[string]any{
+	initParams := map[string]any{
 		"clientInfo": map[string]any{"name": "agentbus-spike", "version": "0"},
-	}); err != nil {
+	}
+	loadedParams := map[string]any{}
+	if o.clientParams {
+		initParams["capabilities"] = map[string]any{"optOutNotificationMethods": clientOptOutMethods}
+		loadedParams["limit"] = clientLoadedPageSize
+	}
+	if _, err := s.call(ctx, "initialize", initParams); err != nil {
 		return err
 	}
 	if err := s.notify(ctx, "initialized"); err != nil {
 		return err
 	}
-	loadedRes, err := s.call(ctx, "thread/loaded/list", map[string]any{})
+	loadedRes, err := s.call(ctx, "thread/loaded/list", loadedParams)
 	if err != nil {
 		return err
 	}
@@ -510,7 +532,7 @@ func parseSocketPath(b []byte) (string, error) {
 	return v.SocketPath, nil
 }
 
-const usage = "usage: spike -cwd DIR -out FILE [-thread ID] [-socket PATH] [-url URL] [-listen 45s] [-fire]"
+const usage = "usage: spike -cwd DIR -out FILE [-thread ID] [-socket PATH] [-url URL] [-listen 45s] [-fire] [-client-params]"
 
 func parseArgs(args []string, errw io.Writer) (options, string, error) {
 	var o options
@@ -524,6 +546,7 @@ func parseArgs(args []string, errw io.Writer) (options, string, error) {
 	fs.StringVar(&o.url, "url", "ws://localhost/", "WebSocket URL")
 	fs.DurationVar(&o.listen, "listen", 45*time.Second, "how long to listen before firing")
 	fs.BoolVar(&o.fire, "fire", false, "start one turn with turn/start (only on an idle, loaded thread)")
+	fs.BoolVar(&o.clientParams, "client-params", false, "send the agentbus client's thread/loaded/list limit and initialize opt-out list")
 	if err := fs.Parse(args); err != nil {
 		return o, "", err
 	}

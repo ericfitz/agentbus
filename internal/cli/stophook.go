@@ -227,9 +227,7 @@ func wakeSentence(cfg config.Config, as string, n int, where string) string {
 // "" when there are none or on any error. It checks neither the upgrade drain
 // nor liveness; the waker does.
 func UnloadedWakePrompt(b *bus.Bus, cfg config.Config, as string) string {
-	// The bus counts unreceived peer DMs with both exclusions applied before
-	// its receive_max_count limit, so a run of coordinator DMs cannot hide a
-	// peer DM. A coordinator DM alone never wakes a closed thread.
+	// A coordinator DM alone never wakes a closed thread.
 	n, err := b.UnreceivedPeerDMs(as)
 	if err != nil || n == 0 {
 		return ""

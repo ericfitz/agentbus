@@ -444,15 +444,10 @@ func openBus(ctx context.Context, cfg config.Config, log *slog.Logger) (*Bus, er
 	// flip, with the clock then stepped back below its openedAt, is not
 	// drained; TestOpenedBeforeFlipWithClockBackIsNotDrained pins it.
 	//
-	// Advance an overdue drain first, so a process that opens when the drain
-	// is due makes the flip itself and the clamp below puts its open after
-	// it; otherwise the first reader's flip would count this process as one
-	// the drain asked to stop (ADR 0037 ruling 3). The error is ignored on
-	// purpose: on a failure (a held write lock, a canceled ctx) Open goes on
-	// with the row it reads, and a later advance retries. Overlapping opens
-	// are safe: flipFinal and endFinal are conditional updates, so one
-	// opener makes each transition and every opener reads the row after its
-	// own attempt.
+	// Advance an overdue drain first, so the flip happens before the clamp
+	// below and this open lands after it (ADR 0037 ruling 3). The error is
+	// ignored on purpose: Open goes on with the row it reads and a later
+	// advance retries. Overlapping opens: see ADR 0037.
 	_, _ = b.advanceDrain()
 	r, derr := scanDrainRow(cdb)
 	if derr == nil && r.finalAt > 0 {

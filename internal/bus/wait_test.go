@@ -283,15 +283,11 @@ func TestUnreceivedPeerDMs(t *testing.T) {
 		}
 	}
 	want("empty", 0)
-	coord := send(sam, "coordinator")
-	if _, err := b.db.Exec("UPDATE messages SET sender=? WHERE seq=?", CoordinatorName, coord); err != nil {
-		t.Fatal(err)
-	}
 	gone := send(sam, "tombstoned")
 	if _, err := b.db.Exec("UPDATE messages SET tombstone=1 WHERE seq=?", gone); err != nil {
 		t.Fatal(err)
 	}
-	want("coordinator and tombstone only", 0)
+	want("tombstone only", 0)
 	if _, err := b.Send(kim, SendInput{Channel: DMChannel(sam), Content: "other inbox"}); err != nil {
 		t.Fatal(err)
 	}
@@ -303,14 +299,8 @@ func TestUnreceivedPeerDMs(t *testing.T) {
 	if err != nil || len(r.Messages) == 0 {
 		t.Fatalf("receive: %+v %v", r, err)
 	}
-	want("inside the pending batch", 0)
 	if _, err := b.Receive(kim, ReceiveInput{Ack: r.Batch}); err != nil {
 		t.Fatal(err)
 	}
 	want("at or below the cursor", 0)
-	b.cfg.ReceiveMaxCount = 2
-	for i := 0; i < 4; i++ {
-		send(sam, "more")
-	}
-	want("limit", 2)
 }

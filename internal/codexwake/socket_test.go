@@ -71,7 +71,7 @@ func TestSocketPath(t *testing.T) {
 	if p, err := SocketPath(context.Background()); err == nil || !errors.Is(err, ErrNoSocket) {
 		t.Fatalf("regular file: got %q, %v; want ErrNoSocket", p, err)
 	}
-	// The fallback command runs at most once per process.
+	// A failed fallback is kept for fallbackErrTTL, so the second call reuses it.
 	if _, err := SocketPath(context.Background()); err == nil {
 		t.Fatal("second call: want the first call's error")
 	}
@@ -104,14 +104,23 @@ func TestSocketPathFallback(t *testing.T) {
 	sock := filepath.Join(other, "d.sock")
 	listenAt(t, sock)
 	socketFindCodex = func(context.Context) (string, error) { return "/x/codex", nil }
+	now := time.Now()
+	socketNow = func() time.Time { return now }
 	var gotBin string
+	runs := 0
 	socketRunVersion = func(_ context.Context, bin string) ([]byte, error) {
 		gotBin = bin
+		runs++
 		return []byte(`{"status":"running","socketPath":"` + sock + `"}`), nil
 	}
 	p, err := SocketPath(context.Background())
 	if err != nil || p != sock || gotBin != "/x/codex" {
 		t.Fatalf("got %q, %v, bin %q", p, err, gotBin)
+	}
+	// A success is kept for the life of the process, however much later.
+	now = now.Add(time.Hour)
+	if p, err := SocketPath(context.Background()); err != nil || p != sock || runs != 1 {
+		t.Fatalf("an hour later: got %q, %v, runs %d; want %q, nil, 1", p, err, runs, sock)
 	}
 }
 
@@ -228,33 +237,4 @@ func TestSocketPathFallbackErrorExpires(t *testing.T) {
 	call(1)
 	now = now.Add(time.Second)
 	call(2)
-}
-
-func TestSocketPathFallbackSuccessIsKept(t *testing.T) {
-	resetSocketCache(t)
-	shortHome(t)
-	other, err := os.MkdirTemp("/tmp", "abx")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = os.RemoveAll(other) })
-	sock := filepath.Join(other, "d.sock")
-	listenAt(t, sock)
-	now := time.Now()
-	socketNow = func() time.Time { return now }
-	runs := 0
-	socketFindCodex = func(context.Context) (string, error) { return "/x/codex", nil }
-	socketRunVersion = func(context.Context, string) ([]byte, error) {
-		runs++
-		return []byte(`{"socketPath":"` + sock + `"}`), nil
-	}
-	for i := 0; i < 2; i++ {
-		if p, err := SocketPath(context.Background()); err != nil || p != sock {
-			t.Fatalf("got %q, %v", p, err)
-		}
-		now = now.Add(time.Hour)
-	}
-	if runs != 1 {
-		t.Fatalf("runs = %d, want 1", runs)
-	}
 }

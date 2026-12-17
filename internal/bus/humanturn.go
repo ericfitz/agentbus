@@ -129,7 +129,7 @@ func (b *Bus) sweepHumanTurnClaims(now time.Time) error {
 			continue
 		}
 		p := filepath.Join(dir, e.Name())
-		fi, err := os.Stat(p)
+		fi, err := e.Info() // the entry's own mtime: a symlink is aged, not its target
 		if errors.Is(err, fs.ErrNotExist) {
 			continue
 		}

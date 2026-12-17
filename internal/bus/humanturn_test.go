@@ -200,3 +200,34 @@ func TestTickSweepsStaleClaimFiles(t *testing.T) {
 		}
 	}
 }
+
+// The sweep ages a claim entry by its own mtime: a fresh symlink to an old
+// target is not swept.
+func TestTickSweepAgesASymlinkNotItsTarget(t *testing.T) {
+	b := newTestBus(t)
+	now := time.Now()
+	b.Now = func() time.Time { return now }
+	dir := b.humanTurnDir()
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	target := filepath.Join(t.TempDir(), "old")
+	if err := os.WriteFile(target, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	old := now.Add(-2 * time.Hour)
+	if err := os.Chtimes(target, old, old); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(dir, "mfrggzdf.take-1-1")
+	if err := os.Symlink(target, link); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+	b.Tick(context.Background())
+	if _, err := os.Lstat(link); err != nil {
+		t.Fatalf("a fresh symlink was swept for its old target: %v", err)
+	}
+	if _, err := os.Stat(target); err != nil {
+		t.Fatalf("the target is gone: %v", err)
+	}
+}

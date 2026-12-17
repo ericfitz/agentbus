@@ -71,7 +71,7 @@ func TestRefuseWhenDrained(t *testing.T) {
 	// Still in final: the new process (opened after final_at, so not drained)
 	// is not refused with restart_required. A keyless call is rejected for its
 	// missing "as" instead, which only happens past the drain check; this
-	// fails if Drained ignores OpenedAt.
+	// fails if DrainedErr ignores OpenedAt.
 	if _, res := call(t, e2.cs, "discover", map[string]any{}); res.IsError {
 		tc := res.Content[0].(*mcp.TextContent).Text
 		if strings.Contains(tc, "restart_required") {
@@ -249,7 +249,7 @@ func TestRefuseWhenDrainedFallsThrough(t *testing.T) {
 	if _, err := e.hb.ForceDrain(); err != nil {
 		t.Fatal(err)
 	}
-	if !e.b.Drained() {
+	if !drainedNow(t, e.b) {
 		t.Fatal("setup: the server's bus is not drained")
 	}
 	var calls int
@@ -292,7 +292,7 @@ func TestRefuseWhenDrainedMarshalFailureFallsThrough(t *testing.T) { // no t.Par
 	if _, err := e.hb.ForceDrain(); err != nil {
 		t.Fatal(err)
 	}
-	if !e.b.Drained() {
+	if !drainedNow(t, e.b) {
 		t.Fatal("setup: the server's bus is not drained")
 	}
 	want := &mcp.CallToolResult{}
@@ -307,4 +307,80 @@ func TestRefuseWhenDrainedMarshalFailureFallsThrough(t *testing.T) { // no t.Par
 	if err != nil || calls != 1 || got != mcp.Result(want) {
 		t.Fatalf("calls=%d err=%v got=%v, want next's result after one call", calls, err, got)
 	}
+}
+
+// breakDrainRow makes the drain row unreadable by renaming its table; the
+// returned func puts it back.
+func breakDrainRow(t *testing.T, e *projEnv) (restore func()) {
+	t.Helper()
+	if _, err := e.raw.Exec("ALTER TABLE upgrade_drain RENAME TO upgrade_drain_gone"); err != nil {
+		t.Fatal(err)
+	}
+	return func() {
+		if _, err := e.raw.Exec("ALTER TABLE upgrade_drain_gone RENAME TO upgrade_drain"); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// An unreadable drain state refuses every tool call but receive with a
+// retryable internal envelope that says to retry, never reaches the next
+// handler, and is not cached: the next call after a good read passes.
+func TestRefuseWhenDrainedReadErrorRefusesRetryable(t *testing.T) {
+	e := newProjEnv(t)
+	var calls int
+	next := func(context.Context, string, mcp.Request) (mcp.Result, error) {
+		calls++
+		return &mcp.CallToolResult{}, nil
+	}
+	h := refuseWhenDrained(e.b)(next)
+	tool := func(name string) mcp.Request {
+		return &mcp.ServerRequest[*mcp.CallToolParamsRaw]{Params: &mcp.CallToolParamsRaw{Name: name}}
+	}
+	restore := breakDrainRow(t, e)
+	for _, name := range []string{"send", "list_channels", "register"} {
+		got, err := h(context.Background(), "tools/call", tool(name))
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		res := got.(*mcp.CallToolResult)
+		tc, ok := res.Content[0].(*mcp.TextContent)
+		if !res.IsError || !ok {
+			t.Fatalf("%s: want a refusal, got %+v", name, res)
+		}
+		var env struct {
+			Code      string `json:"code"`
+			Message   string `json:"message"`
+			Retryable bool   `json:"retryable"`
+		}
+		if err := json.Unmarshal([]byte(tc.Text), &env); err != nil {
+			t.Fatalf("%s: %q: %v", name, tc.Text, err)
+		}
+		if env.Code != "internal" || !env.Retryable || !strings.Contains(strings.ToLower(env.Message), "retry") ||
+			!strings.Contains(env.Message, "upgrade state") || strings.Contains(strings.ToLower(env.Message), "restart") {
+			t.Fatalf("%s: envelope %+v", name, env)
+		}
+	}
+	if calls != 0 {
+		t.Fatalf("next reached %d times on a read error", calls)
+	}
+	// receive still passes, so the final DM can be read.
+	if _, err := h(context.Background(), "tools/call", tool("receive")); err != nil || calls != 1 {
+		t.Fatalf("receive: calls=%d err=%v", calls, err)
+	}
+	// The read works again: nothing was cached, the call passes.
+	restore()
+	if _, err := h(context.Background(), "tools/call", tool("send")); err != nil || calls != 2 {
+		t.Fatalf("after recovery: calls=%d err=%v", calls, err)
+	}
+}
+
+// drainedNow is DrainedErr that fails the test on a read error.
+func drainedNow(t *testing.T, b *bus.Bus) bool {
+	t.Helper()
+	d, err := b.DrainedErr()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return d
 }

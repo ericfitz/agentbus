@@ -16,20 +16,37 @@ const restartRequiredMessage = "agentbus upgrade (phase final): this server is s
 // marshalRefusal is json.Marshal; a test replaces it to fail the refusal.
 var marshalRefusal = json.Marshal
 
+// drainUnknownMessage is what a server tells every tool call but receive when
+// it cannot read the upgrade state.
+const drainUnknownMessage = "agentbus could not read the upgrade state, so it cannot tell whether an upgrade is in progress. Retry this call in a moment."
+
 // refuseWhenDrained answers every tool call except receive with
 // restart_required once this process is drained (a drain reached final since
-// it opened the bus). receive stays open so the final DM can be read.
-// It fails open, like the other middleware: a tools/call whose parameters are
-// not *mcp.CallToolParamsRaw, or whose refusal cannot be marshaled, goes to
-// the next handler, as does every other method.
+// it opened the bus), and with a retryable internal error when the drain
+// state cannot be read (ADR 0037 ruling 18). Nothing is cached: every call
+// reads the state. receive stays open in both cases so the final DM can be
+// read.
+// It fails open in exactly three cases, all about the request: a tools/call
+// whose parameters are not *mcp.CallToolParamsRaw, a refusal that cannot be
+// marshaled, and every method other than tools/call. A read error does not
+// fail open.
 func refuseWhenDrained(b *bus.Bus) mcp.Middleware {
 	return func(next mcp.MethodHandler) mcp.MethodHandler {
 		return func(ctx context.Context, method string, req mcp.Request) (mcp.Result, error) {
 			if method == "tools/call" {
-				if p, ok := req.GetParams().(*mcp.CallToolParamsRaw); ok && p.Name != "receive" && b.Drained() {
-					text, err := marshalRefusal(map[string]any{"code": "restart_required", "message": restartRequiredMessage, "retryable": false})
-					if err == nil {
-						return &mcp.CallToolResult{IsError: true, Content: []mcp.Content{&mcp.TextContent{Text: string(text)}}}, nil
+				if p, ok := req.GetParams().(*mcp.CallToolParamsRaw); ok && p.Name != "receive" {
+					drained, err := b.DrainedErr()
+					var refusal map[string]any
+					switch {
+					case err != nil:
+						refusal = map[string]any{"code": "internal", "message": drainUnknownMessage, "retryable": true}
+					case drained:
+						refusal = map[string]any{"code": "restart_required", "message": restartRequiredMessage, "retryable": false}
+					}
+					if refusal != nil {
+						if text, err := marshalRefusal(refusal); err == nil {
+							return &mcp.CallToolResult{IsError: true, Content: []mcp.Content{&mcp.TextContent{Text: string(text)}}}, nil
+						}
 					}
 				}
 			}

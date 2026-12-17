@@ -550,12 +550,12 @@ func TestDrainWithNoAgents(t *testing.T) {
 	if st.Phase != DrainNone || st.FinalAt == 0 || st.EndedAt == 0 {
 		t.Fatalf("status %+v", st)
 	}
-	if !tui.Drained() {
+	if !drainedOf(t, tui) {
 		t.Fatal("the TUI's process is not drained")
 	}
 	newer := otherBus(t, b.cfg)
 	newer.openedAt = st.FinalAt + 1
-	if newer.Drained() {
+	if drainedOf(t, newer) {
 		t.Fatal("a process opened after final_at is drained")
 	}
 }
@@ -563,13 +563,13 @@ func TestDrainWithNoAgents(t *testing.T) {
 func TestDrainedPredicate(t *testing.T) {
 	b := newTestBus(t)
 	agentOn(t, b.cfg, "repo", "")
-	if b.Drained() {
+	if drainedOf(t, b) {
 		t.Fatal("drained with no drain")
 	}
 	if _, _, err := b.StartDrain("1"); err != nil {
 		t.Fatal(err)
 	}
-	if b.Drained() {
+	if drainedOf(t, b) {
 		t.Fatal("drained while draining")
 	}
 	st, err := b.ForceDrain()
@@ -577,19 +577,19 @@ func TestDrainedPredicate(t *testing.T) {
 		t.Fatal(err)
 	}
 	b.openedAt = st.FinalAt - 1
-	if !b.Drained() {
+	if !drainedOf(t, b) {
 		t.Fatal("not drained after final")
 	}
 	if _, _, err := b.CancelDrain(); err != nil {
 		t.Fatal(err)
 	}
-	if b.Drained() {
+	if drainedOf(t, b) {
 		t.Fatal("drained after cancel")
 	}
 	if _, _, err := b.StartDrain("2"); err != nil {
 		t.Fatal(err)
 	}
-	if b.Drained() {
+	if drainedOf(t, b) {
 		t.Fatal("drained after the next start")
 	}
 }
@@ -708,7 +708,7 @@ func TestStartResetsFinalAndEnded(t *testing.T) {
 	b := newTestBus(t)
 	tui := agentCtxOn(t, b.cfg, "eric", "", TUIContext)
 	first, _, err := tui.StartDrain("1")
-	if err != nil || first.FinalAt == 0 || first.EndedAt == 0 || !tui.Drained() {
+	if err != nil || first.FinalAt == 0 || first.EndedAt == 0 || !drainedOf(t, tui) {
 		t.Fatalf("%+v %v", first, err)
 	}
 	agentOn(t, b.cfg, "repo", "")
@@ -719,7 +719,7 @@ func TestStartResetsFinalAndEnded(t *testing.T) {
 	if st.ID != 2 || st.FinalAt != 0 || st.EndedAt != 0 || st.Phase != DrainDraining {
 		t.Fatalf("second drain %+v", st)
 	}
-	if tui.Drained() {
+	if drainedOf(t, tui) {
 		t.Fatal("the old Bus is still drained during the next drain")
 	}
 }
@@ -793,11 +793,11 @@ func TestDrainedBoundary(t *testing.T) {
 		t.Fatalf("%+v %v", st, err)
 	}
 	b.openedAt = st.FinalAt
-	if !b.Drained() {
+	if !drainedOf(t, b) {
 		t.Fatal("OpenedAt == FinalAt must count as drained")
 	}
 	b.openedAt = st.FinalAt + 1
-	if b.Drained() {
+	if drainedOf(t, b) {
 		t.Fatal("OpenedAt == FinalAt+1 must not count as drained")
 	}
 }
@@ -967,11 +967,11 @@ func TestRegisterInFinalIsANewSession(t *testing.T) {
 	if reg, err := re.RegisterSession(RegisterOptions{Name: "kp", Context: "repo", Resume: true, SessionKey: "K1"}); err != nil || reg.Sender != "kp" {
 		t.Fatalf("%+v %v", reg, err)
 	}
-	if re.Drained() {
+	if drainedOf(t, re) {
 		t.Fatal("the new process counts as drained")
 	}
 	old.openedAt = st.FinalAt - 10
-	if !old.Drained() {
+	if !drainedOf(t, old) {
 		t.Fatal("the old process is not drained")
 	}
 	if _, err := b.db.Exec("DELETE FROM sessions WHERE sender='api'"); err != nil {
@@ -1541,10 +1541,10 @@ func TestOpenAfterFinalNotDrainedWhenFinalAtIsAhead(t *testing.T) {
 	if b.OpenedAt() <= st.FinalAt {
 		t.Fatalf("openedAt %d is not after final_at %d", b.OpenedAt(), st.FinalAt)
 	}
-	if b.Drained() {
+	if drainedOf(t, b) {
 		t.Fatal("a process opened after the flip counts as drained")
 	}
-	if !a.Drained() {
+	if !drainedOf(t, a) {
 		t.Fatal("the process that was open at the flip is not drained")
 	}
 }
@@ -1647,7 +1647,7 @@ func TestNextDrainCoversProcessClampedByThePreviousOne(t *testing.T) {
 	if !found {
 		t.Fatalf("sam is not a participant: %+v", st2.Participants)
 	}
-	if !p.Drained() {
+	if !drainedOf(t, p) {
 		t.Fatal("the process clamped by the previous drain is not drained by the next")
 	}
 }
@@ -2085,8 +2085,8 @@ func TestCancelKeepsDrainClockMonotonic(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if st.FinalAt < f1+1 || !late.Drained() {
-			t.Fatalf("FinalAt = %d (want >= %d), late.Drained = %v", st.FinalAt, f1+1, late.Drained())
+		if st.FinalAt < f1+1 || !drainedOf(t, late) {
+			t.Fatalf("FinalAt = %d (want >= %d), late.Drained = %v", st.FinalAt, f1+1, drainedOf(t, late))
 		}
 	})
 	t.Run("cancel while draining", func(t *testing.T) {
@@ -2158,7 +2158,7 @@ func TestOpenedBeforeFlipWithClockBackIsNotDrained(t *testing.T) {
 		t.Fatalf("%+v %v", st, err)
 	}
 	a.openedAt = st.FinalAt + 1
-	if a.Drained() {
+	if drainedOf(t, a) {
 		t.Fatal("a process that opened above final_at must not count as drained")
 	}
 }
@@ -2306,9 +2306,6 @@ func TestDrainedErrReportsReadError(t *testing.T) {
 	if d, err := b.DrainedErr(); d || err == nil {
 		t.Fatalf("closed db: drained %v err %v, want false and an error", d, err)
 	}
-	if b.Drained() {
-		t.Fatal("Drained must read an error as false")
-	}
 }
 
 // phaseFlipCtx is a ctx that ends the moment the upgrade_drain phase differs
@@ -2409,4 +2406,14 @@ func TestDrainWrappersSurviveDeadlineAfterCommit(t *testing.T) {
 			t.Fatalf("ForceDrain = %+v, %v; want a final status", st, err)
 		}
 	})
+}
+
+// drainedOf is DrainedErr that fails the test on a read error.
+func drainedOf(t *testing.T, b *Bus) bool {
+	t.Helper()
+	d, err := b.DrainedErr()
+	if err != nil {
+		t.Fatalf("DrainedErr: %v", err)
+	}
+	return d
 }

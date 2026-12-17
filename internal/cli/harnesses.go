@@ -102,7 +102,7 @@ var harnesses = []harness{
 			{".codex/prompts/agentbus.md", []byte(codexPrompt)},
 			{".agents/" + skillPath, skillMD},
 		},
-		notes: []string{"Codex asks you to trust the SessionStart, Stop and UserPromptSubmit hooks the first time they run; accept them. Codex asks again when a hook command changes (the Stop and UserPromptSubmit commands now carry -format codex) and skips an untrusted hook until you do"},
+		notes: []string{"Codex asks you to trust the SessionStart, Stop and UserPromptSubmit hooks the first time they run; accept them. Codex asks again when a hook command changes (the Stop and UserPromptSubmit commands carry -format codex since 1.27.0) and skips an untrusted hook until you do"},
 	},
 	{
 		name: "grok", title: "Grok Build", dirs: []string{".grok"},

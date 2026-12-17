@@ -711,8 +711,9 @@ Both were designed against Codex 0.178.0's hook schemas and have not yet been
 run against a live Codex. Only `agentbus install` rewrites the old plain
 entries; Codex asks you to trust a changed hook again and skips it until you
 do, and the plain commands keep working unchanged meanwhile. An older agentbus
-binary rejects `-format codex` (one stderr line, exit 0), so wakes stop until
-the entries are set back to the plain commands.
+binary rejects `-format codex` (one stderr line, exit 0), so Stop-hook wakes
+and unparking on a prompt both stop until the entries are set back to the
+plain commands.
 
 Codex does not wake an idle session when a background command exits, so
 Codex runs no background wait. With the Codex app-server daemon (not Windows),
@@ -807,7 +808,7 @@ direct messages.
 - Headless wake cap: after 3 wakes in a row with no prompt typed in between,
   agentbus stops waking the agent until one is typed. Unlike the loop guard,
   a `receive` does not clear it. The bridge learns of a typed prompt from the
-  Codex `UserPromptSubmit` hook (`agentbus unpark`): a prompt that is not
+  Codex `UserPromptSubmit` hook (`agentbus unpark -format codex`): a prompt that is not
   agentbus text, from a top-level thread, leaves a marker file
   (`humanturn/<identity>` in the data directory) that the bridge removes
   before each wake. Claude Code and Grok prompts leave the same marker (the
@@ -1235,7 +1236,8 @@ the Codex app-server daemon, after installing the build and restarting Codex.
   state where only its direct messages wake it (`wait`, `watch`, the Stop
   hook); `unpark` ends it and is the UserPromptSubmit hook `agentbus install`
   installs in every harness. `-as` names the session; without it the
-  session is found as for the hooks below. `unpark` prints nothing and
+  session is found as for the hooks below. `unpark` prints nothing (with
+  `-format codex`, only the status-reminder line described above) and
   always exits 0; `park` exits 2 when no session can be found or the bus
   returns any error (a held write lock ends it that way after 3 seconds). `register`,
   any MCP tool call except `receive`, and `agentbus reset` also end a park.
@@ -1250,7 +1252,7 @@ the Codex app-server daemon, after installing the build and restarting Codex.
   platform other than macOS, Linux and Windows) they use the working
   directory's identity, what `agentbus identity` prints. If the bus opens
   but cannot be read (a busy database, the hook deadline spent), they have no
-  identity instead: the park, unpark, stop and subagent hooks do nothing,
+  identity instead: the unpark, stop and subagent hooks do nothing,
   `park` and `set-status` fail, and `wait` and `watch` exit 2 asking you to
   retry or pass `-as`. So a second session in one repository, registered as
   `<name>2`, gets its own hooks and wait.

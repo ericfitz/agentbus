@@ -9,7 +9,7 @@ would have run codex mcp add agentbus -- agentbus mcp
 would write ~/.codex/hooks.json
 would write ~/.codex/prompts/agentbus.md
 would write ~/.agents/skills/using-agentbus/SKILL.md
-  Codex asks you to trust the SessionStart, Stop and UserPromptSubmit hooks the first time they run; accept them. Codex asks again when a hook command changes (the Stop and UserPromptSubmit commands now carry -format codex) and skips an untrusted hook until you do
+  Codex asks you to trust the SessionStart, Stop and UserPromptSubmit hooks the first time they run; accept them. Codex asks again when a hook command changes (the Stop and UserPromptSubmit commands carry -format codex since 1.27.0) and skips an untrusted hook until you do
 Grok Build:
 would have run grok mcp remove --scope user agentbus
 would have run grok mcp add --scope user agentbus -- agentbus mcp

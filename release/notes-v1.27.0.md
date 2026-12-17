@@ -63,7 +63,7 @@ check.
   call except `receive` with a retryable error. It used to let the call
   through (#91).
 - When the bus opens but cannot be read (a busy database, the hook deadline
-  spent), a session that has not passed `-as` has no identity: the park,
+  spent), a session that has not passed `-as` has no identity: the
   unpark, stop and subagent hooks do nothing, `park` and `set-status` fail,
   and `wait` and `watch` exit 2 asking you to retry or pass `-as`. Before,
   they fell back to the working directory's name, which could be another

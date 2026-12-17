@@ -23,7 +23,7 @@ const drainUnknownMessage = "agentbus could not read the upgrade state, so it ca
 // refuseWhenDrained answers every tool call except receive with
 // restart_required once this process is drained (a drain reached final since
 // it opened the bus), and with a retryable internal error when the drain
-// state cannot be read (ADR 0037 ruling 18). Nothing is cached: every call
+// state cannot be read (ADR 0037 ruling 20). Nothing is cached: every call
 // reads the state. receive stays open in both cases so the final DM can be
 // read.
 // It fails open in exactly three cases, all about the request: a tools/call

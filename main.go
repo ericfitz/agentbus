@@ -368,8 +368,9 @@ func run(cmd string, args []string) int {
 		return 0 // Watch returns nil only after printing its no-live-session wake line
 	case "park", "unpark":
 		// park: only direct messages wake this session until it is unparked
-		// (ADR 0025 decision 3). unpark is the UserPromptSubmit hook: it never
-		// prints and always exits 0 so a prompt is never blocked.
+		// (ADR 0025 decision 3). unpark is the UserPromptSubmit hook: it prints
+		// nothing (with -format codex, only the status reminder as added
+		// context) and always exits 0, so a prompt is never blocked.
 		fs := flag.NewFlagSet("agentbus "+cmd, flag.ContinueOnError)
 		path := fs.String("config", "", "configuration file")
 		as := fs.String("as", "", "identity to "+cmd+" (default: the session registered from the same harness, else what `agentbus identity` reports)")

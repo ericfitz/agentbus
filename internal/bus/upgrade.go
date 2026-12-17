@@ -184,7 +184,7 @@ func (b *Bus) OpenedAt() int64 { return b.openedAt }
 // DrainedErr reports whether a drain has reached final since this process
 // opened the bus: this process is one the drain asked to stop. A read error
 // is returned, never folded into false: a caller that read it as "not
-// drained" would fail open (ADR 0037 ruling 18).
+// drained" would fail open (ADR 0037 ruling 20).
 func (b *Bus) DrainedErr() (bool, error) {
 	r, err := b.readDrainRow(b.db)
 	if err != nil {

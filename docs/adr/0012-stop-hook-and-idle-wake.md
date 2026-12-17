@@ -104,4 +104,4 @@ So the Codex hooks are `agentbus stop-hook -format codex` and `agentbus unpark -
 - Claude Code, Grok and Antigravity are unchanged: for them the nudge alone still blocks or continues as decided above.
 - `agentbus install` rewrites the old plain Codex lines; nothing else rewrites hooks (an upgrade only prints the install command). Codex asks the user to trust a changed hook again and skips it until then, so the install note says so; an install that still has the plain lines keeps today's behavior.
 
-Basis: Codex 0.178.0 hook schemas and source read on 2026-12-16 (research notes, not a live run). No live check against a real Codex has been run yet; #100 stays open for it.
+Basis: Codex 0.178.0 hook schemas and source read on 2026-12-16 (research notes, not a live run). That Codex asks to trust a changed hook again and does not run it until then comes from the hash-based trust check in the Codex source (`codex-rs/hooks/src/engine/discovery.rs`, read on the same day, not pinned to 0.178.0) and from the earlier observation on Codex 0.166.0 recorded in `docs/windows-checklist.md`. No live check against a real Codex has been run yet; #100 stays open for it.

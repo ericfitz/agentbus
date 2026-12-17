@@ -69,7 +69,7 @@ reap logs once at Info (`empty channels reaped`, with the count and names)
 when it deletes anything. The text above is the original decision and is left
 unchanged.
 
-The one-hour grace is a builder choice (the controller's, 2026-12-16), not a
+The one-hour grace is a builder choice (made by the implementing agent, 2026-12-16), not a
 human decision, and awaits Eric's confirmation. It is a constant
 (`emptyChannelGrace`), not configuration. Channels that exist when the new
 build first ticks keep their stored `created_at` (a migrated channel carries

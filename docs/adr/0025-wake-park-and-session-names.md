@@ -112,7 +112,9 @@ calls and may be revisited.
   works as before (ADR 0012).
 - **Unpark hook.** `agentbus unpark` without `-as` resolves the session the
   same way the Stop hook does (ADR 0017). It never prints anything and
-  always exits 0, so a prompt is never blocked. `agentbus init --global`
+  always exits 0, so a prompt is never blocked. (Since 2026-12-16 the Codex
+  form, `agentbus unpark -format codex`, prints the status reminder as added
+  context: see the amendment to ADR 0012.) `agentbus init --global`
   installs it as a `UserPromptSubmit` hook for Claude Code, Codex (0.163.0
   ships the event) and Grok.
 - **Home check.** The directory the name came from and `os.UserHomeDir()`

@@ -928,3 +928,40 @@ func TestWakeNonCodexRegisterDropsTarget(t *testing.T) {
 		t.Fatal("the row survived a register by a client that is not Codex")
 	}
 }
+
+// A client that is not Codex registers while a Codex Sam is live: the bus
+// names it Sam2, and Sam's target row stays (the drop uses the resolved name).
+func TestWakeNonCodexRegisterBesideLiveCodexKeepsRow(t *testing.T) {
+	e := newWakeEnv(t, wakeOpts{})
+	cs := e.connect("codex-mcp-client")
+	e.register(cs, "Sam", wakeKey1)
+	eventually(t, "the target row", func() bool { _, ok := e.targetRow("Sam"); return ok })
+	out := e.register(e.connect("claude-code"), "Sam", wakeKey2) // another key: another conversation
+	if as, _ := out["as"].(string); as != "Sam2" {
+		t.Fatalf("as = %v, want Sam2", out["as"])
+	}
+	if row, ok := e.targetRow("Sam"); !ok || row.ThreadID != wakeKey1 {
+		t.Fatalf("Sam's row = %+v ok=%v, want it kept for thread %s", row, ok, wakeKey1)
+	}
+	if _, ok := e.targetRow("Sam2"); ok {
+		t.Fatal("Sam2 has a target row")
+	}
+}
+
+// A client that is not Codex takes the freed name under the Codex thread's own
+// session key: RegisterSession keeps a row bound to that key, so the manager's
+// drop is what removes it.
+func TestWakeNonCodexRegisterWithThreadKeyDropsTarget(t *testing.T) {
+	e := newWakeEnv(t, wakeOpts{})
+	cs := e.connect("codex-mcp-client")
+	e.register(cs, "Sam", wakeKey1)
+	eventually(t, "the target row", func() bool { _, ok := e.targetRow("Sam"); return ok })
+	if err := e.b.EndSessions(); err != nil {
+		t.Fatal(err)
+	}
+	e.mgr.stop()
+	e.register(e.connect("claude-code"), "Sam", wakeKey1)
+	if _, ok := e.targetRow("Sam"); ok {
+		t.Fatal("the row survived a register by a client that is not Codex")
+	}
+}

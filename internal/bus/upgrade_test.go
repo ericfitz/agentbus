@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/ericfitz/agentbus/internal/config"
+	"github.com/ericfitz/agentbus/internal/procs"
 )
 
 // agentOn opens a second Bus on cfg (another process) and registers name on
@@ -2524,6 +2525,38 @@ func TestDrainReminderTakesNoLockWhenNotOwed(t *testing.T) {
 	defer release()
 	if _, err := o.DrainStatus(); err != nil {
 		t.Fatalf("a poll with no reminder owed needed the write lock: %v", err)
+	}
+}
+
+// The reminder is optional: when it cannot get the write lock (a hook's
+// short-context view loses the race), the check still answers, and the next
+// advance sends the reminder once the lock is free.
+func TestDrainReminderFailureNeverFailsTheCheck(t *testing.T) {
+	b, _, at := reminderDrain(t)
+	o := at(80)
+	release := holdWriteLock(t, b)
+	defer release()
+	hook := o.WithContext(cancelAfter(t, 200*time.Millisecond))
+	if _, err := hook.DrainStatus(); err != nil {
+		t.Fatalf("DrainStatus failed because the reminder could not send: %v", err)
+	}
+	hook = o.WithContext(cancelAfter(t, 200*time.Millisecond))
+	if _, _, err := hook.DrainAdmitsHook("no-such-key", procs.Ref{}); err != nil {
+		t.Fatalf("DrainAdmitsHook failed because the reminder could not send: %v", err)
+	}
+	hook = o.WithContext(cancelAfter(t, 200*time.Millisecond))
+	if !hook.DrainSilencesStop("ready") {
+		t.Fatal("DrainSilencesStop(ready) = false because the reminder could not send")
+	}
+	if n := reminders(t, b, "dm/pending"); n != 0 {
+		t.Fatalf("%d reminders sent while the lock was held", n)
+	}
+	release()
+	if _, err := o.DrainStatus(); err != nil {
+		t.Fatal(err)
+	}
+	if n := reminders(t, b, "dm/pending"); n != 1 {
+		t.Fatalf("%d reminders after the lock was released, want 1", n)
 	}
 }
 

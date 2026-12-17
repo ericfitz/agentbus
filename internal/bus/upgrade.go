@@ -1,6 +1,7 @@
 package bus
 
 import (
+	"context"
 	"database/sql"
 	"errors"
 	"fmt"
@@ -432,12 +433,14 @@ func (b *Bus) readDrainStatus() (DrainStatus, error) {
 	return st, nil
 }
 
-// advanceDrain applies every transition that is due, and sends the 75%
-// reminder DM to pending participants once the drain is not yet due but past
-// three quarters of its time. It reads without a
+// advanceDrain applies every transition that is due and returns the drain row
+// it ended on, so a caller needs no read of its own. It reads without a
 // transaction (every Begin takes the write lock) and opens one only when a
-// transition or a reminder is due; a transition another process makes first is a no-op. It
-// returns the drain row it ended on, so a caller needs no read of its own.
+// transition is due; a transition another process makes first is a no-op.
+// Once the drain is not yet due and past three quarters of its time it also
+// sends the reminder DM to pending participants; that takes no transaction
+// unless a reminder is owed, and its failure is not an error (the next check
+// retries it).
 func (b *Bus) advanceDrain() (drainRow, error) {
 	// Each pass either moves the phase on or returns; the bound only guards
 	// against a bug looping forever.
@@ -451,8 +454,10 @@ func (b *Bus) advanceDrain() (drainRow, error) {
 		switch r.phase {
 		case DrainDraining:
 			due := b.nowMs() >= r.deadlineAt
+			var st DrainStatus
 			if !due {
-				st, err := b.readDrainStatus()
+				var err error
+				st, err = b.readDrainStatus()
 				if err != nil {
 					return drainRow{}, err
 				}
@@ -466,13 +471,12 @@ func (b *Bus) advanceDrain() (drainRow, error) {
 			}
 			if !due {
 				if b.nowMs() >= r.startedAt+3*(r.deadlineAt-r.startedAt)/4 {
-					st, err := b.readDrainStatus()
-					if err != nil {
-						return drainRow{}, err
-					}
-					if err := b.remindPending(r, st.Participants); err != nil {
-						return drainRow{}, err
-					}
+					// Optional: it waits briefly for the write lock on its own
+					// view, so a held lock neither fails the caller nor spends
+					// its context before the caller's own reads.
+					ctx, cancel := context.WithTimeout(b.db.ctx, reminderLockWait)
+					_ = b.WithContext(ctx).remindPending(r, st.Participants)
+					cancel()
 				}
 				return r, nil
 			}
@@ -512,6 +516,11 @@ func reminderOwed(q queryRower, sender string) (bool, error) {
 	return owed, internal(err)
 }
 
+// reminderLockWait bounds how long a reminder waits for the write lock.
+// shortcut: 50 ms, a busy writer skips the reminder until the next check;
+// raise it only if reminders are seen to go missing under load.
+const reminderLockWait = 50 * time.Millisecond
+
 // remindPending sends the 75% reminder DM to each pending participant that has
 // not had it. advanceDrain runs on every wait poll in every process, so it
 // reads first and begins a transaction only when a reminder is owed; the
@@ -542,7 +551,7 @@ func (b *Bus) remindPending(r drainRow, parts []DrainParticipant) error {
 	if err != nil {
 		return err
 	}
-	if cur.id != r.id || cur.phase != DrainDraining {
+	if cur.id != r.id || cur.phase != DrainDraining || b.nowMs() >= cur.deadlineAt {
 		return nil
 	}
 	content := reminderContent(time.Duration(cur.deadlineAt-b.nowMs()) * time.Millisecond)

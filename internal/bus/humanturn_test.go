@@ -1,6 +1,7 @@
 package bus
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"sync"
@@ -165,5 +166,37 @@ func TestTakeHumanTurnAtLeavesNoClaimFile(t *testing.T) {
 	left, err := os.ReadDir(b.humanTurnDir())
 	if err != nil || len(left) != 0 {
 		t.Fatalf("leftovers %v, err %v", left, err)
+	}
+}
+
+// Tick removes claim files older than an hour and nothing else.
+func TestTickSweepsStaleClaimFiles(t *testing.T) {
+	b := newTestBus(t)
+	now := time.Now()
+	b.Now = func() time.Time { return now }
+	dir := b.humanTurnDir()
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	files := map[string]time.Duration{
+		"mfrggzdf.take-1-1": 61 * time.Minute,
+		"mfrggzdf.take-2-2": 59 * time.Minute,
+		"mfrggzdg":          2 * time.Hour,
+	}
+	for name, age := range files {
+		p := filepath.Join(dir, name)
+		if err := os.WriteFile(p, nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chtimes(p, now.Add(-age), now.Add(-age)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	b.Tick(context.Background())
+	for name, wantGone := range map[string]bool{"mfrggzdf.take-1-1": true, "mfrggzdf.take-2-2": false, "mfrggzdg": false} {
+		_, err := os.Stat(filepath.Join(dir, name))
+		if gone := os.IsNotExist(err); gone != wantGone {
+			t.Errorf("%s: gone=%v, want %v", name, gone, wantGone)
+		}
 	}
 }

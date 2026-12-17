@@ -5,6 +5,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 )
 
@@ -99,4 +100,53 @@ func (b *Bus) clearHumanTurns() error {
 		return internal(err)
 	}
 	return nil
+}
+
+// staleClaimAge is how old a stray claim file must be before the sweep
+// removes it.
+const staleClaimAge = time.Hour
+
+// sweepHumanTurnClaims removes claim files (names containing ".take-") older
+// than staleClaimAge that a crashed taker left behind. Marker names are
+// lower-case base32, with no "." or "-", so a marker never matches. A claim
+// keeps the marker's mtime, the time of the prompt, so a claim in flight can
+// be swept between its rename and its stat; that is harmless, because the
+// claimant already won by the rename and a take whose mtime cannot be read
+// reports now. A file that vanishes under us (another sweep, Reset) is not an
+// error; one whose remove fails is tried again at the next tick.
+func (b *Bus) sweepHumanTurnClaims(now time.Time) error {
+	dir := b.humanTurnDir()
+	entries, err := os.ReadDir(dir)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return internal(err)
+	}
+	var first error
+	for _, e := range entries {
+		if e.IsDir() || !strings.Contains(e.Name(), ".take-") {
+			continue
+		}
+		p := filepath.Join(dir, e.Name())
+		fi, err := os.Stat(p)
+		if errors.Is(err, fs.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			if first == nil {
+				first = internal(err)
+			}
+			continue
+		}
+		if now.Sub(fi.ModTime()) <= staleClaimAge {
+			continue
+		}
+		if err := os.Remove(p); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			if first == nil {
+				first = internal(err)
+			}
+		}
+	}
+	return first
 }

@@ -195,6 +195,7 @@ func (b *Bus) Tick(ctx context.Context) {
 					nil)
 			})
 		}},
+		{"human-turn claims", func() error { return b.sweepHumanTurnClaims(b.Now()) }},
 		// After "stale sessions" so an owner whose session just expired
 		// counts as dead in the same tick.
 		{"abandoned tasks", func() error { return b.reclaimAllAbandonedTasks(tickCtx) }},

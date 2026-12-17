@@ -21,7 +21,7 @@ const drainRefusalGrace = 5 * time.Minute
 // due.
 func capDrainOnRefusal(cfg config.Config, err error, now time.Time) {
 	var de *bus.DrainOpenError
-	if !errors.As(err, &de) {
+	if !errors.As(err, &de) || de == nil {
 		return
 	}
 	at := now.Add(drainRefusalGrace)

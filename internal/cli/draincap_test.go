@@ -91,6 +91,15 @@ func TestCapDrainOnRefusal(t *testing.T) {
 			t.Fatalf("stored %d, want %d", got, before)
 		}
 	})
+	t.Run("a typed-nil refusal does nothing", func(t *testing.T) {
+		cfg := drainingAtFloor16(t, nil)
+		before := storedDeadline(t, cfg)
+		var de *bus.DrainOpenError
+		capDrainOnRefusal(cfg, error(de), now)
+		if got := storedDeadline(t, cfg); got != before {
+			t.Fatalf("stored %d, want %d", got, before)
+		}
+	})
 	t.Run("a drain that moved on is left alone", func(t *testing.T) {
 		cfg := drainingAtFloor16(t, nil)
 		err := refusalOf(t, cfg)
@@ -124,6 +133,9 @@ func TestStopHookFailsOpenAndCapsOnFloorGuard(t *testing.T) {
 			hook(cfg, strings.NewReader(`{"cwd":"`+t.TempDir()+`"}`), &out, &warn)
 			if out.Len() != 0 {
 				t.Fatalf("a refused Open must not block: %q", out.String())
+			}
+			if !strings.Contains(warn.String(), "still draining") {
+				t.Fatalf("warn = %q, want the refusal", warn.String())
 			}
 			wantCapped(t, cfg, before, warn.String())
 		})

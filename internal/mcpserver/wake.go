@@ -160,10 +160,10 @@ func (m *wakeManager) registerLocked(name, parent, sessionKey, client string) {
 			}
 			return err
 		},
-		Prompt: func() string {
+		Prompt: func() (string, bool, bool) {
 			wakeBeforePrompt(name)
 			if !m.b.Owns(name) {
-				return ""
+				return "", false, false
 			}
 			return cli.IdleWakePrompt(m.b, m.cfg, name)
 		},

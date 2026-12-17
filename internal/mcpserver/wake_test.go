@@ -971,3 +971,58 @@ func TestWakeNonCodexRegisterWithThreadKeyDropsTarget(t *testing.T) {
 		t.Fatal("the row survived a register by a client that is not Codex")
 	}
 }
+
+func TestWakeCoordinatorMessagesAndTheCap(t *testing.T) {
+	e := newWakeEnv(t, wakeOpts{timing: func(tm *codexwake.Timing) { tm.MaxHeadlessWakes = 1 }})
+	cs := e.connect("codex-mcp-client")
+	e.register(cs, "Sam", wakeKey1)
+	ack := ""
+	woke := func(want int) {
+		t.Helper()
+		eventually(t, "a wake", func() bool { return e.q.count() == want })
+		args := map[string]any{"as": "Sam"}
+		if ack != "" {
+			args["ack"] = ack
+		}
+		out, res := call(t, cs, "receive", args)
+		if res.IsError {
+			t.Fatalf("receive: %v", out)
+		}
+		ack, _ = out["batch"].(string)
+		setStatus(e.t, e.d, wakeKey1, "idle")
+	}
+	headless := func(want int) {
+		t.Helper()
+		if row, ok := e.targetRow("Sam"); !ok || row.HeadlessWakes != want {
+			t.Fatalf("row = %+v ok=%v, want headless %d", row, ok, want)
+		}
+	}
+
+	// Coordinator-only wakes are not counted.
+	if _, _, err := e.peer.StartDrain("test"); err != nil {
+		t.Fatal(err)
+	}
+	woke(1)
+	headless(0)
+	if _, _, err := e.peer.CancelDrain(); err != nil {
+		t.Fatal(err)
+	}
+	woke(2)
+	headless(0)
+
+	// A peer DM is counted and reaches the cap of 1.
+	e.dm("Sam", "hello")
+	woke(3)
+	headless(1)
+
+	// At the cap a peer DM waits.
+	e.dm("Sam", "capped")
+	steady(t, "no command at the cap", func() bool { return e.q.count() == 3 })
+
+	// A drain starting with the peer DM still unread wakes through the cap.
+	if _, _, err := e.peer.StartDrain("test"); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, "the mixed wake", func() bool { return e.q.count() == 4 })
+	headless(2)
+}

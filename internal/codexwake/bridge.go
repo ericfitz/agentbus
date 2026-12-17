@@ -79,8 +79,11 @@ type Deps struct {
 	// Wait returns nil once a message as would be woken for is unreceived,
 	// blocking until then. It must honor ctx: a Wait that ignores it keeps Run
 	// from ever returning.
-	Wait   func(ctx context.Context) error
-	Prompt func() string // the turn text now, or "" for "do not wake now"
+	Wait func(ctx context.Context) error
+	// Prompt returns the turn text now, or "" for "do not wake now". An
+	// uncapped wake skips the headless cap step; an uncounted wake adds
+	// nothing to the headless count. The loop guard counts every wake.
+	Prompt func() (text string, uncapped, uncounted bool)
 	// HumanTurn reports once that a human typed a prompt since it last said so
 	// (and consumes that signal). Nil means never. The bridge calls it only
 	// after Prompt returned text, so only the identity's owner consumes it.
@@ -91,7 +94,9 @@ type Deps struct {
 	Loaded func() error
 	// Headless returns the durable count of wakes since the last human
 	// prompt. Nil keeps the count in memory only. The cap compares
-	// max(in-memory count, Headless()); an error withholds the wake.
+	// Headless() plus the in-memory count, which holds only the wakes the
+	// durable count does not (failed Counted calls, or all wakes when nil); an
+	// error withholds the wake.
 	Headless func() (int, error)
 	// Counted runs once per counted wake, after the in-memory count. An
 	// error is one warning per state change.
@@ -117,8 +122,9 @@ type Bridge struct {
 	// not in a session, so a reconnect does not reset the doubling.
 	cmdBackoff time.Duration
 
-	// headless counts wakes since the last human turn. Run's goroutine only;
-	// it lives here so a reconnect keeps it, and NoteReceive leaves it alone.
+	// headless counts wakes since the last human turn that the durable count
+	// does not hold. Run's goroutine only; it lives here so a reconnect keeps
+	// it, and NoteReceive leaves it alone.
 	headless int
 }
 
@@ -409,11 +415,11 @@ func (b *Bridge) evaluate(ctx context.Context, c *Client, q Queuer) (nextStep, e
 			return nextArm, b.guardOK(ctx, c)
 		}
 		b.guardCleared()
-		text := b.d.Prompt()
+		text, uncapped, uncounted := b.d.Prompt()
 		if text == "" {
 			return nextArm, b.pause(ctx, c, b.t.Poll, false)
 		}
-		if b.headlessCapped() {
+		if !uncapped && b.headlessCapped() {
 			return nextArm, b.pause(ctx, c, b.t.Poll, false)
 		}
 		// Decision 7: only a thread the daemon lists as loaded.
@@ -450,7 +456,7 @@ func (b *Bridge) evaluate(ctx context.Context, c *Client, q Queuer) (nextStep, e
 				}
 				continue
 			}
-			return b.fire(ctx, c, q, text)
+			return b.fire(ctx, c, q, text, uncounted)
 		case StatusNotLoaded:
 			return nextRecheck, nil
 		case StatusActive:
@@ -476,10 +482,6 @@ func (b *Bridge) evaluate(ctx context.Context, c *Client, q Queuer) (nextStep, e
 func (b *Bridge) headlessCapped() bool {
 	if b.d.HumanTurn != nil && b.d.HumanTurn() {
 		b.headless = 0
-		if b.flags["cap"] {
-			b.clear("cap")
-			b.l.Info("codex headless wake cap cleared", "as", b.d.As)
-		}
 	}
 	wakes := b.headless
 	if b.d.Headless != nil {
@@ -491,9 +493,13 @@ func (b *Bridge) headlessCapped() bool {
 			return true
 		}
 		b.clear("countread")
-		wakes = max(wakes, n)
+		wakes += n
 	}
 	if wakes < b.t.MaxHeadlessWakes {
+		if b.flags["cap"] {
+			b.clear("cap")
+			b.l.Info("codex headless wake cap cleared", "as", b.d.As)
+		}
 		return false
 	}
 	if b.set("cap") {
@@ -518,7 +524,7 @@ func (b *Bridge) noteLoaded() {
 }
 
 // fire runs the command and handles its result.
-func (b *Bridge) fire(ctx context.Context, c *Client, q Queuer, text string) (nextStep, error) {
+func (b *Bridge) fire(ctx context.Context, c *Client, q Queuer, text string, uncounted bool) (nextStep, error) {
 	res, err := q.Queue(ctx, b.d.ThreadID, text)
 	if ctx.Err() != nil {
 		return 0, ctx.Err()
@@ -532,7 +538,7 @@ func (b *Bridge) fire(ctx context.Context, c *Client, q Queuer, text string) (ne
 	b.clear("refused")
 	switch res.Outcome {
 	case OutcomeQueued:
-		b.counted()
+		b.counted(uncounted)
 		b.cmdBackoff = b.t.QueueBackoffMin
 		if b.flags["queuefail"] {
 			b.clear("queuefail")
@@ -558,7 +564,7 @@ func (b *Bridge) fire(ctx context.Context, c *Client, q Queuer, text string) (ne
 			"exit", res.ExitCode, "stderr", res.Stderr)
 		return 0, offError(offRejected)
 	default: // OutcomeUnknown and any value this code does not know
-		b.counted()
+		b.counted(uncounted)
 		b.l.Warn("codex queue result unknown; the message may be stored, not retrying",
 			"as", b.d.As, "outcome", res.Outcome.String(), "exit", res.ExitCode, "stderr", res.Stderr)
 		return nextWoken, nil
@@ -571,12 +577,19 @@ func (b *Bridge) failed(ctx context.Context, c *Client) (nextStep, error) {
 	return nextArm, b.pause(ctx, c, d, false)
 }
 
-// counted counts one wake: it trips the loop guard at MaxWakes and adds to
-// the headless count.
-func (b *Bridge) counted() {
-	b.headless++
-	if b.d.Counted != nil {
-		if err := b.d.Counted(); err != nil {
+// counted counts one wake: it trips the loop guard at MaxWakes and, unless
+// uncounted, adds to the headless count. The in-memory count takes only a wake
+// the durable count did not record.
+func (b *Bridge) counted(uncounted bool) {
+	if !uncounted {
+		var err error
+		if b.d.Counted != nil {
+			err = b.d.Counted()
+		}
+		if b.d.Headless == nil || b.d.Counted == nil || err != nil {
+			b.headless++
+		}
+		if err != nil {
 			if b.set("countwrite") {
 				b.l.Warn("codex wake count not recorded", "as", b.d.As, "err", err)
 			}

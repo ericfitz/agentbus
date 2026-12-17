@@ -462,9 +462,9 @@ func TestHookFormatFlag(t *testing.T) {
 	wantAgyStop(t, execBinData(t, dataDir, agyStopInput, 30*time.Second, "stop-hook", "-format", "antigravity"))
 	for _, cmd := range []string{"stop-hook", "unpark"} {
 		r := execBinData(t, dataDir, agyStopInput, 30*time.Second, cmd, "-format", "bogus")
-		want := "agentbus " + cmd + ": unknown -format \"bogus\" (want antigravity); doing nothing\n"
+		want := "agentbus " + cmd + ": unknown -format \"bogus\" (want antigravity, codex); doing nothing\n"
 		if cmd == "stop-hook" {
-			want = "agentbus stop-hook: unknown -format \"bogus\" (want antigravity, claude); doing nothing\n"
+			want = "agentbus stop-hook: unknown -format \"bogus\" (want antigravity, claude, codex); doing nothing\n"
 		}
 		if r.code != 0 || r.stdout != "" || r.stderr != want {
 			t.Errorf("%s -format bogus: %+v, want exit 0, empty stdout, stderr %q", cmd, r, want)
@@ -1430,5 +1430,72 @@ func TestNoIdentityExitMessages(t *testing.T) {
 	buf.Reset()
 	if code := noIdentityExit(nil, &buf); code != 2 || !strings.Contains(buf.String(), "another session holds this repository's name") {
 		t.Fatalf("code %d, message %q", code, buf.String())
+	}
+}
+
+// stop-hook -format codex prints decision:block for a waiting message, with
+// the same bytes as the plain hook, and prints nothing for a status nudge
+// alone. A Codex hook that fell through to the plain format would block for
+// the nudge.
+func TestStopHookFormatCodex(t *testing.T) {
+	dataDir := agyDataDir(t)
+	in := `{"hook_event_name":"Stop","cwd":"/x/repo-a"}`
+	plain := execBinData(t, dataDir, in, 30*time.Second, "stop-hook")
+	got := execBinData(t, dataDir, in, 30*time.Second, "stop-hook", "-format", "codex")
+	if got.code != 0 || got.stdout == "" || got.stdout != plain.stdout || !strings.Contains(got.stdout, `"decision":"block"`) {
+		t.Fatalf("codex %+v, plain %+v: want identical block output", got, plain)
+	}
+	// repo-b is live with no status and no message: the plain hook nudges.
+	cfg := config.Default()
+	cfg.DataDirectory = dataDir
+	b, err := bus.Open(cfg, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = b.Close() })
+	if _, err := b.Register("repo-b", "", "", false); err != nil {
+		t.Fatal(err)
+	}
+	in = `{"hook_event_name":"Stop","cwd":"/x/repo-b"}`
+	if p := execBinData(t, dataDir, in, 30*time.Second, "stop-hook"); !strings.Contains(p.stdout, "call set_status") {
+		t.Fatalf("setup: the plain hook must nudge repo-b: %+v", p)
+	}
+	if c := execBinData(t, dataDir, in, 30*time.Second, "stop-hook", "-format", "codex"); c.code != 0 || c.stdout != "" {
+		t.Fatalf("codex nudge alone: %+v, want exit 0 and empty stdout", c)
+	}
+}
+
+// unpark -format codex prints the one UserPromptSubmit additionalContext object
+// for a human prompt of a session with a status nudge, and nothing for the
+// plain format or a non-human prompt.
+func TestUnparkFormatCodex(t *testing.T) {
+	dataDir := agyDataDir(t)
+	cfg := config.Default()
+	cfg.DataDirectory = dataDir
+	b, err := bus.Open(cfg, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = b.Close() })
+	if _, err := b.Register("repo-b", "", "", false); err != nil {
+		t.Fatal(err)
+	}
+	in := `{"hook_event_name":"UserPromptSubmit","cwd":"/x/repo-b","prompt":"fix the build"}`
+	want := `{"hookSpecificOutput":{"additionalContext":"Agentbus: you have no status; call set_status.","hookEventName":"UserPromptSubmit"}}` + "\n"
+	if r := execBinData(t, dataDir, in, 30*time.Second, "unpark", "-format", "codex"); r.code != 0 || r.stdout != want {
+		t.Fatalf("codex: %+v, want exit 0 and %q", r, want)
+	}
+	for name, c := range map[string]struct{ in, format string }{
+		"plain format":  {in, ""},
+		"agent prompt":  {`{"cwd":"/x/repo-b","prompt":"fix","agent_type":"worker"}`, "codex"},
+		"agentbus text": {`{"cwd":"/x/repo-b","prompt":"Agentbus: hi"}`, "codex"},
+	} {
+		args := []string{"unpark"}
+		if c.format != "" {
+			args = append(args, "-format", c.format)
+		}
+		if r := execBinData(t, dataDir, c.in, 30*time.Second, args...); r.code != 0 || r.stdout != "" {
+			t.Errorf("%s: %+v, want exit 0 and empty stdout", name, r)
+		}
 	}
 }

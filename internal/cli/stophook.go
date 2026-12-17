@@ -42,9 +42,27 @@ func StopHookClaude(cfg config.Config, in io.Reader, out, warn io.Writer) {
 	})
 }
 
-// stopHook is the logic both envelopes share; emit writes the envelope for a
-// non-empty reason.
+// StopHookCodex is StopHook for Codex with `-format codex`: the same envelope,
+// input handling and guards, but it stays silent when the status nudge alone
+// would be the reason. Codex answers a blocked stop with a new model turn that
+// restates the final answer, and it has no non-blocking way to hand the model
+// text at Stop, so the nudge rides only with a message wake here, and reaches
+// the model otherwise through UnparkHookCodex on the next prompt (#100).
+func StopHookCodex(cfg config.Config, in io.Reader, out, warn io.Writer) {
+	stopHookWith(cfg, in, out, warn, false, func(out io.Writer, reason string) {
+		_ = json.NewEncoder(out).Encode(map[string]string{"decision": "block", "reason": reason})
+	})
+}
+
+// stopHook is the logic every envelope shares; emit writes the envelope for a
+// non-empty reason. The status nudge alone may be that reason.
 func stopHook(cfg config.Config, in io.Reader, out, warn io.Writer, emit func(out io.Writer, reason string)) {
+	stopHookWith(cfg, in, out, warn, true, emit)
+}
+
+// stopHookWith is stopHook; nudgeAlone says whether the status nudge, with no
+// message waiting, may be the reason.
+func stopHookWith(cfg config.Config, in io.Reader, out, warn io.Writer, nudgeAlone bool, emit func(out io.Writer, reason string)) {
 	hi, _ := ReadHookInput(in, hookInputWait) // missing or odd input: the zero value
 	if hi.StopHookActive || hi.StopHookActiveGrok {
 		return
@@ -63,7 +81,7 @@ func stopHook(cfg config.Config, in io.Reader, out, warn io.Writer, emit func(ou
 	if as == "" {
 		return // no live row, binding or keyless harness row for this session, and the cwd name is another's
 	}
-	if reason := stopReason(b, cfg, as, true); reason != "" {
+	if reason := stopReasonFor(b, cfg, as, true, nudgeAlone); reason != "" {
 		emit(out, reason)
 	}
 }
@@ -77,6 +95,12 @@ func stopHook(cfg config.Config, in io.Reader, out, warn io.Writer, emit func(ou
 // and for a row older than final_at; before the reply the ordinary report
 // still runs once, which is how a busy agent learns of the drain.
 func stopReason(b *bus.Bus, cfg config.Config, as string, withChannels bool) string {
+	return stopReasonFor(b, cfg, as, withChannels, true)
+}
+
+// stopReasonFor is stopReason; with nudgeAlone false a status nudge with no
+// new message to wake for yields "" (Codex, #100).
+func stopReasonFor(b *bus.Bus, cfg config.Config, as string, withChannels, nudgeAlone bool) string {
 	if b.DrainSilencesStop(as) {
 		return "" // an upgrade drain: never nudge or loop (see DrainSilencesStop)
 	}
@@ -84,7 +108,10 @@ func stopReason(b *bus.Bus, cfg config.Config, as string, withChannels bool) str
 	head := wakeHead(b, cfg, as, withChannels)
 	if head == "" {
 		// Not subscribed here (not an agentbus session), or nothing new: the
-		// nudge, when there is one, is the whole reason.
+		// nudge, when there is one, is the whole reason (unless nudgeAlone is false).
+		if !nudgeAlone {
+			return ""
+		}
 		return nudge
 	}
 	head += " "

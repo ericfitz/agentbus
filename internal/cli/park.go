@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -80,6 +81,39 @@ func Park(cfg config.Config, as, cwd string, out, warn io.Writer) error {
 // leaves the prompt untouched. A prompt that is the wake bridge's own text
 // (isWakePrompt) unparks nothing. Unparking an unparked session is a no-op.
 func UnparkHook(cfg config.Config, as string, hi HookInput, cwd string, warn io.Writer) {
+	unparkHook(cfg, as, hi, cwd, warn, nil)
+}
+
+// UnparkHookCodex is `agentbus unpark -format codex`: UnparkHook, and then,
+// for a human prompt from a resolved session that has a status nudge, one
+// {"hookSpecificOutput":{"hookEventName":"UserPromptSubmit","additionalContext":nudge}}
+// object on out, which Codex adds to the prompt's context. The Codex Stop hook
+// does not carry the nudge alone (StopHookCodex, #100). In every other case
+// out gets nothing: never a decision, and nothing that is not that one JSON
+// object. The nudge is evaluated after the unpark and is silent during an
+// upgrade drain, as the Stop hook is (DrainSilencesStop).
+func UnparkHookCodex(cfg config.Config, as string, hi HookInput, cwd string, out, warn io.Writer) {
+	unparkHook(cfg, as, hi, cwd, warn, func(b *bus.Bus, name string) {
+		if !humanPrompt(hi) || b.DrainSilencesStop(name) {
+			return
+		}
+		nudge := statusNudge(b, cfg, name, time.Now())
+		if nudge == "" {
+			return
+		}
+		body, err := json.Marshal(map[string]any{"hookSpecificOutput": map[string]string{
+			"hookEventName": "UserPromptSubmit", "additionalContext": nudge,
+		}})
+		if err != nil {
+			return
+		}
+		_, _ = out.Write(append(body, '\n'))
+	})
+}
+
+// unparkHook is UnparkHook; after, when not nil, runs with the bus and the
+// resolved name once the unpark and the human-turn note are done.
+func unparkHook(cfg config.Config, as string, hi HookInput, cwd string, warn io.Writer, after func(b *bus.Bus, name string)) {
 	if isWakePrompt(hi.Prompt) {
 		return // the Codex wake bridge's own turn: a park survives it (#77)
 	}
@@ -97,6 +131,9 @@ func UnparkHook(cfg config.Config, as string, hi HookInput, cwd string, warn io.
 		_ = b.Unpark(name)
 		if humanPrompt(hi) {
 			_ = b.NoteHumanTurn(name) // the Codex wake bridge's headless cap restarts (#84)
+		}
+		if after != nil {
+			after(b, name)
 		}
 	}
 }

@@ -33,12 +33,12 @@ func splitTags(v string) []string {
 }
 
 // wantFormats names the -format values cmd accepts, for the unknown-format
-// line: stop-hook also takes claude.
+// line: stop-hook also takes claude and codex, unpark codex.
 func wantFormats(cmd string) string {
 	if cmd == "stop-hook" {
-		return "antigravity, claude"
+		return "antigravity, claude, codex"
 	}
-	return "antigravity"
+	return "antigravity, codex"
 }
 
 // unknownFormat is the stderr line of a hook command given a -format it does
@@ -376,7 +376,7 @@ func run(cmd string, args []string) int {
 		hook := cmd == "unpark"
 		format := new(string)
 		if hook {
-			format = fs.String("format", "", "hook stdin/stdout format: antigravity")
+			format = fs.String("format", "", "hook stdin/stdout format: antigravity, codex")
 		}
 		fail := 2
 		if hook {
@@ -425,6 +425,11 @@ func run(cmd string, args []string) int {
 					cwd = hi.Cwd
 				}
 				cli.UnparkHook(cfg, *as, hi, cwd, io.Discard)
+			case "codex":
+				if hi.Cwd != "" {
+					cwd = hi.Cwd
+				}
+				cli.UnparkHookCodex(cfg, *as, hi, cwd, os.Stdout, io.Discard)
 			case "antigravity":
 				cli.UnparkAntigravity(cfg, hi, ok)
 			default:
@@ -511,7 +516,7 @@ func run(cmd string, args []string) int {
 		// broken bus never keeps a harness from stopping.
 		fs := flag.NewFlagSet("agentbus stop-hook", flag.ContinueOnError)
 		path := fs.String("config", "", "configuration file")
-		format := fs.String("format", "", "hook stdin/stdout format: antigravity, claude")
+		format := fs.String("format", "", "hook stdin/stdout format: antigravity, claude, codex")
 		if err := parseFlags(fs, args); err != nil {
 			return 0
 		}
@@ -525,6 +530,8 @@ func run(cmd string, args []string) int {
 			cli.StopHook(cfg, os.Stdin, os.Stdout, os.Stderr)
 		case "claude":
 			cli.StopHookClaude(cfg, os.Stdin, os.Stdout, os.Stderr)
+		case "codex":
+			cli.StopHookCodex(cfg, os.Stdin, os.Stdout, os.Stderr)
 		case "antigravity":
 			hi, ok := cli.StdinHookInput(os.Stdin)
 			cli.StopHookAntigravity(cfg, hi, ok, os.Stdout, os.Stderr)

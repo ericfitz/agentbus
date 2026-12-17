@@ -147,7 +147,7 @@ func TestInstallConfiguresDetectedHarnessesAndIsIdempotent(t *testing.T) {
 	if got := sessionStartCommands(grokHooks); len(got) != 0 {
 		t.Fatalf("grok SessionStart hooks = %v", got)
 	}
-	wantStop := map[string]string{"claude": "agentbus stop-hook -format claude", "codex": "agentbus stop-hook", "grok": "agentbus stop-hook"}
+	wantStop := map[string]string{"claude": "agentbus stop-hook -format claude", "codex": "agentbus stop-hook -format codex", "grok": "agentbus stop-hook"}
 	for name, cfg := range map[string]map[string]any{"claude": m, "codex": readJSON(t, filepath.Join(home, ".codex", "hooks.json")), "grok": grokHooks} {
 		if got := hookCommands(cfg, "Stop"); len(got) != 1 || got[0] != wantStop[name] {
 			t.Fatalf("%s Stop hooks = %v", name, got)
@@ -155,7 +155,11 @@ func TestInstallConfiguresDetectedHarnessesAndIsIdempotent(t *testing.T) {
 	}
 	// Every harness gets the unpark hook (ADR 0025 decision 3).
 	for name, cfg := range map[string]map[string]any{"claude": m, "codex": readJSON(t, filepath.Join(home, ".codex", "hooks.json")), "grok": grokHooks} {
-		if got := hookCommands(cfg, "UserPromptSubmit"); len(got) != 1 || got[0] != "agentbus unpark" {
+		want := "agentbus unpark"
+		if name == "codex" {
+			want = "agentbus unpark -format codex"
+		}
+		if got := hookCommands(cfg, "UserPromptSubmit"); len(got) != 1 || got[0] != want {
 			t.Fatalf("%s UserPromptSubmit hooks = %v", name, got)
 		}
 	}
@@ -940,22 +944,6 @@ func TestInstallHandEditedStopHookIsPresent(t *testing.T) {
 		if !strings.Contains(out.String(), "-format claude") {
 			t.Fatalf("%q: no hint to add -format claude in output:\n%s", cmd, out.String())
 		}
-	}
-}
-
-func TestInstallLeavesCodexPlainStopHook(t *testing.T) {
-	home := t.TempDir()
-	h := harnessByName(t, "codex")
-	writeHookBody(t, home, h, `{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"agentbus stop-hook"}]}]}}`)
-	o := initOpts(t, home, &fakeHarness{home: home})
-	o.Harness = "codex"
-	var out bytes.Buffer
-	if err := Install(o, &out); err != nil {
-		t.Fatal(err, out.String())
-	}
-	got := hookCommands(readJSON(t, filepath.Join(home, h.hookFile)), "Stop")
-	if len(got) != 1 || got[0] != "agentbus stop-hook" {
-		t.Fatalf("codex Stop commands = %v", got)
 	}
 }
 

@@ -60,9 +60,15 @@ const (
 	// stopHookClaudeCommand is Claude Code's Stop hook: same logic, but it
 	// wakes through additionalContext instead of decision:block.
 	stopHookClaudeCommand = stopHookCommand + " -format claude"
+	// stopHookCodexCommand is Codex's Stop hook: the same logic, but a status
+	// nudge alone does not block (#100).
+	stopHookCodexCommand = stopHookCommand + " -format codex"
 	// unparkHookCommand runs on UserPromptSubmit in every harness (ADR 0025
 	// decision 3): a prompt from the user ends a park.
 	unparkHookCommand = "agentbus unpark"
+	// unparkHookCodexCommand is Codex's UserPromptSubmit hook: it also hands the
+	// model the status nudge as added context (#100).
+	unparkHookCodexCommand = unparkHookCommand + " -format codex"
 	// subagentHookCommand is Claude Code only (ADR 0016): Codex subagents get
 	// their own MCP process, and no other harness has a SubagentStart prompt.
 	subagentHookCommand = "agentbus subagent-hook"

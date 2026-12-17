@@ -780,7 +780,9 @@ func TestWakeSecondProcessLeavesMarker(t *testing.T) {
 	var enterOnce, releaseOnce sync.Once
 	oldHook := wakeBeforePrompt
 	t.Cleanup(func() { wakeBeforePrompt = oldHook }) // runs after the env is torn down
+	var entries atomic.Int32
 	wakeBeforePrompt = func(string) {
+		entries.Add(1)
 		first := false
 		enterOnce.Do(func() { first = true })
 		if first {
@@ -811,6 +813,10 @@ func TestWakeSecondProcessLeavesMarker(t *testing.T) {
 		t.Fatal("setup: the second process must own Sam now")
 	}
 	freeHook()
+	// The held Prompt returned "" and the bridge evaluated again: a second
+	// entry into Prompt is the signal that the first evaluation finished, so
+	// the steady check below does not pass before the bridge has looked.
+	eventually(t, "Prompt returned and the bridge evaluated again", func() bool { return entries.Load() >= 2 })
 	steady(t, "the process that does not own Sam does not wake", func() bool { return e.q.count() == 0 })
 	if !b2.TakeHumanTurn("Sam") {
 		t.Fatal("the process that does not own Sam consumed the marker")

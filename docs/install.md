@@ -300,8 +300,10 @@ Antigravity), it
 registers the MCP server through the harness's own CLI (`claude mcp add -s
 user`, `codex mcp add`, `grok mcp add --scope user`, `agy mcp add`), merges an `agentbus
 identity` SessionStart hook, an `agentbus stop-hook` Stop hook (for Claude Code,
-`agentbus stop-hook -format claude`, which replaces an older plain entry), an `agentbus
-unpark` UserPromptSubmit hook (ADR 0025), and (Claude Code only) an `agentbus
+`agentbus stop-hook -format claude`, and for Codex `agentbus stop-hook -format codex`;
+each replaces an older plain entry), an `agentbus
+unpark` UserPromptSubmit hook (ADR 0025; for Codex `agentbus unpark -format codex`, which
+replaces the plain entry), and (Claude Code only) an `agentbus
 subagent-hook` SubagentStart hook (backing the file up to `.bak` first), and
 installs the `using-agentbus` skill. Hook and skill paths:
 
@@ -521,7 +523,10 @@ its last status (an identity that never set one is not shown); 0 shows live
 sessions only. `status_stale_minutes` (default 30, range 0-1440) is how old a
 planning, implementing or reviewing status may get before the Stop hook
 reminds the session to update it; 0 turns the reminder off, including the
-"you have no status" nudge.
+"you have no status" nudge. On Codex the Stop hook does not block for the
+reminder alone (Codex would answer again and repeat its final answer); the
+reminder rides with a message wake, and reaches the model as added context
+with the next prompt you type.
 
 `upgrade_drain_minutes` (default 30, range 1-1440) is how long `agentbus
 upgrade` waits for agents to reply before it sends the restart message on its
@@ -691,10 +696,23 @@ Stop hook checks the bus at the end of every turn:
 ```json
 { "hooks": {
   "SessionStart": [ { "matcher": "startup|resume|clear", "hooks": [ { "type": "command", "command": "agentbus identity" } ] } ],
-  "Stop": [ { "hooks": [ { "type": "command", "command": "agentbus stop-hook" } ] } ],
-  "UserPromptSubmit": [ { "hooks": [ { "type": "command", "command": "agentbus unpark" } ] } ]
+  "Stop": [ { "hooks": [ { "type": "command", "command": "agentbus stop-hook -format codex" } ] } ],
+  "UserPromptSubmit": [ { "hooks": [ { "type": "command", "command": "agentbus unpark -format codex" } ] } ]
 } }
 ```
+
+`-format codex` keeps the Stop hook from blocking for the status reminder
+alone: a blocked Codex stop starts another model turn that restates the final
+answer, and Codex accepts no non-blocking text at Stop. The reminder still
+comes with every message wake, and `agentbus unpark -format codex` prints it
+as `{"hookSpecificOutput":{"hookEventName":"UserPromptSubmit","additionalContext":...}}`
+for the next prompt you type (never for a prompt agentbus itself queued).
+Both were designed against Codex 0.178.0's hook schemas and have not yet been
+run against a live Codex. Only `agentbus install` rewrites the old plain
+entries; Codex asks you to trust a changed hook again and skips it until you
+do, and the plain commands keep working unchanged meanwhile. An older agentbus
+binary rejects `-format codex` (one stderr line, exit 0), so wakes stop until
+the entries are set back to the plain commands.
 
 Codex does not wake an idle session when a background command exits, so
 Codex runs no background wait. With the Codex app-server daemon (not Windows),
@@ -1182,13 +1200,21 @@ the Codex app-server daemon, after installing the build and restarting Codex.
   waiting for its session. Always exits 0. Claude Code's entry runs
   `agentbus stop-hook -format claude` instead, which prints
   `{"hookSpecificOutput":{"hookEventName":"Stop","additionalContext":...}}`
-  so Claude Code does not report the wake as a problem.
+  so Claude Code does not report the wake as a problem. Codex's entry runs
+  `agentbus stop-hook -format codex`: the same output, but nothing at all when
+  only the status reminder applies.
+- `agentbus unpark -format codex` is Codex's UserPromptSubmit hook: it unparks
+  like the plain command, then prints one
+  `{"hookSpecificOutput":{"hookEventName":"UserPromptSubmit","additionalContext":...}}`
+  line with the status reminder when a typed prompt's session has one, and
+  nothing otherwise.
 - `agentbus identity`, `agentbus stop-hook` and `agentbus unpark` accept
   `-format antigravity`, the stdin and stdout shapes of Antigravity's hooks
   (the Antigravity hooks above use it). `agentbus stop-hook` also accepts
   `-format claude`, which prints Claude Code's
   `{"hookSpecificOutput":{"hookEventName":"Stop","additionalContext":...}}`
-  envelope (no `decision` key). On any other `-format` value,
+  envelope (no `decision` key), and `-format codex` (`unpark` accepts it too).
+  On any other `-format` value,
   `identity` prints one line to stderr and exits 2; `stop-hook` and `unpark`
   print one line to stderr, do nothing and exit 0, so a hook never blocks.
   `identity` reads its stdin for the hook's JSON, never from a terminal: a

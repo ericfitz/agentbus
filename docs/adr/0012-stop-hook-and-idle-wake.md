@@ -92,3 +92,16 @@ messages.
 ## Amendment (2026-12-13)
 
 Codex gets an idle wake through `codex queue` and its app-server daemon ([ADR 0038](0038-codex-wake-bridge.md), #77) on macOS and Linux. "Codex has no idle wake" still holds on Windows and without the daemon. Codex still runs no background `wait`, and the Stop hook is unchanged. The text above is the original decision and is left unchanged.
+
+## Amendment (2026-12-16): on Codex the Stop hook never blocks for the status nudge alone (#100)
+
+Human-made decision (Eric, 2026-12-16). On Codex, `{"decision":"block","reason":...}` starts a new model turn with `reason` as a user-role message, and the model usually restates its whole final answer; with the status nudge ("you have no status", or the stale-status line) as the only reason, that was a repeat for nothing. Codex 0.178.0 has no non-blocking way to give the model text at Stop: its Stop output schema allows only `continue`, `decision`, `reason`, `stopReason`, `suppressOutput` and `systemMessage` (no `hookSpecificOutput`, no `additionalContext`), and plain stdout is invalid there. It does accept added context on UserPromptSubmit, as `{"hookSpecificOutput":{"hookEventName":"UserPromptSubmit","additionalContext":...}}`.
+
+So the Codex hooks are `agentbus stop-hook -format codex` and `agentbus unpark -format codex` (the plain commands stay for Grok and for installs that have not re-run `agentbus install`):
+
+- The Codex Stop hook prints nothing when only the nudge applies. With messages waiting its output is the plain hook's, nudge first, unchanged; the idle-wake prompt (ADR 0038) is unchanged too.
+- The Codex UserPromptSubmit hook unparks as before and then prints one `additionalContext` object carrying the nudge, only for a human prompt (never the wake bridge's own prompt), for a resolved session whose nudge is non-empty, and not while an upgrade drain silences the Stop hook. Every other case prints nothing, and it never prints `decision` or exits non-zero.
+- Claude Code, Grok and Antigravity are unchanged: for them the nudge alone still blocks or continues as decided above.
+- `agentbus install` rewrites the old plain Codex lines; nothing else rewrites hooks (an upgrade only prints the install command). Codex asks the user to trust a changed hook again and skips it until then, so the install note says so; an install that still has the plain lines keeps today's behavior.
+
+Basis: Codex 0.178.0 hook schemas and source read on 2026-12-16 (research notes, not a live run). No live check against a real Codex has been run yet; #100 stays open for it.

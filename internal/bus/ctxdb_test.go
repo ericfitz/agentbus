@@ -357,15 +357,48 @@ func TestFirstReadMapsGiveUp(t *testing.T) {
 }
 
 // TestDrainAdmitsHookNeverAdmitsOnError: a read that fails for a reason other
-// than a give-up is an unknown answer too, never "no drain" (ruling 9).
+// than a give-up is an unknown answer too, never "no drain" (ruling 9). With a
+// drain running, a read that fails after the drain row was read is an error
+// with no admit, whichever of the later reads it is: the key-to-participant
+// lookup (session_bindings) and the harness lookup (sessions.harness_pid).
+// The other later reads (the liveness cutoff and the live-row count after a
+// binding match, the participant-set read after a harness match) share their
+// tables with a read before them, so no database state fails only them.
 func TestDrainAdmitsHookNeverAdmitsOnError(t *testing.T) {
-	b := otherBus(t, newTestBus(t).cfg)
-	if err := b.Close(); err != nil {
-		t.Fatal(err)
-	}
-	_, admit, err := b.DrainAdmitsHook("K", procs.Ref{Pid: 4242, Start: 7})
-	if err == nil || admit {
-		t.Fatalf("admit=%v err=%v, want an error and no admit", admit, err)
+	ref := procs.Ref{Pid: 4242, Start: 7}
+	t.Run("closed database", func(t *testing.T) {
+		b := otherBus(t, newTestBus(t).cfg)
+		if err := b.Close(); err != nil {
+			t.Fatal(err)
+		}
+		_, admit, err := b.DrainAdmitsHook("K", ref)
+		if err == nil || admit {
+			t.Fatalf("admit=%v err=%v, want an error and no admit", admit, err)
+		}
+	})
+	for _, c := range []struct {
+		name, key, breakSQL, wantIn string
+	}{
+		{"binding lookup fails", "K", "ALTER TABLE session_bindings RENAME TO zz_gone", "session_bindings"},
+		{"harness lookup fails", "", "ALTER TABLE sessions DROP COLUMN harness_pid", "harness_pid"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			b := newTestBus(t)
+			agentOn(t, b.cfg, "repo", "K")
+			if _, _, err := b.StartDrain("1"); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := b.db.Exec(c.breakSQL); err != nil {
+				t.Fatal(err)
+			}
+			_, admit, err := b.DrainAdmitsHook(c.key, ref)
+			if err == nil || admit {
+				t.Fatalf("admit=%v err=%v, want an error and no admit", admit, err)
+			}
+			if !strings.Contains(err.Error(), c.wantIn) {
+				t.Fatalf("err = %v, want it to come from the %s read", err, c.wantIn)
+			}
+		})
 	}
 }
 
@@ -436,6 +469,14 @@ func TestOpenContextLeavesVacuumToBackgroundOpen(t *testing.T) {
 	_ = b.Close()
 	if got := vacuumMode(t, cfg); got != 0 {
 		t.Fatalf("after a deadline-bound Open auto_vacuum = %d, want 0", got)
+	}
+	b, err = OpenContext(ctx, cfg, log)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = b.Close()
+	if got := vacuumMode(t, cfg); got != 0 {
+		t.Fatalf("after a second deadline-bound Open auto_vacuum = %d, want 0", got)
 	}
 	b, err = Open(cfg, log)
 	if err != nil {

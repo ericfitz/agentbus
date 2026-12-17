@@ -148,7 +148,7 @@ install.
 
 Names, the exact stderr wording, where the helper lives, and how the tests inject the clock.
 
-## Before the release (agent's default; Eric has not ruled on it)
+## Before the release (rehearsal approved by Eric, 2026-12-17)
 
 Rehearse the real path in a throwaway home: a released 1.26.0 binary running a registered
 agent and an MCP server, `agentbus upgrade` started, the 1.27.0 build swapped in, a Stop hook

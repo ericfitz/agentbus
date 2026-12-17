@@ -300,20 +300,22 @@ func (p *unloadedPass) conn(ctx context.Context) (*codexwake.Client, bool) {
 func (p *unloadedPass) read(ctx context.Context, c *codexwake.Client, threadID string) (string, error) {
 	ids, err := c.LoadedThreads(ctx)
 	if err != nil {
-		return p.rpc(err, threadID)
+		return p.rpc(err, "")
 	}
 	st, err := c.StatusOf(ctx, threadID)
 	if err != nil {
 		return p.rpc(err, threadID)
 	}
 	p.w.clear("rpc:" + threadID)
+	p.w.clear("listrpc")
+	if st != codexwake.StatusSystemError {
+		p.w.clear("systemerror:" + threadID)
+	}
 	listed := slices.Contains(ids, threadID)
 	switch {
 	case listed && st == codexwake.StatusIdle:
-		p.w.clear("systemerror:" + threadID)
 		return readLoaded, nil
 	case !listed && st == codexwake.StatusNotLoaded:
-		p.w.clear("systemerror:" + threadID)
 		return readUnloaded, nil
 	}
 	switch st {
@@ -330,9 +332,18 @@ func (p *unloadedPass) read(ctx context.Context, c *codexwake.Client, threadID s
 	return readOther, nil
 }
 
+// rpc maps an error of one read. An RPC error is readOther; threadID is the
+// thread a thread-level read named, or "" for the daemon's loaded-thread list,
+// whose failure says nothing about one thread.
 func (p *unloadedPass) rpc(err error, threadID string) (string, error) {
 	var re *codexwake.RPCError
 	if errors.As(err, &re) {
+		if threadID == "" {
+			if p.w.set("listrpc") {
+				p.w.log.Warn("codex unloaded wake: the daemon refused the loaded-thread list; no command", "err", err)
+			}
+			return readOther, nil
+		}
 		if p.w.set("rpc:" + threadID) {
 			p.w.log.Warn("codex unloaded wake: the daemon does not know the thread (deleted?); no command", "thread", threadID, "err", err)
 		}

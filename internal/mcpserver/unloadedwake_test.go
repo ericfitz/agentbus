@@ -1485,3 +1485,36 @@ func TestUnloadedLogsDeletedAndSystemErrorThreads(t *testing.T) {
 		t.Fatalf("systemError lines = %d, commands %d; logs:\n%s", n, e.q.count(), e.logs.all())
 	}
 }
+
+// A list-level RPC error is not a deleted thread: no command, and the log
+// does not name a thread as unknown.
+func TestUnloadedListRPCErrorIsNotADeletedThread(t *testing.T) {
+	e := newUnloaded(t, nil)
+	p := &unloadedPass{w: e.w}
+	got, err := p.rpc(&codexwake.RPCError{Code: -32600, Message: "list refused"}, "")
+	if got != readOther || err != nil {
+		t.Fatalf("rpc = %q, %v", got, err)
+	}
+	if e.logs.count("does not know the thread") != 0 || e.logs.count("refused the loaded-thread list") != 1 {
+		t.Fatalf("logs:\n%s", e.logs.all())
+	}
+}
+
+// systemError logs once per episode: again after the thread was active.
+func TestUnloadedSystemErrorLogsPerEpisode(t *testing.T) {
+	const sysErr = `the thread is in systemError`
+	e := newUnloaded(t, nil)
+	e.ready()
+	for i, status := range []string{"systemError", "active", "systemError"} {
+		e.d.AddThread(wakeKey1, status)
+		e.mustPass(0)
+		e.mustPass(0)
+		want := 1
+		if i == 2 {
+			want = 2
+		}
+		if n := e.logs.count(sysErr); n != want {
+			t.Fatalf("after %s: lines = %d, want %d", status, n, want)
+		}
+	}
+}

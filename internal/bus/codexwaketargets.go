@@ -212,7 +212,8 @@ func (b *Bus) TakeCodexWakeLeaseWhy() (held bool, why string) {
 }
 
 // HoldsCodexWakeLease reports, read only, whether this process owns an
-// unexpired codex-wake lease.
+// unexpired codex-wake lease. It has no production caller and exists for
+// tests.
 func (b *Bus) HoldsCodexWakeLease() bool {
 	var owner string
 	var expires int64

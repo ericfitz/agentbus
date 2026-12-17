@@ -770,14 +770,26 @@ runs a small bridge that starts a turn for the idle agent.
 - The identity is a top-level one (not a subagent) registered with a session
   key, and that key is a Codex thread id (a lower-case UUID).
 - The daemon's control socket exists: `$CODEX_HOME` (else `~/.codex`)
-  `/app-server-control/app-server-control.sock`, or else the `socketPath` that
-  `codex app-server daemon version` prints. That fallback runs at most once
-  per `agentbus mcp` process and a failure is kept. A register with the same
-  name and session key as the running decision does not decide again; when a
-  new bridge starts (another name or session key), the default-location socket
-  is checked again, and the fallback is not run again.
+  `/app-server-control/app-server-control.sock` when that is a socket short
+  enough to connect to (the limit on a Unix socket path is 103 bytes on macOS
+  and 107 on Linux). When the standard path is a socket but too long, Codex
+  has made it a symlink to a short one, and agentbus uses the path the
+  symlink resolves to. Only when neither works does it use the `socketPath`
+  that `codex app-server daemon version` prints. A fallback that worked is
+  kept for the life of the `agentbus mcp` process; one that failed is kept for
+  50 s and then run again the next time the socket is looked up. A register
+  with the same name and session key as the running decision does not decide
+  again; when a new bridge starts (another name or session key) the lookup
+  runs again.
 - A `codex` is found, on `PATH` or at `<codex home>/packages/app-server-daemon/current/bin/codex`,
   and its `queue --help` lists `--thread`, `--message` and `--resume`.
+
+**One bridge per process.** An `agentbus mcp` process runs at most one wake
+bridge. If a second top-level identity registers in the same process (another
+name or another session key), the first bridge stops and the last register
+wins. That is fine while Codex runs one `agentbus mcp` process per thread,
+which it does; it is a limit if some other client shares one process between
+several Codex threads.
 
 **What it does.** When the thread is loaded and idle and the agent has an
 unreceived message that would wake it, the bridge waits 2 s so a burst makes
@@ -833,10 +845,16 @@ direct messages.
   (`humanturn/<identity>` in the data directory) that the bridge removes
   before each wake. Claude Code and Grok prompts leave the same marker (the
   unpark hook is shared) but nothing consumes it there; `agentbus reset` and
-  `agentbus uninstall --purge` remove the markers. The count is per identity
+  `agentbus uninstall --purge` remove the markers, and maintenance removes a
+  stray `.take-` claim file (left by a process that died while taking a
+  marker) once it is more than an hour old. The count is per identity
   and durable (a column of the identity's `codex_wake_targets` row), so it
   survives a restart of `agentbus mcp`, and the closed-thread waker below
-  adds to the same count. A typed prompt, a rename or a new thread (session
+  adds to the same count. The bridge reads that count on every check, so when
+  another process takes the marker and zeroes it (the closed-thread waker's
+  holder does, on a typed prompt), the cap lifts at once. The bridge's own
+  in-memory count holds only wakes it could not write to the row. A typed
+  prompt, a rename or a new thread (session
   key) resets it to 0; a restart does not. The cap also applies
   while a Codex TUI is open: the bridge cannot tell an attached TUI that
   nobody is typing in from a closed one, so a quiet TUI gets 3 wakes and then
@@ -847,12 +865,32 @@ direct messages.
   was per `agentbus mcp` process and a restart reset it). A prompt typed
   after the bridge's check but before its wake command is taken at the next check, which resets the
   count; the wake already in flight can make it 4 in a row, once.
+- Upgrade messages are not capped. A wake whose unreceived messages include one
+  from `agentbus-upgrade` (the upgrade start, reminder, cancel or finish
+  message, on a direct channel or `general`) is not withheld by the headless
+  cap, even for an agent that is already at it; it still needs the thread to
+  be loaded and idle, the loop guard still counts it, and no wake happens
+  while the drain is in its final phase. A wake that carries only upgrade
+  messages is not counted toward the cap, so upgrade messages do not use up
+  the agent's 3 headless wakes; a wake that carries an upgrade message and a
+  peer's message is counted. If `receive_max_count` (default 1000) or more
+  messages are unreceived ahead of the upgrade message, it is outside what the
+  bridge looks at and the cap still holds the wake. The cap no longer limits
+  how often `agentbus upgrade` and `agentbus upgrade --cancel` can wake an
+  agent, so anyone who can run those commands can cause up to three such
+  wakes per drain; the loop guard stops them after 3 when the agent does not
+  call `receive`.
 - If you start a turn in the same moment the bridge fires, the wake runs as one
   extra turn after yours.
 - A command that times out (60 s) is not retried, because Codex may have stored
   the message; that message can run later as a late wake turn.
 - A custom `CODEX_HOME` that the MCP server's environment does not carry
-  leaves the bridge off; it has no `codex wake off` reason of its own.
+  leaves the bridge off; it has no `codex wake off` reason of its own. A
+  `CODEX_HOME` whose standard socket path is too long to connect to works
+  when that path is a symlink to a short one, which is how Codex lays it out
+  (#102). Every process with the same Codex home resolves the same
+  string, so the path the bridge stores matches the one the closed-thread
+  waker resolves.
 - Stopping `agentbus mcp`, or the 60 s timeout, kills only the `codex` process
   the bridge started; shutdown can wait up to 2 s for the command's output
   pipes. If `codex` on `PATH` is a launcher that starts another process, that
@@ -920,7 +958,13 @@ therefore makes threads that are already closed wakeable at once.
 probes (a `codex` whose `queue --help` lists the flags, and a daemon socket)
 competes for the `codex-wake` lease (150 s, ranked as in ADR 0034). The
 holder checks the rows every 5 s and runs `codex queue` in its own
-environment. That can be the `agentbus mcp` of another harness (Claude Code,
+environment. A target whose attempt does not reach a wake (the daemon cannot
+be reached, the two status reads disagree, the thread is active or in an
+error status, or another host holds the thread) is tried again after 5 s,
+then 10, 20, 40, 80, 160 and 300 s at most, until an attempt gets through the
+daemon checks or its direct message is gone; a thread that is active for a
+long time and then goes idle can therefore be woken up to 5 minutes late. A
+new lease holder starts every target at 5 s. That can be the `agentbus mcp` of another harness (Claude Code,
 for example) or the agentbus TUI. While no agentbus process is alive,
 nothing is woken; the message waits until one starts. The waker never
 starts the Codex daemon either: while the daemon is down, nothing is woken.
@@ -946,9 +990,9 @@ warning, and no other process takes over while it lives.
    coordinator did not send. Channel and tag messages never wake a closed
    thread, even for an agent that is not parked. The wake text is the same
    `Agentbus: N new message(s) for <name>. ...` head, without the status
-   nudge; N counts only qualifying direct messages. (Residual:
-   receive_max_count or more unreceived coordinator messages ahead of a
-   peer's direct message can still hide it.)
+   nudge; N counts only qualifying direct messages. Coordinator direct
+   messages are left out of the count in the database query itself, so no
+   number of them hides a peer's direct message.
 6. There is no window: nothing limits how long after the last typed prompt
    a thread may be woken. The limits below are the only bound.
 7. The limits allow it (next list).

@@ -111,3 +111,33 @@ check.
 - The closed-thread waker logs why it does not hold the `codex-wake` lease,
   and logs a thread the Codex daemon no longer knows or reports in
   `systemError`, once per episode (#93).
+- A Codex home whose standard socket path is too long to connect to (the
+  limit is 103 bytes on macOS, 107 on Linux) no longer leaves the wake bridge
+  and the closed-thread waker without a daemon. Codex makes that path a
+  symlink to a short one, and agentbus now uses the path it resolves to
+  (#102). A failed `codex app-server daemon version` lookup is also retried
+  after 50 s instead of being kept for the life of the process.
+- The closed-thread waker backs off per thread after an attempt that does not
+  reach a wake: 5 s, doubling to 5 minutes, and a new direct message is tried
+  at once. A thread that stays active for a long time and then goes idle can be
+  woken up to 5 minutes late (#101).
+- Upgrade messages from `agentbus-upgrade` no longer hide a peer's direct
+  message from the closed-thread waker. They still never wake a closed
+  thread (#101).
+- Upgrade messages no longer use up a Codex agent's 3 headless wakes, and they
+  reach an agent that is already at the cap: a wake that carries one is not
+  withheld by the cap, and a wake that carries only upgrade messages is not
+  counted toward it. Because the cap no longer limits them, whoever can run
+  `agentbus upgrade` can cause up to three such wakes per drain (#101).
+- A headless wake cap that another process cleared (the closed-thread waker's
+  holder, on a typed prompt) takes effect at once; the bridge's own count no
+  longer keeps it capped (#101).
+- A new-build server that opens when the upgrade drain is due (the deadline
+  passed, or no agent is still pending) no longer has to be reconnected
+  twice: opening the database advances the drain, so the server that does it
+  is not told to restart (#101). `agentbus upgrade --cancel` on a drain that
+  is due and that nothing has advanced now sends the restart message before
+  the cancel notice.
+- Stray `.take-` claim files in the `humanturn` directory, left by a process
+  that died while taking a marker, are removed by maintenance once they are
+  more than an hour old (#101).

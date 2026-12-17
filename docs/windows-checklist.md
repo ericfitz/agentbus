@@ -328,7 +328,7 @@ WSL per docs/install.md, then `agentbus version`.
   item and point `-ManifestDir` at it. Expect every step to print PASS and
   the script to exit 0 (the script's header lists the steps and time
   limits; `-TimeoutScale 2` helps on a slow VM).
-- [ ] When `release.sh` prints "not submitting to winget" (komac would
+- When `release.sh` prints "not submitting to winget" (komac would
       write a ManifestVersion older than winget-pkgs accepts), submit by
       hand: copy the latest `release\winget\<version>` folder (1.17.0 or
       newer, not 1.16.0) to the new version; update `PackageVersion`, the
@@ -366,11 +366,14 @@ WSL per docs/install.md, then `agentbus version`.
   The package is published (1.23.0 merged 2026-11-30 in
   microsoft/winget-pkgs). Open a new terminal after the install: winget
   adds the alias under `%LocalAppData%\Microsoft\WinGet\Links`.
-- [ ] On a release made with `--windows-signing=on`:
+- [x] On a release made with `--windows-signing=on`:
       `Get-AuthenticodeSignature .\agentbus.exe` reports `Valid` with the
       expected signer, for the arm64 binary in the VM and for the amd64
       binary (downloaded zip), and SmartScreen does not warn on first run
       (it may warn until the signing identity has reputation).
+
+  Ticked by Eric's decision of 2026-12-17 (#47): 2026-11-30, v1.23.1;
+  recheck SmartScreen on a later release (it warned on 2026-11-30, below).
 
   Signing is set up (docs/release-signing.md; organization validation
   approved 2026-11-30) and v1.23.1 was released with `on`. On 2026-11-30

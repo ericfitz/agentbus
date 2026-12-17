@@ -74,3 +74,7 @@ human decision, and awaits Eric's confirmation. It is a constant
 (`emptyChannelGrace`), not configuration. Channels that exist when the new
 build first ticks keep their stored `created_at` (a migrated channel carries
 its migration time), so an old empty channel is reaped as before.
+
+On 2026-12-17 Eric did not confirm the one-hour grace; he asked for an investigation of whether an
+empty channel should be deleted at all, which is issue #103. Until that is decided the value stays
+the agent's unconfirmed choice, and the reaper is unchanged.

@@ -70,8 +70,8 @@ check.
   session's (#90).
 - On Codex, the Stop hook no longer blocks for the status reminder alone,
   which made Codex repeat its final answer. The reminder now comes with the
-  next message wake or with your next prompt (#100). Not yet checked against
-  a live Codex.
+  next message wake or with your next prompt (#100). Checked against Codex
+  0.178.0 on macOS.
 - Antigravity's stop hook and unpark find a resumed conversation's name
   through the key's session binding, as the Codex and Claude Code hooks do
   since #98 (#99).

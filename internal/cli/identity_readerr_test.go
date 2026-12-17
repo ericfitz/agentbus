@@ -153,12 +153,34 @@ func TestParkReadErrorDoesNotParkAnotherSession(t *testing.T) {
 
 // set-status without -as fails the same way and records nothing.
 func TestSetStatusReadErrorWritesNothing(t *testing.T) {
-	cfg, cwd, _, _, _ := twoSessions(t)
+	cfg, cwd, first, _, healthy := twoSessions(t)
 	setHarness(t, procs.Ref{Pid: 300, Start: 3}, nil)
 	garbleHarness(t, cfg, baseOf(cwd))
 	err := SetStatusCmd(cfg, "", cwd, "implementing", "x", "", io.Discard, io.Discard)
 	if !errors.Is(err, ErrIdentityRead) {
 		t.Fatalf("SetStatusCmd = %v, want ErrIdentityRead", err)
+	}
+	// Read through the bus handle opened before the database was garbled.
+	if hist, _, err := healthy.StatusHistory(first); err != nil || len(hist) != 0 {
+		t.Fatalf("status history of %s = %v, %v; want unchanged and empty", first, hist, err)
+	}
+}
+
+// A failed SuggestedNameForSessionKey read ends the SessionStart bind: no
+// handoff is stored under a cwd-derived name.
+func TestBindSessionStartReadErrorWritesNoHandoff(t *testing.T) {
+	cfg, cwd, _, _, b := twoSessions(t)
+	breakBus(t, cfg, "DROP TABLE session_bindings")
+	var warn bytes.Buffer
+	name, ok := bindSessionStart(b, procs.Ref{Pid: 300, Start: 3}, "K1", cwd, nil, "startup", &warn)
+	if ok || name != "" {
+		t.Fatalf("bindSessionStart = %q, %v; want not bound", name, ok)
+	}
+	if !strings.Contains(warn.String(), "could not read the bus") {
+		t.Fatalf("warn %q must carry the read error", warn.String())
+	}
+	if n := handoffCount(t, cfg); n != 0 {
+		t.Fatalf("%d handoffs written after a failed read", n)
 	}
 }
 

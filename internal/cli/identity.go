@@ -206,7 +206,13 @@ func bindSessionStart(b *bus.Bus, h procs.Ref, key, cwd string, workspacePaths [
 		_, _ = fmt.Fprintln(warn, "agentbus: cannot resolve the project directory")
 		return "", false
 	}
-	name, _ = b.SuggestedNameForSessionKey(key)
+	name, err = b.SuggestedNameForSessionKey(key)
+	if err != nil {
+		// An unreadable suggestion is not "none": the cwd-derived name below
+		// might be another session's.
+		_, _ = fmt.Fprintln(warn, "agentbus:", identityReadErr(err))
+		return "", false
+	}
 	if name == "" || bus.NameRule(name) != nil {
 		name = ""
 		if f, ferr := repoconfig.Find(cwd); ferr == nil && f != nil && bus.NameRule(f.Identity) == nil {

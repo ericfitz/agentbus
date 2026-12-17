@@ -135,9 +135,9 @@ type Bridge struct {
 	// exemptSeq is the highest coordinator seq an exempt wake has fired for.
 	// Run's goroutine only.
 	// shortcut: the exemption record lives in the bridge's memory, so a new
-	// MCP server process can fire one more exempt wake per unreceived
-	// coordinator message; upgrade to a durable column if a field report
-	// shows repeated restarts.
+	// MCP server process, or a new bridge after a re-register, can fire one
+	// more exempt wake per unreceived coordinator message; upgrade to a
+	// durable column if a field report shows repeated restarts.
 	exemptSeq int64
 }
 

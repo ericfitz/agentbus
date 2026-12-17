@@ -70,6 +70,12 @@ func TestStopHookAntigravityLapsedKey(t *testing.T) {
 	t.Run("bound name free", func(t *testing.T) {
 		e := newAgyEnv(t)
 		lapseRepoA(t, e)
+		// The fixture's status is idle, which never nudges; with no status row
+		// the reason would also carry the set_status reminder for the bound
+		// name, a name no live session holds.
+		if _, err := openRaw(t, e.cfg).Exec(`DELETE FROM statuses WHERE identity='repo-a'`); err != nil {
+			t.Fatal(err)
+		}
 		var out, warn bytes.Buffer
 		StopHookAntigravity(e.cfg, hi, true, &out, &warn)
 		noLeak(t, &out, &warn)
@@ -79,6 +85,9 @@ func TestStopHookAntigravityLapsedKey(t *testing.T) {
 		}
 		if got["decision"] != "continue" || !strings.Contains(got["reason"], "for repo-a. ") {
 			t.Errorf("got %v", got)
+		}
+		if strings.Contains(got["reason"], "set_status") {
+			t.Errorf("reason %q carries the status reminder for a lapsed name", got["reason"])
 		}
 	})
 	t.Run("bound name held by another session", func(t *testing.T) {

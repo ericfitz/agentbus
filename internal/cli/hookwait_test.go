@@ -254,6 +254,30 @@ func TestHooksGiveUpAfterOpen(t *testing.T) {
 		body, _ := json.Marshal(map[string]any{"cwd": cwd, "agent_type": "Explore"})
 		noOut(t, func(out, warn io.Writer) { SubagentHook(cfg, bytes.NewReader(body), out, warn) })
 	})
+	// The identity read and the liveness read each give up on their own: with
+	// the other stubbed to succeed, the hook must still print nothing, so
+	// neither guard can be removed behind the other.
+	t.Run("SubagentHook identity read alone", func(t *testing.T) {
+		cfg, cwd, me := stopHookDirs(t)
+		registeredWithMessage(t, cfg, me)
+		setHarness(t, procs.Ref{Pid: 300, Start: 3}, nil) // a found harness: identity reads the bus
+		spentHookDeadline(t)
+		prev := subagentSessionLive
+		subagentSessionLive = func(*bus.Bus, string) (bool, error) { return true, nil }
+		t.Cleanup(func() { subagentSessionLive = prev })
+		body, _ := json.Marshal(map[string]any{"cwd": cwd, "agent_type": "Explore"})
+		noOut(t, func(out, warn io.Writer) { SubagentHook(cfg, bytes.NewReader(body), out, warn) })
+	})
+	t.Run("SubagentHook liveness read alone", func(t *testing.T) {
+		cfg, cwd, me := stopHookDirs(t)
+		registeredWithMessage(t, cfg, me)
+		spentHookDeadline(t)
+		prev := subagentIdentity
+		subagentIdentity = func(*bus.Bus, HookInput, procs.Ref, error, string, io.Writer) string { return me }
+		t.Cleanup(func() { subagentIdentity = prev })
+		body, _ := json.Marshal(map[string]any{"cwd": cwd, "agent_type": "Explore"})
+		noOut(t, func(out, warn io.Writer) { SubagentHook(cfg, bytes.NewReader(body), out, warn) })
+	})
 	t.Run("StopHookAntigravity", func(t *testing.T) {
 		e := newAgyEnv(t) // keyed session bound to ROOT with an unread DM
 		spentHookDeadline(t)

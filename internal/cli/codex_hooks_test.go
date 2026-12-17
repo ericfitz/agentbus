@@ -215,6 +215,16 @@ func TestUnparkHookCodexSilentCases(t *testing.T) {
 	}
 }
 
+// A prompt that would get the reminder prints nothing when the identity read
+// fails (the hook's deadline is spent): no name, so no nudge.
+func TestUnparkHookCodexSilentWhenIdentityReadFails(t *testing.T) {
+	cfg, cwd, _ := nudgeEnv(t, "", "", 0, nil)
+	spentHookDeadline(t)
+	if got := codexUnpark(t, cfg, HookInput{Cwd: cwd, Prompt: "fix the build"}, cwd); got != "" {
+		t.Fatalf("stdout %q, want empty", got)
+	}
+}
+
 func TestUnparkHookCodexSilentDuringDrain(t *testing.T) {
 	cfg, cwd, me := stopHookDirs(t)
 	b := peerBus(t, cfg, me) // no status: an ordinary hook would nudge

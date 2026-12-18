@@ -88,10 +88,11 @@ check.
 - `agentbus park` survives an `agentbus reset` that runs at the same moment.
   A failed channel create in the agentbus TUI says "create" (#85).
 - Maintenance no longer deletes a channel or task list that was just
-  created. An empty channel with no live subscriber is now kept for its
-  first hour; before, a maintenance pass that ran between `create_channel`
-  and the first send or `task_create` removed it, and the next call
-  answered "does not exist" (#97).
+  created or that retention emptied. It reaps only an empty channel with no
+  live subscriber that was never used and is more than seven days old;
+  before, a maintenance pass that ran between `create_channel` and the
+  first send or `task_create` removed it, and the next call answered "does
+  not exist" (#97, #103).
 - A drained MCP server that cannot read the upgrade state refuses every tool
   call except `receive` with a retryable error. It used to let the call
   through (#91).

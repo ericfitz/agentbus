@@ -78,3 +78,25 @@ its migration time), so an old empty channel is reaped as before.
 On 2026-12-17 Eric did not confirm the one-hour grace; he asked for an investigation of whether an
 empty channel should be deleted at all, which is issue #103. Until that is decided the value stays
 the agent's unconfirmed choice, and the reaper is unchanged.
+
+## Amendment (2026-12-17): only never-used channels are reaped (#103)
+
+The reaper now deletes an empty, unsubscribed channel only if retention never
+removed a message from it (`evicted_before_seq = 0`) and it was created more
+than seven days before the tick. A channel that retention emptied is kept,
+with its subscribers' subscriptions, so an agent that was offline for a while
+does not find its channel gone. This supersedes the one-hour grace of the
+2026-12-16 amendment, which Eric did not confirm.
+
+- Human decision (Eric, 2026-12-17): reap only never-used channels (#103
+  option B).
+- Agent's calls, not human decisions: the `evicted_before_seq = 0` test as the
+  "never used" signal (B1, no schema change); a seven-day grace
+  (`emptyChannelGrace`, a constant); and the shortcut that a channel emptied
+  only by sender deletes whose tombstones were then purged, or by memory
+  expiry, still has `evicted_before_seq` 0 and counts as never used (upgrade
+  to a per-channel used marker if that is ever reported).
+
+Defaults, `dm/` inboxes, channels with any message (tombstones included) or a
+live subscriber, the stale-subscription cleanup and the 30-day task-list
+expiry are unchanged.

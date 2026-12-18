@@ -118,3 +118,31 @@ func TestReapEmptyChannelsLogsReapedNames(t *testing.T) {
 		t.Fatalf("log line does not name exactly the reaped channels: %s", out)
 	}
 }
+
+// A channel whose messages retention removed is kept, and so is its offline
+// subscriber's subscription: only a never-used channel is reaped (#103).
+func TestTickKeepsChannelEmptiedByRetention(t *testing.T) {
+	b := newTestBus(t)
+	sam := reg(t, b, "Sam")
+	if _, err := b.CreateChannel(sam, "quiet", "ordinary"); err != nil {
+		t.Fatal(err)
+	}
+	if err := b.Subscribe(sam, "quiet", ""); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := b.Send(sam, SendInput{Channel: "quiet", Content: "once"}); err != nil {
+		t.Fatal(err)
+	}
+	retention := time.Duration(b.cfg.MessageRetentionHours) * time.Hour
+	setClockMs(b, time.Now().Add(retention+emptyChannelGrace+time.Hour).UnixMilli())
+	b.Tick(context.Background())
+	if n := countRows(t, b, "SELECT count(*) FROM messages WHERE channel='quiet'"); n != 0 {
+		t.Fatalf("retention left %d messages; the test does not exercise an emptied channel", n)
+	}
+	if !channelExists(t, b, "quiet") {
+		t.Fatal("tick reaped a channel that retention had emptied")
+	}
+	if n := countRows(t, b, "SELECT count(*) FROM subscriptions WHERE sender=? AND channel='quiet'", sam); n != 1 {
+		t.Fatalf("subscription rows to quiet=%d, want 1", n)
+	}
+}

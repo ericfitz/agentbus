@@ -316,14 +316,16 @@ func (b *Bus) deleteChannel(name, except string, expiryCutoff int64) (Channel, b
 
 // emptyChannelGrace is how long an empty, unsubscribed channel is spared
 // after its creation. It is long enough that an agent which creates a
-// channel or a task list and first uses it later in the same piece of work
-// (or a slow host's round trips) keeps it, and short enough that an
-// abandoned empty channel is still cleaned up. Not configurable.
-const emptyChannelGrace = time.Hour
+// channel or a task list and first uses it later (or a slow host's round
+// trips) keeps it, so a channel created and never used is not listed
+// forever. A channel that retention emptied is never reaped (see
+// reapEmptyChannels), so its subscribers keep it. Not configurable.
+const emptyChannelGrace = 7 * 24 * time.Hour
 
 // reapEmptyChannels is the tick's step: drop non-default channels holding no
 // messages (tombstones included) and no subscription from a live session,
-// and created more than emptyChannelGrace ago (a new channel has had no
+// that retention never removed a message from (evicted_before_seq = 0), and
+// created more than emptyChannelGrace ago (a new channel has had no
 // chance to be used yet; create_channel does not subscribe its creator),
 // along with every subscription to a channel that no longer exists (the
 // stale sessions' rows on the channels just dropped). A subscription
@@ -349,6 +351,8 @@ func (b *Bus) reapEmptyChannels() error {
 	rows, err := tx.Query(`DELETE FROM channels WHERE name NOT IN (`+strings.Repeat("?,", len(names)-1)+`?)
 	  AND name NOT LIKE 'dm/%'
 	  AND created_at < ?
+	  -- shortcut: a channel emptied only by sender deletes whose tombstones were then purged, or by memory expiry, still has evicted_before_seq 0 and counts as never used; upgrade to a per-channel used marker if that is ever reported.
+	  AND evicted_before_seq = 0
 	  AND NOT EXISTS (SELECT 1 FROM messages m WHERE m.channel=channels.name)
 	  AND NOT EXISTS (SELECT 1 FROM subscriptions s JOIN sessions x ON x.sender=s.sender WHERE s.channel=channels.name AND x.heartbeat>=?)
 	  RETURNING name`,

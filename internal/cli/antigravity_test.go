@@ -392,7 +392,9 @@ func TestAntigravityStopDuringDrain(t *testing.T) {
 func TestIdentityAntigravityHandoffSourceByProduct(t *testing.T) {
 	e := newAgyEnv(t)
 	root := t.TempDir()
-	rec := cliPayload(t)
+	rec := agyPayload(t, "session-start-cli.json")
+	recDesktop := agyPayload(t, "session-start-desktop.json")
+	recNoFolder := agyPayload(t, "session-start-ide-no-folder.json")
 	const (
 		desktop = "/u/.gemini/antigravity/transcript.jsonl"
 		ide     = "/u/.gemini/antigravity-ide/artifacts"
@@ -404,6 +406,12 @@ func TestIdentityAntigravityHandoffSourceByProduct(t *testing.T) {
 	}{
 		{"desktop", func(h *HookInput) { h.TranscriptPath, h.ArtifactDirectoryPath = desktop, desktop }, "startup"},
 		{"ide", func(h *HookInput) { h.TranscriptPath, h.ArtifactDirectoryPath = ide, ide }, "startup"},
+		{"recorded desktop payload", func(h *HookInput) {
+			h.TranscriptPath, h.ArtifactDirectoryPath = recDesktop.TranscriptPath, recDesktop.ArtifactDirectoryPath
+		}, "startup"},
+		{"recorded IDE payload with no folder open", func(h *HookInput) {
+			h.TranscriptPath, h.ArtifactDirectoryPath = recNoFolder.TranscriptPath, recNoFolder.ArtifactDirectoryPath
+		}, "startup"},
 		{"recorded cli payload", func(h *HookInput) {
 			h.TranscriptPath, h.ArtifactDirectoryPath = rec.TranscriptPath, rec.ArtifactDirectoryPath
 		}, ""},

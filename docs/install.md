@@ -1120,8 +1120,9 @@ The skill goes to `~/.grok/skills/using-agentbus/SKILL.md`. Inside a session,
 
 `agentbus install` detects Antigravity when any of `~/.gemini/antigravity-cli`,
 `~/.gemini/antigravity` or `~/.gemini/antigravity-ide` exists; a bare
-`~/.gemini` is not enough. Antigravity 2.0 and the IDE share this layout, but
-only the `agy` CLI has been verified.
+`~/.gemini` is not enough. Antigravity 2.0 and the IDE share this layout. The
+`agy` CLI, Desktop 2.42.0 and IDE 1.107.0 have been verified; the IDE's agent
+writes under `~/.gemini/antigravity` like Desktop (ADR 0036).
 
 MCP server: `agy mcp add agentbus -- agentbus mcp`, or add one `agentbus`
 entry under `mcpServers` in `~/.gemini/config/mcp_config.json`, keeping the

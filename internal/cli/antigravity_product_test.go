@@ -6,14 +6,25 @@ import (
 	"testing"
 )
 
-// cliPayload reads the recorded CLI SessionStart payload: agy 1.5.30, run as
-// `agy -p` in a scratch workspace with a workspace .agents/hooks.json whose
-// SessionStart handler copied stdin to a file. The home directory, workspace,
-// ids and lastUserInput are redacted; everything from .gemini onward in both
-// paths is as recorded.
-func cliPayload(t *testing.T) HookInput {
+// agyPayload reads a recorded SessionStart payload from testdata/agy. The home
+// directory, workspace, ids and lastUserInput are redacted; everything from
+// .gemini onward in both paths is as recorded.
+//   - session-start-cli.json: agy 1.5.30, run as `agy -p` in a scratch
+//     workspace with a workspace .agents/hooks.json whose SessionStart handler
+//     copied stdin to a file.
+//   - session-start-desktop.json: Antigravity Desktop (Homebrew cask
+//     antigravity), first of two conversations in one window, captured
+//     2026-12-17 by a SessionStart handler in ~/.gemini/config/hooks.json.
+//     A conversation in Antigravity IDE 1.107.0 with the repository open,
+//     recorded the same evening, is identical after redaction: the IDE's agent
+//     ran in the Desktop app's language server and wrote under
+//     .gemini/antigravity, not .gemini/antigravity-ide.
+//   - session-start-ide-no-folder.json: the same IDE, in a window with no
+//     folder open: cwd is the conversation's scratch directory and
+//     workspacePaths is empty.
+func agyPayload(t *testing.T, name string) HookInput {
 	t.Helper()
-	data, err := os.ReadFile("testdata/agy/session-start-cli.json")
+	data, err := os.ReadFile("testdata/agy/" + name)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -43,10 +54,23 @@ func TestAgyProduct(t *testing.T) {
 			t.Errorf("agyProduct(%q) = %q, want %q", tc.path, got, tc.want)
 		}
 	}
-	hi := cliPayload(t)
-	for _, p := range []string{string(hi.TranscriptPath), string(hi.ArtifactDirectoryPath)} {
-		if got := agyProduct(p); got != "cli" {
-			t.Errorf("recorded CLI path %q = %q, want cli", p, got)
+	recorded := []struct {
+		file, product string
+		multi         bool
+	}{
+		{"session-start-cli.json", "cli", false},
+		{"session-start-desktop.json", "desktop", true},
+		{"session-start-ide-no-folder.json", "desktop", true},
+	}
+	for _, rc := range recorded {
+		hi := agyPayload(t, rc.file)
+		for _, p := range []string{string(hi.TranscriptPath), string(hi.ArtifactDirectoryPath)} {
+			if got := agyProduct(p); got != rc.product {
+				t.Errorf("%s: path %q = %q, want %s", rc.file, p, got, rc.product)
+			}
+		}
+		if got := agyMultiConversation(hi); got != rc.multi {
+			t.Errorf("%s: agyMultiConversation = %v, want %v", rc.file, got, rc.multi)
 		}
 	}
 }

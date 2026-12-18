@@ -1,0 +1,13 @@
+{
+  "artifactDirectoryPath": "/Users/u/.gemini/antigravity/brain/00000000-0000-4000-8000-000000000001",
+  "conversationId": "00000000-0000-4000-8000-000000000001",
+  "cwd": "/w",
+  "hookEventName": "SessionStart",
+  "lastUserInput": "x",
+  "modelName": "gemini-4-neon-high",
+  "rootConversationId": "00000000-0000-4000-8000-000000000001",
+  "transcriptPath": "/Users/u/.gemini/antigravity/brain/00000000-0000-4000-8000-000000000001/.system_generated/logs/transcript_full.jsonl",
+  "workspacePaths": [
+    "/w"
+  ]
+}

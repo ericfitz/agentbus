@@ -224,14 +224,21 @@ resolution.
 Install the Linux build matching the guest (arm64 on an ARM guest) inside
 WSL per docs/install.md, then `agentbus version`.
 
-- [ ] In WSL: `findmnt -T /mnt/c -o FSTYPE` reports `9p` (or `drvfs`);
-      record the value here: ______.
+- [x] In WSL: `findmnt -T /mnt/c -o FSTYPE` reports `9p` (or `drvfs`);
+      record the value here: `9p`.
+      Passed 2026-12-18 (physical Windows 10 PC, amd64, WSL2
+      Ubuntu; native agentbus 1.26.0 from winget, WSL agentbus 1.27.0 from
+      install.sh).
 
   ```bash
   findmnt -n -T /mnt/c -o FSTYPE     # expect 9p (drvfs on older WSL builds)
   ```
-- [ ] In WSL: `AGENTBUS_DATA_DIR=/mnt/c/Users/<you>/agentbus-test agentbus status`
+- [x] In WSL: `AGENTBUS_DATA_DIR=/mnt/c/Users/<you>/agentbus-test agentbus status`
       refuses with the boundary error naming the filesystem.
+      Passed 2026-12-18 (physical Windows 10 PC, amd64, WSL2
+      Ubuntu; native agentbus 1.26.0 from winget, WSL agentbus 1.27.0 from
+      install.sh): "is on 9p (a Windows drive mounted in WSL)", exit 1; the
+      `$HOME/agentbus-test` control exited 0.
 
   ```bash
   WINUSER="$(cmd.exe /c 'echo %USERNAME%' 2>/dev/null | tr -d '\r')"
@@ -245,8 +252,12 @@ WSL per docs/install.md, then `agentbus version`.
   Control, which must exit 0 and print a `data:` line:
   `AGENTBUS_DATA_DIR=$HOME/agentbus-test agentbus status; echo "exit $?"`.
   Clean up: `rmdir "/mnt/c/Users/$WINUSER/agentbus-test"; rm -rf ~/agentbus-test`.
-- [ ] Native Windows: `$env:AGENTBUS_DATA_DIR='\\wsl.localhost\<distro>\home\<you>\agentbus-test'; agentbus status`
+- [x] Native Windows: `$env:AGENTBUS_DATA_DIR='\\wsl.localhost\<distro>\home\<you>\agentbus-test'; agentbus status`
       refuses with the boundary error.
+      Passed 2026-12-18 (physical Windows 10 PC, amd64, WSL2
+      Ubuntu; native agentbus 1.26.0 from winget, WSL agentbus 1.27.0 from
+      install.sh): "is on a WSL distribution's filesystem", exit 1; the
+      `$env:TEMP\agentbus-test` control exited 0.
 
   ```powershell
   wsl -l -q                                   # the distro name
@@ -262,9 +273,13 @@ WSL per docs/install.md, then `agentbus version`.
   `\\wsl$\<distro>\...` is refused the same way. Control:
   `$env:AGENTBUS_DATA_DIR = "$env:TEMP\agentbus-test"; agentbus status`
   exits 0.
-- [ ] Native Windows, a drive mapped to `\\wsl.localhost\<distro>` (`net use
+- [x] Native Windows, a drive mapped to `\\wsl.localhost\<distro>` (`net use
       W: \\wsl.localhost\<distro>`): `$env:AGENTBUS_DATA_DIR='W:\home\<you>\agentbus-test'; agentbus status`
       refuses.
+      Passed 2026-12-18 (physical Windows 10 PC, amd64, WSL2
+      Ubuntu; native agentbus 1.26.0 from winget, WSL agentbus 1.27.0 from
+      install.sh): "is on drive W:, mapped to \\wsl.localhost\Ubuntu (a WSL
+      distribution's filesystem)", exit 1.
 
   ```powershell
   net use W: \\wsl.localhost\<distro>

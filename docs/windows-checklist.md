@@ -145,11 +145,18 @@ Passed 2026-10-20 (Eric, Windows 11 ARM VM).
   (`config.DefaultTUIName`), or `human` if the lookup fails. A
   `.local\agentbus.json` in the home folder overrides the name, and then
   this check does not apply.
-- [ ] Sleep and wake (ADR 0023; Windows wake detection is unit-tested
+- [x] Sleep and wake (ADR 0023; Windows wake detection is unit-tested
       only): a Claude Code session claims a task, Windows itself sleeps
       (Start, Power, Sleep; not a VM suspend) for over a minute, and after
       the wake the task is still claimed and `agentbus status` shows the
       same names.
+      Passed 2026-12-18 (physical Windows 10 PC, amd64, agentbus 1.26.0 from
+      winget, Claude Code 2.1.352): slept 5 min 40 s (Power-Troubleshooter
+      event 1, 00:07:53 to 00:13:33 local). After the wake `sessions (1):`
+      still listed `winsleep-test`, the same MCP server (pid 6300) held the
+      maintenance lease, task 1 in `tasks/winsleep` was still `in_progress`
+      owned by `winsleep-test`, and the session's `agentbus wait` was still
+      running.
 
   1. In a registered session, create `tasks/winsleep` (`create_channel`),
      add one task and claim it (`task_claim`). Keep the session running:

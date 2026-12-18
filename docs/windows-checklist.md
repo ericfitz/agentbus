@@ -276,11 +276,14 @@ WSL per docs/install.md, then `agentbus version`.
 
 ## Packaging
 
-- [ ] `scoop bucket add ericfitz https://github.com/ericfitz/scoop-bucket && scoop install agentbus`
+- [x] `scoop bucket add ericfitz https://github.com/ericfitz/scoop-bucket && scoop install agentbus`
       installs; `scoop update agentbus` after stopping sessions upgrades.
       2026-11-30 (Windows 11 ARM VM): the install half passed (1.23.1, arm64
-      zip, hash OK, `agentbus version` exit 0, `scoop uninstall` clean). The
-      update half waits for a newer release.
+      zip, hash OK, `agentbus version` exit 0, `scoop uninstall` clean).
+      Passed 2026-12-17 (Windows 11 ARM VM, no winget copy installed): 1.26.0
+      installed from the bucket, then `scoop update agentbus` went 1.26.0 to
+      1.27.0 (arm64 zip, hash OK); `agentbus version` printed 1.27.0, and
+      `Get-Command agentbus -All` listed only the Scoop shim.
 
   ```powershell
   scoop bucket add ericfitz https://github.com/ericfitz/scoop-bucket
@@ -292,6 +295,26 @@ WSL per docs/install.md, then `agentbus version`.
   scoop update; scoop update agentbus
   agentbus version
   ```
+
+  To test the update without waiting for a release, install the previous
+  version from the bucket by checking out its manifest in the local bucket
+  clone, and restore the manifest before updating. Do not use
+  `scoop install agentbus@<version>`: that installs from a generated
+  manifest, and `scoop update` then compares against that same manifest and
+  reports the old version as the latest.
+
+  ```powershell
+  $b = "$env:USERPROFILE\scoop\buckets\ericfitz"
+  git -C $b log --oneline -3 -- bucket/agentbus.json   # pick the previous release's commit
+  git -C $b checkout <commit> -- bucket/agentbus.json
+  scoop install ericfitz/agentbus; agentbus version    # the previous release
+  git -C $b checkout HEAD -- bucket/agentbus.json      # restore before any `scoop update`
+  scoop update agentbus; agentbus version              # the latest release
+  git -C $b status --short                             # expect nothing
+  ```
+
+  If a winget copy is also installed, `agentbus version` runs whichever is
+  first on PATH: check `Get-Command agentbus -All` or uninstall one first.
 
   The manifest (`release/agentbus.scoop.json.tmpl`, published as
   `bucket/agentbus.json`) has `bin: agentbus.exe` and 64bit and arm64 URLs,

@@ -56,5 +56,4 @@ Rejected: never auto-delete (A), keep the rule with a longer grace (C), keep as 
 ## Docs
 
 ADR 0013: a new amendment recording the human decision (B) and the agent's calls (B1, 7 days, the
-shortcut), replacing the "awaits confirmation" paragraph's open status. install.md where it describes
-the reaper. Release notes for 1.27.0.
+shortcut), replacing the "awaits confirmation" paragraph's open status. Release notes for 1.27.0 (install.md does not describe the reaper).

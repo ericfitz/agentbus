@@ -327,7 +327,10 @@ each replaces an older plain entry), an `agentbus
 unpark` UserPromptSubmit hook (ADR 0025; for Codex `agentbus unpark -format codex`, which
 replaces the plain entry), and (Claude Code only) an `agentbus
 subagent-hook` SubagentStart hook (backing the file up to `.bak` first), and
-installs the `using-agentbus` skill. Hook and skill paths:
+installs the `using-agentbus` skill (`SKILL.md` and its `references/` files
+beside it). The skill, prompt, command and rule files are agentbus's own:
+install rewrites them without a backup and deletes a `.bak` an older
+install left beside one. Hook and skill paths:
 
 | Harness | Hooks | Skill |
 |---------|-------|-------|
@@ -429,14 +432,15 @@ For each harness it removes:
   handlers in `~/.gemini/config/hooks.json` whose command exactly equals one
   `install` writes, keeps every other handler and key, and never deletes
   `~/.gemini/config` or `~/.gemini`;
-- the skill, prompt, command and rule files that `agentbus install` wrote;
+- the skill, prompt, command and rule files that `agentbus install` wrote,
+  and any `.bak` an older install left beside them;
 - the directories those deletions leave empty, but never a directory directly
   under your home directory.
 
 Without `--purge` it leaves alone the bus database and key, the config file,
-every repository's `.local/` and running processes. It never deletes a `.bak` file; each hook
-file it edits is backed up to `<file>.bak` first, which replaces any older
-backup.
+every repository's `.local/` and running processes. It never deletes a hook
+file's `.bak`; each hook file it edits is backed up to `<file>.bak` first,
+which replaces any older backup.
 Restart the harness afterwards.
 
 `--purge` also deletes the config file and the bus data directory (every

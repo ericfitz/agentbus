@@ -2,6 +2,10 @@ Claude Code:
   registered the agentbus MCP server via claude mcp add -s user agentbus -- agentbus mcp
 wrote ~/.claude/settings.json
 wrote ~/.claude/skills/using-agentbus/SKILL.md
+wrote ~/.claude/skills/using-agentbus/references/codex.md
+wrote ~/.claude/skills/using-agentbus/references/tag-vocabulary.md
+wrote ~/.claude/skills/using-agentbus/references/task-example.md
+wrote ~/.claude/skills/using-agentbus/references/upgrades.md
 done: restart the harness, then run agentbus config inside each repository
 --- calls
 claude mcp remove -s user agentbus
@@ -9,4 +13,8 @@ claude mcp add -s user agentbus -- agentbus mcp
 --- files
 .claude.json 695cad175cf0
 .claude/settings.json 0dba17cac15b
-.claude/skills/using-agentbus/SKILL.md 5c67ade5625d
+.claude/skills/using-agentbus/SKILL.md 17ef04aa3209
+.claude/skills/using-agentbus/references/codex.md 3ad7ce114387
+.claude/skills/using-agentbus/references/tag-vocabulary.md 1945949b3cc8
+.claude/skills/using-agentbus/references/task-example.md a304dcbc2423
+.claude/skills/using-agentbus/references/upgrades.md 83adf11585d6

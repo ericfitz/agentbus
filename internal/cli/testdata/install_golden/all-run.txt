@@ -2,23 +2,39 @@ Claude Code:
   registered the agentbus MCP server via claude mcp add -s user agentbus -- agentbus mcp
 wrote ~/.claude/settings.json
 wrote ~/.claude/skills/using-agentbus/SKILL.md
+wrote ~/.claude/skills/using-agentbus/references/codex.md
+wrote ~/.claude/skills/using-agentbus/references/tag-vocabulary.md
+wrote ~/.claude/skills/using-agentbus/references/task-example.md
+wrote ~/.claude/skills/using-agentbus/references/upgrades.md
 Codex:
   registered the agentbus MCP server via codex mcp add agentbus -- agentbus mcp
 updated ~/.codex/config.toml (backup at ~/.codex/config.toml.bak)
 wrote ~/.codex/hooks.json
 wrote ~/.codex/prompts/agentbus.md
 wrote ~/.agents/skills/using-agentbus/SKILL.md
+wrote ~/.agents/skills/using-agentbus/references/codex.md
+wrote ~/.agents/skills/using-agentbus/references/tag-vocabulary.md
+wrote ~/.agents/skills/using-agentbus/references/task-example.md
+wrote ~/.agents/skills/using-agentbus/references/upgrades.md
   Codex asks you to trust the SessionStart, Stop and UserPromptSubmit hooks the first time they run; accept them. Codex asks again when a hook command changes (the Stop and UserPromptSubmit commands carry -format codex since 1.27.0) and skips an untrusted hook until you do
 Grok Build:
   registered the agentbus MCP server via grok mcp add --scope user agentbus -- agentbus mcp
 wrote ~/.grok/hooks/agentbus.json
-wrote ~/.grok/skills/using-agentbus/SKILL.md
 wrote ~/.grok/commands/agentbus.md
 wrote ~/.grok/rules/agentbus.md
+wrote ~/.grok/skills/using-agentbus/SKILL.md
+wrote ~/.grok/skills/using-agentbus/references/codex.md
+wrote ~/.grok/skills/using-agentbus/references/tag-vocabulary.md
+wrote ~/.grok/skills/using-agentbus/references/task-example.md
+wrote ~/.grok/skills/using-agentbus/references/upgrades.md
 Antigravity:
   registered the agentbus MCP server via agy mcp add agentbus -- agentbus mcp
 wrote ~/.gemini/config/hooks.json
 wrote ~/.gemini/config/skills/using-agentbus/SKILL.md
+wrote ~/.gemini/config/skills/using-agentbus/references/codex.md
+wrote ~/.gemini/config/skills/using-agentbus/references/tag-vocabulary.md
+wrote ~/.gemini/config/skills/using-agentbus/references/task-example.md
+wrote ~/.gemini/config/skills/using-agentbus/references/upgrades.md
   Antigravity's terminal sandbox settings are left untouched (MCP tools and all hooks run outside the sandbox). For optional shell commands (agentbus wait/park/config) under the sandbox, approve BypassSandbox when prompted or allow ~/.config/agentbus and ~/.local/share/agentbus in ~/.gemini/antigravity-cli/settings.json (see docs/install.md).
 done: restart the harness, then run agentbus config inside each repository
 --- calls
@@ -31,19 +47,35 @@ grok mcp add --scope user agentbus -- agentbus mcp
 agy mcp remove agentbus
 agy mcp add agentbus -- agentbus mcp
 --- files
-.agents/skills/using-agentbus/SKILL.md 5c67ade5625d
+.agents/skills/using-agentbus/SKILL.md 17ef04aa3209
+.agents/skills/using-agentbus/references/codex.md 3ad7ce114387
+.agents/skills/using-agentbus/references/tag-vocabulary.md 1945949b3cc8
+.agents/skills/using-agentbus/references/task-example.md a304dcbc2423
+.agents/skills/using-agentbus/references/upgrades.md 83adf11585d6
 .claude.json 695cad175cf0
 .claude/settings.json 0dba17cac15b
-.claude/skills/using-agentbus/SKILL.md 5c67ade5625d
+.claude/skills/using-agentbus/SKILL.md 17ef04aa3209
+.claude/skills/using-agentbus/references/codex.md 3ad7ce114387
+.claude/skills/using-agentbus/references/tag-vocabulary.md 1945949b3cc8
+.claude/skills/using-agentbus/references/task-example.md a304dcbc2423
+.claude/skills/using-agentbus/references/upgrades.md 83adf11585d6
 .codex/config.toml dbc67e010973
 .codex/config.toml.bak 97d1bb60bb7a
 .codex/hooks.json 3091ad1e16b7
 .codex/prompts/agentbus.md eb93fd9c1518
 .gemini/config/hooks.json fa055d104b63
 .gemini/config/mcp_config.json 96faed0be941
-.gemini/config/skills/using-agentbus/SKILL.md 5c67ade5625d
+.gemini/config/skills/using-agentbus/SKILL.md 17ef04aa3209
+.gemini/config/skills/using-agentbus/references/codex.md 3ad7ce114387
+.gemini/config/skills/using-agentbus/references/tag-vocabulary.md 1945949b3cc8
+.gemini/config/skills/using-agentbus/references/task-example.md a304dcbc2423
+.gemini/config/skills/using-agentbus/references/upgrades.md 83adf11585d6
 .grok/commands/agentbus.md eb93fd9c1518
 .grok/config.toml 657568740f66
 .grok/hooks/agentbus.json f92df386a73b
-.grok/rules/agentbus.md d53c46fbc18a
-.grok/skills/using-agentbus/SKILL.md 5c67ade5625d
+.grok/rules/agentbus.md f5a3333d5b2b
+.grok/skills/using-agentbus/SKILL.md 17ef04aa3209
+.grok/skills/using-agentbus/references/codex.md 3ad7ce114387
+.grok/skills/using-agentbus/references/tag-vocabulary.md 1945949b3cc8
+.grok/skills/using-agentbus/references/task-example.md a304dcbc2423
+.grok/skills/using-agentbus/references/upgrades.md 83adf11585d6

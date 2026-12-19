@@ -74,7 +74,7 @@ var harnesses = []harness{
 			{"UserPromptSubmit", unparkHookCommand, "", nil},
 			{"SubagentStart", subagentHookCommand, "", nil},
 		},
-		files: []fileSpec{{".claude/" + skillPath, skillMD}},
+		files: skillFiles(".claude/"),
 	},
 	{
 		name: "codex", title: "Codex", dirs: []string{".codex"},
@@ -96,12 +96,11 @@ var harnesses = []harness{
 			{"Stop", stopHookCodexCommand, "", []string{stopHookCommand}},
 			{"UserPromptSubmit", unparkHookCodexCommand, "", []string{unparkHookCommand}},
 		},
-		files: []fileSpec{
+		files: append([]fileSpec{
 			// Codex does not surface MCP prompts (openai/codex issue 5059), so the
 			// in-session command is a custom prompt file (/prompts:agentbus).
 			{".codex/prompts/agentbus.md", []byte(codexPrompt)},
-			{".agents/" + skillPath, skillMD},
-		},
+		}, skillFiles(".agents/")...),
 		notes: []string{"Codex asks you to trust the SessionStart, Stop and UserPromptSubmit hooks the first time they run; accept them. Codex asks again when a hook command changes (the Stop and UserPromptSubmit commands carry -format codex since 1.27.0) and skips an untrusted hook until you do"},
 	},
 	{
@@ -123,11 +122,10 @@ var harnesses = []harness{
 			{"Stop", stopHookCommand, "", nil},
 			{"UserPromptSubmit", unparkHookCommand, "", nil},
 		},
-		files: []fileSpec{
-			{".grok/" + skillPath, skillMD},
+		files: append([]fileSpec{
 			{".grok/commands/agentbus.md", []byte(codexPrompt)},
 			{".grok/rules/agentbus.md", []byte(grokRule)},
-		},
+		}, skillFiles(".grok/")...),
 	},
 	{
 		name: "antigravity", title: "Antigravity",
@@ -148,9 +146,7 @@ var harnesses = []harness{
 			{"PreInvocation", "agentbus unpark -format antigravity", "", nil},
 			{"Stop", "agentbus stop-hook -format antigravity", "", nil},
 		},
-		files: []fileSpec{
-			{".gemini/config/" + skillPath, skillMD},
-		},
+		files: skillFiles(".gemini/config/"),
 		notes: []string{
 			"Antigravity's terminal sandbox settings are left untouched (MCP tools and all hooks run outside the sandbox). For optional shell commands (agentbus wait/park/config) under the sandbox, approve BypassSandbox when prompted or allow ~/.config/agentbus and ~/.local/share/agentbus in ~/.gemini/antigravity-cli/settings.json (see docs/install.md).",
 		},
@@ -232,7 +228,7 @@ func (in *initer) install(h harness) error {
 		return err
 	}
 	for _, f := range h.files {
-		if err := in.write(in.home(f.path), f.content); err != nil {
+		if err := in.writeOwned(in.home(f.path), f.content); err != nil {
 			return err
 		}
 	}

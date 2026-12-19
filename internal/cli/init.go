@@ -2,11 +2,12 @@ package cli
 
 import (
 	"bytes"
-	_ "embed"
+	"embed"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"log/slog"
 	"os"
 	"os/exec"
@@ -50,7 +51,8 @@ const codexPrompt = "# Agentbus\n\nThe user asked for: agentbus $ARGUMENTS\n\n" 
 const grokRule = "# Agentbus\n\n" +
 	"At the start of a session, run `agentbus identity` and follow its output.\n" +
 	"Register with the name it prints, and pass the returned \"as\" on every\n" +
-	"later Agentbus call. The using-agentbus skill is the full protocol. If\n" +
+	"later Agentbus call. Its output is the protocol; the using-agentbus skill\n" +
+	"has the detail behind it. If\n" +
 	"the command reports that the MCP server is not configured, tell the user\n" +
 	"to run `agentbus install` and restart Grok.\n"
 
@@ -74,17 +76,46 @@ const (
 	subagentHookCommand = "agentbus subagent-hook"
 )
 
-// skillMD is the using-agentbus skill, installed by `agentbus install` into
-// each harness's personal skills directory so it ships with the binary it
-// describes: ~/.claude/skills for Claude Code, ~/.agents/skills for Codex
-// (also read by Copilot CLI, Gemini CLI, and Grok), and ~/.grok/skills for
-// Grok Build.
+// skillFS is the using-agentbus skill (SKILL.md and its reference files),
+// installed by `agentbus install` into each harness's personal skills
+// directory so it ships with the binary it describes: ~/.claude/skills for
+// Claude Code, ~/.agents/skills for Codex (also read by Copilot CLI, Gemini
+// CLI, and Grok), ~/.grok/skills for Grok Build, and ~/.gemini/config/skills
+// for Antigravity.
 //
-//go:embed skills/using-agentbus/SKILL.md
-var skillMD []byte
+//go:embed skills/using-agentbus
+var skillFS embed.FS
 
-// skillPath is where the skill goes under a skills directory.
-var skillPath = "skills/using-agentbus/SKILL.md" // slash-separated, like the table paths
+// skillPath is the skill's entry file, slash-separated like the table paths.
+const skillPath = "skills/using-agentbus/SKILL.md"
+
+// skillMD is the skill's entry file.
+var skillMD = mustReadSkill(skillPath)
+
+func mustReadSkill(name string) []byte {
+	b, err := skillFS.ReadFile(name)
+	if err != nil {
+		panic(err)
+	}
+	return b
+}
+
+// skillFiles returns every file of the skill, installed under root (such as
+// ".claude/"), in lexical order.
+func skillFiles(root string) []fileSpec {
+	var out []fileSpec
+	err := fs.WalkDir(skillFS, "skills", func(p string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
+			return err
+		}
+		out = append(out, fileSpec{root + p, mustReadSkill(p)})
+		return nil
+	})
+	if err != nil {
+		panic(err)
+	}
+	return out
+}
 
 // InitOptions configures Install and Config. Zero values mean "detect".
 type InitOptions struct {
@@ -235,6 +266,31 @@ func (in *initer) say(format string, a ...any) { _, _ = fmt.Fprintf(in.out, form
 // A file that already holds data is left untouched: harnesses such as Codex
 // ask the user to re-trust hooks whenever their config files are rewritten.
 func (in *initer) write(path string, data []byte) error {
+	return in.writeFile(path, data, true)
+}
+
+// writeOwned writes a file agentbus owns outright (the skill, prompt and rule
+// files): install regenerates it, so it gets no backup, and a backup an
+// older install left beside it is removed.
+func (in *initer) writeOwned(path string, data []byte) error {
+	if err := in.writeFile(path, data, false); err != nil {
+		return err
+	}
+	return in.removeStaleBackup(path)
+}
+
+// removeStaleBackup deletes path's .bak, if any.
+func (in *initer) removeStaleBackup(path string) error {
+	if _, err := os.Lstat(path + ".bak"); err != nil {
+		if os.IsNotExist(err) {
+			return nil
+		}
+		return err
+	}
+	return in.remove(path + ".bak")
+}
+
+func (in *initer) writeFile(path string, data []byte, backup bool) error {
 	_, statErr := os.Stat(path)
 	exists := statErr == nil
 	if exists {
@@ -244,14 +300,16 @@ func (in *initer) write(path string, data []byte) error {
 		}
 	}
 	if in.DryRun {
-		if exists {
+		if exists && !backup {
+			in.say("would update %s", path)
+		} else if exists {
 			in.say("would update %s (backup at %s.bak)", path, path)
 		} else {
 			in.say("would write %s", path)
 		}
 		return nil
 	}
-	if exists {
+	if exists && backup {
 		old, err := os.ReadFile(path)
 		if err != nil {
 			return err
@@ -266,7 +324,9 @@ func (in *initer) write(path string, data []byte) error {
 	if err := os.WriteFile(path, data, 0o644); err != nil {
 		return err
 	}
-	if exists {
+	if exists && !backup {
+		in.say("updated %s", path)
+	} else if exists {
 		in.say("updated %s (backup at %s.bak)", path, path)
 	} else {
 		in.say("wrote %s", path)

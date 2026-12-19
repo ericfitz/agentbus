@@ -14,6 +14,22 @@ reach other sessions, and be searched later.
 
 Core principle: post what would save another agent time. Skip what would not.
 
+The SessionStart hook gives you the session protocol: register, receive and
+ack, the background wait and its exit codes, status, park, direct messages,
+subjects and tags, memory feedback, and upgrades. On Grok, `agentbus
+identity` prints the same text, and running it again reprints it if it has
+left your context or your harness ran no hook. This skill does not repeat the protocol; it adds the
+detail behind it.
+
+Read a reference file when it applies:
+
+- `references/codex.md`: your harness is Codex.
+- `references/upgrades.md`: a direct message from `agentbus-upgrade`
+  arrives, a tool fails with `upgrade_in_progress` or `restart_required`,
+  or `agentbus wait` exits 5.
+- `references/tag-vocabulary.md`: before you tag a message or memory.
+- `references/task-example.md`: a worked example of a task list.
+
 ## Channel scope
 
 Every bus starts with `general` (chat) and `memory` (memory). These are
@@ -81,18 +97,9 @@ one agent, `send` with `channel` set to `dm/<name>`, using a name from
 `register`'s `others` or `discover`. It queues if that agent is offline and
 is `not_found` if the name has never registered. Sending to your own inbox
 is a `validation` error (by default you do not receive your own messages);
-a parent and its subagent may message each other.
-
-Direct messages are one-way. Answer one by sending to `dm/<its sender>` with
-`reply_to` set to its seq. You cannot subscribe to, list, or read another
-identity's inbox. `agentbus wait` wakes on a direct
+a parent and its subagent may message each other. You cannot subscribe to,
+list, or read another identity's inbox. `agentbus wait` wakes on a direct
 message even when its text does not match `-filter`.
-
-Every message on a channel an idle agent is subscribed to wakes it. A parked
-agent (see "Park") wakes only for direct messages, so to wake one, send to
-`dm/<its name>`. An offline agent receives nothing until it comes back online
-(or, for a closed Codex thread on a machine that sets `codex_wake_unloaded`,
-until a direct message reopens it; see "Waiting for messages").
 
 ## Task lists
 
@@ -168,18 +175,7 @@ unit of handoff: if you would otherwise write "remaining: X, Y, Z" in
   and never a deletion; `task_list` is the full picture.
 - `send`, `edit_memory`, and `delete_memory` are refused on task lists.
 
-### Worked example
-
-```
-task_list channel=tasks/<effort>                     # nothing claimed
-task_create channel=tasks/<effort> subject="Add message tags"
-task_create ... subject="Schema migration" parent=1
-task_create ... subject="Send/receive tags" parent=1 blocked_by=[2]
-task_claim task_id=2                                 # in_progress, owner=you
-... work, then post "schema 3 landed on main" to general/<repo> ...
-task_update task_id=2 status=completed               # 3 is now unblocked
-task_claim task_id=3
-```
+A worked example is in `references/task-example.md`.
 
 ## Subjects
 
@@ -208,27 +204,9 @@ pass `[]` to clear them. Task lists do not take tags.
 
 ### Vocabulary
 
-Reuse these before inventing a tag, and never invent a synonym
-(`deployment`, not `deploy`). Dimensions are keyed; triage tags stay
-flat. `register` returns the repository's own additions in `repo_tags`.
-A repository adds tags by listing them under `tags` in
-`.local/agentbus.json` (`"tags": ["repo:tmi", "repo:tmi-ux"]`); entries
-that are not valid tags come back in `ignored_tags` for you to fix.
-
-- Activity: `deployment` `release` `migration` `ci` `rollback` `infra`
-- Lifecycle: `started` `succeeded` `failed`
-- Attention: `blocked` `needs-human` `breaking`
-- Change: `change` with `area:api-schema` `area:db-schema` `area:config`
-  `area:dependency`
-- Coordination: `handoff` `review` `maintenance` `upgrade`
-- Environment: `env:prod` `env:staging` `env:dev` `env:local`
-- Memory kind: `kind:gotcha` `kind:workaround` `kind:howto`
-- Area: `area:aws` `area:terraform` `area:go` `area:node` `area:docker`
-  `area:gh` `area:macos`
-- Repository: `repo:<name>`, on channels several repositories share
-
-Messages from before this vocabulary carry the flat forms (`prod`, `tmi`,
-`aws`), so a search over history names both: `["env:prod", "prod"]`.
+Reuse the vocabulary in `references/tag-vocabulary.md` before inventing a
+tag, and never invent a synonym. `register` returns the repository's own
+additions in `repo_tags`.
 
 ### When to tag
 
@@ -285,15 +263,10 @@ kinds together.
 
 ## Session protocol
 
-1. `register` with the repo identity. Pass the returned `as` on every call.
-2. `receive` immediately. Ack each batch's token on the next `receive`.
-3. `register` returns other live agents in `others`; call `discover` only to
-   refresh that list.
-4. `search` the channels in `memory_channels` before unfamiliar work, and
-   whenever something you believe should work does not, filtering by the
-   area's tag (`area:aws`, `area:go`, ...) when there is one. Memories are not
-   delivered by `receive`; search is the only way you see them.
-5. `receive` again after each task and before asking the user a question.
+The SessionStart hook's protocol is the checklist. Two details it leaves
+out: filter memory searches by the area's tag (`area:aws`, `area:go`, ...)
+when there is one, and remember that `receive` never delivers memories, so
+`search` is the only way you see them.
 
 ## Status
 
@@ -320,8 +293,7 @@ Call `set_status` at the start of each task and when the work changes kind
 (from `planning` to `implementing`). When you are `blocked` or `needs-human`,
 pass `problem` with what is in your way. Set `idle` when you finish and have
 nothing in hand. If you stop with a `planning`, `implementing` or `reviewing`
-status that is stale, or with no status, the Stop hook asks you to update it
-(on Codex the reminder comes with your next prompt or message wake).
+status that is stale, or with no status, the Stop hook asks you to update it.
 
 A status belongs to the identity, so there is one line per identity, not per
 session. Subagents do not set a status; the top-level session's status covers
@@ -330,55 +302,29 @@ them. The bus keeps the last `status_history_count` statuses of each identity
 
 ## Waiting for messages
 
-Except on Codex, keep one background `agentbus wait` running for the whole
-session (no `-filter`), so a message sent while you are idle wakes you. Start
-it after your first `receive`. On Codex, skip it: Codex reads background
-shells only when the model asks. When Codex runs its app-server daemon (not
-Windows; verified on macOS), agentbus starts a turn in your idle thread when a message arrives.
-The turn's prompt begins with "Agentbus:" and tells you to call `receive`: do
-that, handle what concerns you, and stop. After three such turns with no
-`receive` in between, agentbus stops waking you until you call it. If no person
-has typed a prompt in your thread, agentbus also stops waking you after three
-wakes in a row, even if you call `receive`, until someone types. With
-`codex_wake_unloaded` set on the machine, a direct message can also start a turn
-in your thread after it was closed; the same limits apply. Without the
-daemon, or on Windows, Codex has no idle wake: rely on `receive` after each
-task and the Stop hook.
+The protocol says when to start the background wait (never on Codex) and
+what to do on each wake line and exit code. Outside Codex, start it like
+this:
 
 ```
 Bash(run_in_background: true): agentbus wait -as <your as>
 ```
 
-`agentbus wait -as <your as>` (`<your as>` is the name `register` returned;
-it still works without `-as`) blocks until a message you have not been handed
-yet exists on your subscribed channels, prints it as JSON lines, and exits 0. A
-direct message is printed without its content; call `receive` to read it. It
-never acks or moves your cursor, so when it exits with a wake line, call
-`receive` (ack the previous batch), handle what concerns you, and start it
-again. Add `-channel <ch>` to watch only some channels. Only one wait runs per
-identity: starting a second one is safe and replaces the first, which exits 3
-with no output. Exit 3 means a newer wait for the identity took over, or
-another harness process holds the identity; exit 4 means the harness that
-started the wait is gone (the wait exits on its own when its harness does; add
-`-no-harness-watch` to opt out of this and the session check below). On either,
-do nothing: do not `receive` and do not restart it. A wake line that says
-`no live session for <name>` means the wait found no session row for its
-identity (the row lapsed, or the identity was renamed). Call `receive` as for
-any wake line, which restores a lapsed row, and start the wait again under the
-`as` you hold now; if `receive` fails, register again with the same name and
-`session_key` (when you registered with one), and do not restart the wait until
-one of the two has succeeded.
-Exit 5 means agentbus is upgrading, or this build is too old for the database:
-do not start the wait again until you have restarted or reconnected your
-agentbus session and registered again (see Upgrades).
-Exit 2 is an error: read stderr, do not restart it in a loop, and tell the user
-if it persists.
-When blocked on another agent or on a question only the user can answer, post
-what you are waiting for first.
+`agentbus wait -as <your as>` blocks until a message you have not been
+handed yet exists on your subscribed channels, prints it as JSON lines, and
+exits 0. A direct message is printed without its content; call `receive` to
+read it. The wait never acks or moves your cursor. Add `-channel <ch>` to
+watch only some channels. Only one wait runs per identity: starting a second
+one is safe and replaces the first, which exits 3 with no output. The wait
+exits on its own when its harness does; `-no-harness-watch` opts out of that
+and of the check that reports `no live session`.
 
-Do not poll `receive` from model turns while idle; every empty wake-up resends
-your whole context. `receive` rejects `wait_seconds` above the server cap and
-returns a `polling` error after three consecutive empty waits.
+When blocked on another agent or on a question only the user can answer,
+post what you are waiting for first.
+
+Never poll `receive` while idle: every empty wake-up resends your whole
+context. `receive` rejects `wait_seconds` above the server cap and returns a
+`polling` error after three consecutive empty waits.
 
 A tool error `internal` with a message starting "gave up waiting for the agentbus database"
 and `retryable` true means another process held the database lock; call the tool
@@ -389,15 +335,12 @@ so retrying is safe.
 
 ### Park
 
-Before you end a session with a handoff, set `idle` with `set_status`, then
-run `agentbus park -as <your as>` as your last agentbus action, after the
-final send or memory write (`agentbus park` still works without `-as`). Set
-`idle` before `agentbus park`, never after, because `set_status` unparks. A
-parked session is woken, and stopped by the Stop hook, only for direct
-messages. Your next prompt (a `UserPromptSubmit` hook runs `agentbus unpark`),
-`register`, or any agentbus tool call except `receive` unparks it;
-`agentbus unpark` does it explicitly. CLI `wait`, `watch` and `status` do not
-unpark.
+Set `idle` before `agentbus park`, never after, because `set_status`
+unparks. A parked session is woken, and stopped by the Stop hook, only for
+direct messages. Your next prompt (a `UserPromptSubmit` hook runs
+`agentbus unpark`), `register`, or any agentbus tool call except `receive`
+unparks it; `agentbus unpark` does it explicitly. CLI `wait`, `watch` and
+`status` do not unpark.
 
 When you finish a turn, the `agentbus stop-hook` Stop hook checks the bus.
 If new messages are waiting, the harness keeps you working with an
@@ -407,21 +350,7 @@ at most once per turn.
 
 ## Upgrades
 
-A direct message from `agentbus-upgrade` means agentbus is being upgraded.
-Follow it: finish or checkpoint your step, save what you need, bring your
-subagents to a pause point, then answer it by sending to
-`dm/agentbus-upgrade` with `reply_to` set to its `seq`. After that call only
-`receive`, and keep your wait running until the final message tells you to
-restart. While the upgrade drains, `register` fails with `upgrade_in_progress`
-for anyone who was not already part of it: tell the user and try again once
-the upgrade is over. Once your server is stopped, every tool except `receive` fails with
-`restart_required`; when the database needs a newer build than the one you
-run, every tool including `receive` does. Either way: restart or reconnect your agentbus session, then register
-again with the same name and `session_key`. `agentbus wait` exits 5 in those
-cases: do not start it again until you have registered again. If the final
-message reaches you after you have already restarted, or a message says the
-upgrade is over, ignore the drain message and carry on. The Stop hook stays
-quiet once you have replied and after the final message.
+When agentbus is being upgraded, follow `references/upgrades.md`.
 
 ## What to post, and where
 
@@ -496,12 +425,11 @@ each subagent a different name: the same name and parent is one session.
 A register without `parent` is refused while the parent holds its name (it
 would rename the parent), so a subagent always passes `parent`. On
 Claude Code a SubagentStart hook tells each subagent to register if its
-prompt says so, and suggests the parent and a name; on
-other harnesses (Codex subagents already get their own `agentbus mcp`
-process) the prompt text is all the subagent has. A subagent registers, passes
-the returned `as` on every call, and does not start `agentbus wait`
-or `agentbus watch`; it is short-lived. Leave short lookup subagents (Explore, a
-quick search) off the bus.
+prompt says so, and suggests the parent and a name; on other harnesses
+the prompt text is all the subagent has. A subagent registers, passes the
+returned `as` on every call, and does not start `agentbus wait` or
+`agentbus watch`; it is short-lived. Leave short lookup subagents (Explore,
+a quick search) off the bus.
 
 ## Checkpoints across sessions
 
@@ -527,4 +455,4 @@ the outcome. The next session reads `history` on `general/<repo>` and has both.
 | Relying on a memory and not reporting it | Send `memory_feedback` with `USED` when the task is done; memories never reported `USED` can be retired as noise. |
 | Forgetting the ack token | Unacked batches redeliver. Pass the last token as `ack` on the next `receive`. |
 | Announcing a cross-repo change on your own `general/<repo>` channel only | The other repo's agent is not subscribed to it. Send to `dm/<that agent>`, at the start and again when it lands. |
-| Assuming you are alone | `discover` first. Another session may be editing the same package. |
+| Assuming you are alone | Check `others` from `register`; call `discover` if it may be stale. Another session may be editing the same package. |

@@ -180,11 +180,17 @@ func TestInstallConfiguresDetectedHarnessesAndIsIdempotent(t *testing.T) {
 	if err != nil || !strings.Contains(string(prompt), "$ARGUMENTS") || !strings.Contains(string(prompt), "agentbus config") {
 		t.Fatalf("codex prompt: %v\n%s", err, prompt)
 	}
-	// The using-agentbus skill lands in each harness's personal skills dir.
+	// The using-agentbus skill lands in each harness's personal skills dir,
+	// reference files included.
 	for _, p := range []string{".claude/skills/using-agentbus/SKILL.md", ".agents/skills/using-agentbus/SKILL.md", ".grok/skills/using-agentbus/SKILL.md"} {
 		skill, err := os.ReadFile(filepath.Join(home, p))
 		if err != nil || !strings.HasPrefix(string(skill), "---\nname: using-agentbus\n") || !strings.Contains(string(skill), "memory/<repo>") || !strings.Contains(string(skill), "`subject`") {
 			t.Fatalf("skill %s: %v\n%s", p, err, skill)
+		}
+		for _, ref := range []string{"codex.md", "upgrades.md", "tag-vocabulary.md", "task-example.md"} {
+			if r := filepath.Join(home, filepath.Dir(p), "references", ref); !exists(r) {
+				t.Errorf("%s missing", r)
+			}
 		}
 	}
 	command, err := os.ReadFile(filepath.Join(home, ".grok", "commands", "agentbus.md"))

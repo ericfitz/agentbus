@@ -619,3 +619,51 @@ func TestUninstallRemovesClaudeStopWrappers(t *testing.T) {
 		})
 	}
 }
+
+// TestInstallOwnedFilesGetNoBackup: install regenerates the files agentbus
+// owns (the skill, prompt and rule files), so rewriting one leaves no .bak,
+// and a .bak an older install left beside one is removed (#105).
+func TestInstallOwnedFilesGetNoBackup(t *testing.T) {
+	home, f := installAll(t)
+	skill := filepath.Join(home, ".claude", filepath.FromSlash(skillPath))
+	if err := os.WriteFile(skill, []byte("old skill\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(skill+".bak", []byte("older skill\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	o := initOpts(t, home, f)
+	o.Harness = "claude"
+	var out bytes.Buffer
+	if err := Install(o, &out); err != nil {
+		t.Fatal(err, out.String())
+	}
+	if got, _ := os.ReadFile(skill); !bytes.Equal(got, skillMD) {
+		t.Error("skill not rewritten")
+	}
+	if exists(skill + ".bak") {
+		t.Errorf("%s.bak should be gone:\n%s", skill, out.String())
+	}
+	if !strings.Contains(out.String(), "updated "+skill+"\n") {
+		t.Errorf("output lacks a backup-free update line:\n%s", out.String())
+	}
+}
+
+// TestUninstallRemovesStaleOwnedBackup: a .bak an older install left beside
+// the skill no longer keeps the skill directory alive after uninstall (#105).
+func TestUninstallRemovesStaleOwnedBackup(t *testing.T) {
+	home, f := installAll(t)
+	skill := filepath.Join(home, ".claude", filepath.FromSlash(skillPath))
+	if err := os.WriteFile(skill+".bak", []byte("older skill\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	uo := uninstallOpts(home, f)
+	uo.Harness = "claude"
+	var out bytes.Buffer
+	if err := Uninstall(uo, &out); err != nil {
+		t.Fatal(err, out.String())
+	}
+	if p := filepath.Join(home, ".claude", "skills"); exists(p) {
+		t.Errorf("%s should be gone:\n%s", p, out.String())
+	}
+}

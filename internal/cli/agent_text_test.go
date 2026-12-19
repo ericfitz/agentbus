@@ -17,6 +17,16 @@ import (
 // normWS collapses whitespace so assertions survive reflowing.
 func normWS(s string) string { return strings.Join(strings.Fields(s), " ") }
 
+// skillText is every file of the using-agentbus skill, SKILL.md first.
+func skillText() string {
+	var b strings.Builder
+	for _, f := range skillFiles("") {
+		b.Write(f.content)
+		b.WriteString("\n")
+	}
+	return b.String()
+}
+
 // TestAgentFacingTextHasNoBannedPhrases guards ADR 0025: no agent-facing text
 // models the retired Monitor/watch/-filter advice.
 func TestAgentFacingTextHasNoBannedPhrases(t *testing.T) {
@@ -50,7 +60,7 @@ func TestAgentFacingTextHasNoBannedPhrases(t *testing.T) {
 	texts := map[string]string{
 		"protocol":      protocol,
 		"ConfigPrompt":  ConfigPrompt,
-		"SKILL.md":      string(skillMD),
+		"skill":         skillText(),
 		"stop-hook":     stop.String(),
 		"subagent-hook": sub.String(),
 	}
@@ -105,7 +115,7 @@ func TestNoLiveInitReferences(t *testing.T) {
 		"ConfigPrompt": ConfigPrompt,
 		"codexPrompt":  codexPrompt,
 		"grokRule":     grokRule,
-		"SKILL.md":     string(skillMD),
+		"skill":        skillText(),
 	}
 	for name, text := range texts {
 		if m := re.FindString(text); m != "" {
@@ -138,9 +148,33 @@ func TestAgentTextMemoryFeedback(t *testing.T) {
 
 // TestSkillMentionsUpgrade: the skill tells agents how to follow an upgrade.
 func TestSkillMentionsUpgrade(t *testing.T) {
-	for _, want := range []string{"agentbus-upgrade", "upgrade_in_progress", "restart_required", "Exit 5", "`maintenance` `upgrade`"} {
-		if !strings.Contains(string(skillMD), want) {
-			t.Errorf("SKILL.md lacks %q", want)
+	for _, want := range []string{"agentbus-upgrade", "upgrade_in_progress", "restart_required", "exits 5", "`maintenance` `upgrade`"} {
+		if !strings.Contains(skillText(), want) {
+			t.Errorf("skill lacks %q", want)
+		}
+	}
+}
+
+// TestSkillReferencesExist: every references/ file SKILL.md names ships with
+// the skill, and every shipped reference file is named (#105).
+func TestSkillReferencesExist(t *testing.T) {
+	named := regexp.MustCompile("`(references/[a-z-]+\\.md)`").FindAllStringSubmatch(string(skillMD), -1)
+	shipped := map[string]bool{}
+	for _, f := range skillFiles("") {
+		if rel, ok := strings.CutPrefix(f.path, "skills/using-agentbus/"); ok && rel != "SKILL.md" {
+			shipped[rel] = true
+		}
+	}
+	seen := map[string]bool{}
+	for _, m := range named {
+		seen[m[1]] = true
+		if !shipped[m[1]] {
+			t.Errorf("SKILL.md names %s, which does not ship", m[1])
+		}
+	}
+	for rel := range shipped {
+		if !seen[rel] {
+			t.Errorf("%s ships but SKILL.md never names it", rel)
 		}
 	}
 }
@@ -152,7 +186,7 @@ func TestAgentTextClosedCodexWake(t *testing.T) {
 		t.Errorf("protocol lacks %q", want)
 	}
 	want := "With `codex_wake_unloaded` set on the machine, a direct message can also start a turn in your thread after it was closed; the same limits apply."
-	if !strings.Contains(normWS(string(skillMD)), want) {
-		t.Errorf("SKILL.md lacks %q", want)
+	if !strings.Contains(normWS(skillText()), want) {
+		t.Errorf("skill lacks %q", want)
 	}
 }

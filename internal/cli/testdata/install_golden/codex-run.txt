@@ -4,13 +4,21 @@ updated ~/.codex/config.toml (backup at ~/.codex/config.toml.bak)
 wrote ~/.codex/hooks.json
 wrote ~/.codex/prompts/agentbus.md
 wrote ~/.agents/skills/using-agentbus/SKILL.md
+wrote ~/.agents/skills/using-agentbus/references/codex.md
+wrote ~/.agents/skills/using-agentbus/references/tag-vocabulary.md
+wrote ~/.agents/skills/using-agentbus/references/task-example.md
+wrote ~/.agents/skills/using-agentbus/references/upgrades.md
   Codex asks you to trust the SessionStart, Stop and UserPromptSubmit hooks the first time they run; accept them. Codex asks again when a hook command changes (the Stop and UserPromptSubmit commands carry -format codex since 1.27.0) and skips an untrusted hook until you do
 done: restart the harness, then run agentbus config inside each repository
 --- calls
 codex mcp remove agentbus
 codex mcp add agentbus -- agentbus mcp
 --- files
-.agents/skills/using-agentbus/SKILL.md 5c67ade5625d
+.agents/skills/using-agentbus/SKILL.md 17ef04aa3209
+.agents/skills/using-agentbus/references/codex.md 3ad7ce114387
+.agents/skills/using-agentbus/references/tag-vocabulary.md 1945949b3cc8
+.agents/skills/using-agentbus/references/task-example.md a304dcbc2423
+.agents/skills/using-agentbus/references/upgrades.md 83adf11585d6
 .codex/config.toml dbc67e010973
 .codex/config.toml.bak 97d1bb60bb7a
 .codex/hooks.json 3091ad1e16b7

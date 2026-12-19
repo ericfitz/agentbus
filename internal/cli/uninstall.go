@@ -152,6 +152,9 @@ func (in *initer) uninstall(h harness) error {
 	}
 	for _, f := range h.files {
 		p := in.home(f.path)
+		if err := in.removeStaleBackup(p); err != nil {
+			return err
+		}
 		if _, err := os.Stat(p); err != nil {
 			if os.IsNotExist(err) {
 				in.say("  %s not present", p)

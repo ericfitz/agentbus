@@ -94,3 +94,25 @@ func TestRegisterReturnsAllowedTags(t *testing.T) {
 		t.Fatalf("repo_tags = %s", b)
 	}
 }
+
+// A subagent in its own MCP process (Codex, ADR 0016) registers in a second
+// server and still gets the repo tags its own register read from the file.
+func TestSendRepoTagsForSubagentInOwnProcess(t *testing.T) {
+	dir := t.TempDir()
+	_ = os.MkdirAll(filepath.Join(dir, ".git"), 0o755)
+	writeRepoFile(t, dir, `{"identity":"Sam","tags":["team-x"]}`)
+	t.Chdir(dir)
+	cfg := config.Default()
+	cfg.DataDirectory = t.TempDir()
+	parent, child := sessionOn(t, cfg), sessionOn(t, cfg)
+	call(t, parent, "register", map[string]any{"name": "Sam"})
+	s, _ := call(t, child, "register", map[string]any{"name": "impl", "parent": "Sam"})
+	call(t, parent, "create_channel", map[string]any{"as": "Sam", "name": "dev", "kind": "ordinary"})
+	out, res := call(t, child, "send", map[string]any{"as": s["as"], "channel": "dev", "subject": "s", "content": "b", "tags": []string{"team-x"}})
+	if res.IsError {
+		t.Fatalf("send: %s", res.Content[0].(*mcp.TextContent).Text)
+	}
+	if _, ok := out["unknown_tags"]; ok {
+		t.Fatalf("a subagent in its own process must get repo tags: %v", out["unknown_tags"])
+	}
+}

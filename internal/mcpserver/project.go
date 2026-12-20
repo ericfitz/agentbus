@@ -50,8 +50,9 @@ func (p *projectDirs) set(as, dir string) {
 	p.m[as] = dir
 }
 
-// setTags records the repo tags read at a top-level register; tags returns
-// them for that name or, for a subagent (parent/name), its parent's.
+// setTags records the repo tags read at a register; tags returns them for
+// that exact name or, for a subagent (parent/name) registered in another
+// process (ADR 0016), its parent's.
 func (p *projectDirs) setTags(as string, tags []string) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -65,6 +66,9 @@ func (p *projectDirs) tags(as string) []string {
 	top, _, _ := strings.Cut(as, "/")
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	if t, ok := p.repoTags[as]; ok {
+		return t
+	}
 	return p.repoTags[top]
 }
 

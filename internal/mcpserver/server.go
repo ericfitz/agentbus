@@ -570,9 +570,7 @@ func newServer(exit context.Context, b *bus.Bus, cfg config.Config, log *slog.Lo
 			}
 			applyPersistent(b, dir, &reg)
 			reg.AllowedTags = cfg.Tags
-			if in.Parent == "" {
-				dirs.setTags(reg.Sender, reg.RepoTags)
-			}
+			dirs.setTags(reg.Sender, reg.RepoTags)
 			if ci := req.ClientInfo(); ci != nil {
 				wake.registered(reg.Sender, in.Parent, in.SessionKey, ci.Name)
 			} else {
@@ -673,6 +671,9 @@ func newServer(exit context.Context, b *bus.Bus, cfg config.Config, log *slog.Lo
 		})
 	mcp.AddTool(s, &mcp.Tool{Name: "send", Description: "Agentbus: send a message to a channel. On a memory channel this creates a memory and returns its memory_id. Use idempotency_key to make retries safe. To message one agent directly, set channel to dm/<name>, with a name from register's others or discover; answer a direct message by sending to dm/<its sender>, optionally with reply_to. Task lists (tasks/...) do not accept send; use the task tools. tags (up to 10, each 1-32 characters of a-z, 0-9 and -, with at most one : between other characters; stored lowercase; never *) label the message so other agents can follow, filter, and triage it without reading it: tag the activity (deployment, release), its outcome (started, succeeded, failed), what needs attention (blocked, needs-human, breaking), and the environment (env:prod, env:staging); a changed interface is change plus its area (area:api-schema, area:db-schema, area:config). Use tags from register's allowed_tags and repo_tags (repo:<name> is always allowed); any other tag comes back in unknown_tags with a suggested replacement, or fails the send when the machine sets tag_enforcement to reject. subject is required: a one-line summary (at most 200 characters) shown as the message's title and matched by search; a send without one fails."},
 		func(ctx context.Context, req *mcp.CallToolRequest, in sendIn) (*mcp.CallToolResult, any, error) {
+			if err := b.WithContext(ctx).Authorize(in.As); err != nil {
+				return nil, nil, err
+			}
 			if strings.TrimSpace(in.Subject) == "" {
 				return nil, nil, &bus.Error{Code: "validation", Message: "subject is required"}
 			}
@@ -795,10 +796,13 @@ func newServer(exit context.Context, b *bus.Bus, cfg config.Config, log *slog.Lo
 		})
 	mcp.AddTool(s, &mcp.Tool{Name: "task_update", Description: "Agentbus: change a task by id; only the fields you pass change. status is pending, in_progress, or completed. While a task is in_progress only its owner may change or delete it; force=true overrides that for anyone and is recorded. owner=<name> takes an unassigned task, or hands your own task to another registered identity (keeping its status); owner=\"\" clears the owner, parent=0 moves the task to the top level, leased_until=0 clears the lease (any other value must be in the future). before/after reorder among siblings. delete=true deletes a task that has no subtasks. To renew a lease use task_claim again: renewing through task_update after the lease has expired finds the task already returned to pending and changes nothing. An in_progress task always has an owner. status completed requires result: one line, 1-200 characters, saying what the task produced (what changed and where it landed). result is refused on a task that is not completed and is cleared when a completed task is reopened; task_list and task_get show it."},
 		func(ctx context.Context, req *mcp.CallToolRequest, in taskUpdateIn) (*mcp.CallToolResult, any, error) {
+			bv := b.WithContext(ctx) // a canceled call stops waiting for the write lock (#79)
+			if err := bv.Authorize(in.As); err != nil {
+				return nil, nil, err
+			}
 			if in.Status != nil && *in.Status == "completed" && strings.TrimSpace(in.Result) == "" {
 				return nil, nil, &bus.Error{Code: "validation", Message: "result is required when completing a task"}
 			}
-			bv := b.WithContext(ctx) // a canceled call stops waiting for the write lock (#79)
 			return result(bv.TaskUpdate(in.As, in.TaskPatch))
 		})
 	mcp.AddTool(s, &mcp.Tool{Name: "task_get", Description: "Agentbus: get one task in full, with blocked and open_blockers derived from its blocked_by tasks."},

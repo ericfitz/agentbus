@@ -78,7 +78,7 @@ func (b *Bus) writeStatus(name string, owned bool, tag, text, problem string) (A
 	if err := validStatusLine("problem", problem, 0); err != nil {
 		return AgentStatus{}, err
 	}
-	st, err := b.insertStatus(tx, name, tag, text, problem)
+	st, err := b.insertStatus(tx, name, tag, text, problem, b.nowMs())
 	if err != nil {
 		return AgentStatus{}, err
 	}
@@ -90,8 +90,8 @@ func (b *Bus) writeStatus(name string, owned bool, tag, text, problem string) (A
 
 // insertStatus appends a revision for name and prunes the history to
 // status_history_count.
-func (b *Bus) insertStatus(tx dbOrTx, name, tag, text, problem string) (AgentStatus, error) {
-	st := AgentStatus{Identity: name, Tag: tag, Text: text, Problem: problem, SetAt: b.nowMs()}
+func (b *Bus) insertStatus(tx dbOrTx, name, tag, text, problem string, setAt int64) (AgentStatus, error) {
+	st := AgentStatus{Identity: name, Tag: tag, Text: text, Problem: problem, SetAt: setAt}
 	if err := tx.QueryRow(`INSERT INTO statuses(identity, revision, tag, text, problem, set_at)
 SELECT ?, COALESCE(MAX(revision),0)+1, ?, ?, ?, ? FROM statuses WHERE identity=? RETURNING revision`,
 		name, tag, text, problem, st.SetAt, name).Scan(&st.Revision); err != nil {
@@ -152,7 +152,7 @@ func (b *Bus) SetPromptStatus(name, notificationType string) (bool, error) {
 	if err == nil && isPromptStatus(cur) {
 		return false, nil
 	}
-	if _, err := b.insertStatus(tx, name, "needs-human", text, ""); err != nil {
+	if _, err := b.insertStatus(tx, name, "needs-human", text, "", b.nowMs()); err != nil {
 		return false, err
 	}
 	if err := tx.Commit(); err != nil {
@@ -162,8 +162,10 @@ func (b *Bus) SetPromptStatus(name, notificationType string) (bool, error) {
 }
 
 // ClearPromptStatus replaces name's newest status with the one before it when
-// the newest is the auto needs-human status, or with idle / "no status set"
-// when there is no earlier revision. Any other newest status is left alone.
+// the newest is the auto needs-human status, keeping that revision's set_at so
+// staleness stays honest. With no earlier revision it deletes the auto one, so
+// the identity is back to never having set a status. Any other newest status
+// is left alone.
 // No session check; a subagent name clears its top-level parent.
 func (b *Bus) ClearPromptStatus(name string) (bool, error) {
 	if err := b.errRestartRequired(); err != nil {
@@ -178,14 +180,14 @@ func (b *Bus) ClearPromptStatus(name string) (bool, error) {
 		return false, internal(err)
 	}
 	defer func() { _ = tx.Rollback() }()
-	rows, err := tx.Query("SELECT tag, text, problem FROM statuses WHERE identity=? ORDER BY revision DESC LIMIT 2", name)
+	rows, err := tx.Query("SELECT tag, text, problem, set_at FROM statuses WHERE identity=? ORDER BY revision DESC LIMIT 2", name)
 	if err != nil {
 		return false, internal(err)
 	}
 	var last []AgentStatus
 	for rows.Next() {
 		var s AgentStatus
-		if err := rows.Scan(&s.Tag, &s.Text, &s.Problem); err != nil {
+		if err := rows.Scan(&s.Tag, &s.Text, &s.Problem, &s.SetAt); err != nil {
 			_ = rows.Close()
 			return false, internal(err)
 		}
@@ -199,11 +201,11 @@ func (b *Bus) ClearPromptStatus(name string) (bool, error) {
 	if len(last) == 0 || !isPromptStatus(last[0]) {
 		return false, nil // cleared by someone else since the check
 	}
-	prev := AgentStatus{Tag: "idle", Text: "no status set"}
-	if len(last) == 2 {
-		prev = last[1]
-	}
-	if _, err := b.insertStatus(tx, name, prev.Tag, prev.Text, prev.Problem); err != nil {
+	if len(last) == 1 {
+		if _, err := tx.Exec("DELETE FROM statuses WHERE identity=?", name); err != nil {
+			return false, internal(err)
+		}
+	} else if _, err := b.insertStatus(tx, name, last[1].Tag, last[1].Text, last[1].Problem, last[1].SetAt); err != nil {
 		return false, err
 	}
 	if err := tx.Commit(); err != nil {

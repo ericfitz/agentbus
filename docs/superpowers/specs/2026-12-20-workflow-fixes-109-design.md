@@ -117,7 +117,7 @@ User config (`internal/config`) gains:
 
 Compatibility: config load uses `DisallowUnknownFields`, so a binary older than this change
 fails to start against a config that has the new keys. On this machine Homebrew replaces the
-binary; the Windows PC on 1.26.0 must upgrade before its install writes the keys (its own
+binary; a machine still on an older release must upgrade before its install writes the keys (its own
 install does the writing, so the order is natural).
 
 ### 5. Last seen
@@ -142,10 +142,10 @@ those two fixed texts, and the prior status is the revision before it in status 
 
 Clear (Eric, 2026-12-20): the identity's next MCP tool call, or the existing Stop hook at the
 end of its turn (`agentbus stop-hook`), calls one shared restore function that writes a
-revision restoring the prior tag and text, if the current status is still the auto one. An agent
+revision restoring the prior tag and text (and its set time), if the current status is still the auto one. An agent
 that sets its own status in between simply replaces it, and nothing is restored. With no
-prior status (the identity never set one), clearing writes `idle` with text `no status set`
-(builder call). A prompt raised inside a subagent stamps the parent identity (subagents hold
+prior status (the identity never set one), clearing deletes the auto revision, so the identity is
+back to never having set a status and the Stop hook's no-status nudge still fires (builder call). A prompt raised inside a subagent stamps the parent identity (subagents hold
 no status), and a call by any of that parent's subagents counts as the parent's next call. A second
 notification while the auto status is current writes nothing.
 

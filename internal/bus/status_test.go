@@ -352,6 +352,8 @@ func TestPromptStatusSetAndClear(t *testing.T) {
 	if _, err := b.SetStatus("Sam", "implementing", "writing tests", "slow CI"); err != nil {
 		t.Fatal(err)
 	}
+	orig := latest(t, b, "Sam")
+	time.Sleep(5 * time.Millisecond)
 	w, err := b.SetPromptStatus("Sam", "permission_prompt")
 	mustWrote(t, true, w, err)
 	wantLatest(t, b, "Sam", "needs-human", "waiting on a permission prompt", "")
@@ -363,6 +365,9 @@ func TestPromptStatusSetAndClear(t *testing.T) {
 	}
 	w, err = b.ClearPromptStatus("Sam")
 	mustWrote(t, true, w, err)
+	if got := latest(t, b, "Sam").SetAt; got != orig.SetAt {
+		t.Fatalf("restored set_at = %d, want the original %d", got, orig.SetAt)
+	}
 	w, err = b.SetPromptStatus("Sam", "elicitation_dialog")
 	mustWrote(t, true, w, err)
 	wantLatest(t, b, "Sam", "needs-human", "waiting on an input dialog", "")
@@ -410,7 +415,9 @@ func TestClearPromptStatusWithoutPrior(t *testing.T) {
 	if _, err := b.ClearPromptStatus("Sam"); err != nil {
 		t.Fatal(err)
 	}
-	wantLatest(t, b, "Sam", "idle", "no status set", "")
+	if st, err := b.LatestStatus("Sam"); err != nil || st != nil {
+		t.Fatalf("latest = %v, %v; want never set", st, err)
+	}
 
 	b.cfg.StatusHistoryCount = 1
 	reg(t, b, "Kim")
@@ -423,5 +430,7 @@ func TestClearPromptStatusWithoutPrior(t *testing.T) {
 	if _, err := b.ClearPromptStatus("Kim"); err != nil {
 		t.Fatal(err)
 	}
-	wantLatest(t, b, "Kim", "idle", "no status set", "")
+	if st, err := b.LatestStatus("Kim"); err != nil || st != nil {
+		t.Fatalf("latest = %v, %v; want never set", st, err)
+	}
 }

@@ -175,9 +175,10 @@ const nudgeTextRunes = 80
 // messages came from it and the peek is below receive_max_count (a peek at the
 // limit cannot prove "only").
 func wakeHead(b *bus.Bus, cfg config.Config, as string, withChannels bool) (head string, coordSeq int64, coordinatorOnly bool) {
-	// A nanosecond timeout makes Wait check once and return.
-	// A parked session keeps only DMs and mentions (ADR 0025, ADR 0040); Wait
-	// looks past a backlog the match rejects, so it cannot hide a mention.
+	// A nanosecond timeout limits Wait to the messages already there: it still
+	// walks past ones the match rejects before it honors the deadline, so a
+	// backlog of channel chatter cannot hide a parked session's DM or mention
+	// (ADR 0025, ADR 0040).
 	msgs, err := b.Wait(context.Background(), as, nil, false, WakeMatch(b, as), time.Nanosecond)
 	if err != nil || len(msgs) == 0 {
 		return "", 0, false

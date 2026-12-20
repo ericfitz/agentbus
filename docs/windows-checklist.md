@@ -89,7 +89,8 @@ Passed 2026-10-20 (Eric, Windows 11 ARM VM).
   ```
 
   In session A (registered): run `agentbus park` (prints `parked <A's
-  name>: only direct messages wake it until it is unparked`, exit 0).
+  name>: only direct messages and @mentions wake it until it is
+  unparked`, exit 0).
   `Get-ChildItem $park` shows one file, named by the lowercase base32 of
   A's name. Submit any prompt in A: `Get-ChildItem $park` now shows no file
   (the hook ran). Replay the hook by hand from a PowerShell started in A's
@@ -112,7 +113,7 @@ Passed 2026-10-20 (Eric, Windows 11 ARM VM).
   ```powershell
   agentbus identity          # contains: the name parameter set to "<name>"
   agentbus status            # sessions list includes <name>
-  agentbus park; "exit $LASTEXITCODE"      # parked <name>: only direct messages wake it ...   exit 0
+  agentbus park; "exit $LASTEXITCODE"      # parked <name>: only direct messages and @mentions wake it ...   exit 0
   Get-ChildItem (Join-Path $env:LOCALAPPDATA 'agentbus\park')   # one file
   agentbus unpark; "exit $LASTEXITCODE"    # prints nothing, exit 0; the file is gone
   agentbus park -as no-such-session; "exit $LASTEXITCODE"

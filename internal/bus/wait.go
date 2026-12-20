@@ -164,8 +164,9 @@ func (b *Bus) guardMiss(missing bool) error {
 // sessions are untouched, so a following Receive returns the same messages.
 // It does not require as to be registered by this process, only subscribed.
 // match, when non-nil, decides which messages count; messages it rejects are
-// skipped for the rest of the call. timeout <= 0 waits forever. A timeout
-// returns no messages and no error. Canceling ctx ends the wait early with
+// skipped for the rest of the call, and the scan keeps walking past them
+// (also with a tiny timeout) before it honors the deadline. timeout <= 0 waits
+// forever. A timeout returns no messages and no error. Canceling ctx ends the wait early with
 // ctx.Err(); messages already selected are still returned.
 func (b *Bus) Wait(ctx context.Context, as string, channels []string, includeOwn bool, match func(Message) bool, timeout time.Duration) ([]Message, error) {
 	if as == "" {

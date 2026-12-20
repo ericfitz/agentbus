@@ -185,8 +185,8 @@ func Wait(ctx context.Context, o WaitOptions, out io.Writer) error {
 
 // waitMatch compiles filter into the wake predicate for identity as; nil when
 // filter is empty. A direct message is addressed to as by definition, and a
-// tag-subscription match or an @mention of it is addressed to it too, so all wake the waiter even
-// when their text does not match the filter.
+// tag-subscription match or an @mention of it is addressed to it too, so all
+// wake the waiter even when their text does not match the filter.
 func waitMatch(filter, as string) (func(bus.Message) bool, error) {
 	if filter == "" {
 		return nil, nil

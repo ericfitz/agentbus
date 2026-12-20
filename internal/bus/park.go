@@ -42,7 +42,8 @@ func (b *Bus) parkPath(as string) (string, error) {
 	return filepath.Join(b.parkDir(), parkFileName(as)), nil
 }
 
-// Park parks as: only its direct messages wake it. It writes the file
+// Park parks as: only its direct messages and @mentions on subscribed
+// channels wake it (ADR 0040). It writes the file
 // atomically (temp file, then rename), so overlapping parks leave one
 // complete file; parking a parked identity succeeds and changes nothing.
 func (b *Bus) Park(as string) error {

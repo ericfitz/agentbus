@@ -247,7 +247,7 @@ func run(cmd string, args []string) int {
 		fs.StringVar(&o.As, "as", "", "identity to wait for (default: the session registered from the same harness, else what `agentbus identity` reports)")
 		fs.Func("channel", "only this channel (repeatable; default: all subscribed)", func(s string) error { o.Channels = append(o.Channels, s); return nil })
 		fs.BoolVar(&o.IncludeOwn, "include-own", false, "also wake for the identity's own messages")
-		fs.StringVar(&o.Filter, "filter", "", "regexp on content; only matching messages wake (e.g. 'deploy'), except direct messages, whose content is withheld from the printed JSON (call receive to read it)")
+		fs.StringVar(&o.Filter, "filter", "", "regexp on content; only matching messages wake (e.g. 'deploy'), except direct messages, tag-subscription matches and @mentions of the identity, which always wake (a direct message's content is withheld from the printed JSON; call receive to read it)")
 		fs.BoolVar(&o.NoHarnessWatch, "no-harness-watch", false, "keep waiting after the harness that started this wait exits (default: exit 4, silently); also turns off the session check (no exit 3 for a taken identity, no wake line for a missing or renamed one)")
 		fs.DurationVar(&o.Timeout, "timeout", 0, "give up after this long, exit 1 (default: wait forever); exit 3 means a newer wait for this identity replaced this one or another harness process holds the identity, exit 4 that the harness that started it is gone, exit 5 that agentbus is upgrading or this build is too old (restart your agentbus session and register before waiting again)")
 		if err := parseFlags(fs, args); err != nil {
@@ -317,7 +317,7 @@ func run(cmd string, args []string) int {
 		fs.StringVar(&o.As, "as", "", "identity to watch for (default: the session registered from the same harness, else what `agentbus identity` reports)")
 		fs.Func("channel", "only this channel (repeatable; default: all subscribed)", func(s string) error { o.Channels = append(o.Channels, s); return nil })
 		fs.BoolVar(&o.IncludeOwn, "include-own", false, "also wake for the identity's own messages")
-		fs.StringVar(&o.Filter, "filter", "", "regexp on content; only matching messages wake (e.g. 'deploy'), except direct messages")
+		fs.StringVar(&o.Filter, "filter", "", "regexp on content; only matching messages wake (e.g. 'deploy'), except direct messages, tag-subscription matches and @mentions of the identity")
 		fs.BoolVar(&o.NoHarnessWatch, "no-harness-watch", false, "keep watching after the harness that started this watch exits (default: exit 4, silently); also turns off the session check (no exit 3 for a taken identity, no wake line for a missing or renamed one)")
 		if err := parseFlags(fs, args); err != nil {
 			return parseExit(err)
@@ -367,8 +367,8 @@ func run(cmd string, args []string) int {
 		}
 		return 0 // Watch returns nil only after printing its no-live-session wake line
 	case "park", "unpark":
-		// park: only direct messages wake this session until it is unparked
-		// (ADR 0025 decision 3). unpark is the UserPromptSubmit hook: it prints
+		// park: only direct messages and @mentions on subscribed channels wake
+		// this session until it is unparked (ADR 0025 decision 3, ADR 0040). unpark is the UserPromptSubmit hook: it prints
 		// nothing (with -format codex, only the status reminder as added
 		// context) and always exits 0, so a prompt is never blocked.
 		fs := flag.NewFlagSet("agentbus "+cmd, flag.ContinueOnError)

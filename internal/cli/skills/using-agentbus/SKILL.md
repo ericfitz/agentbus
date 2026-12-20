@@ -99,7 +99,8 @@ is `not_found` if the name has never registered. Sending to your own inbox
 is a `validation` error (by default you do not receive your own messages);
 a parent and its subagent may message each other. You cannot subscribe to,
 list, or read another identity's inbox. `agentbus wait` wakes on a direct
-message even when its text does not match `-filter`.
+message, a tag-subscription match or an `@<name>` mention even when its text
+does not match `-filter`.
 
 To ask a specific agent to act on something the channel should see, post once
 on the channel and mention `@<name>`; do not also DM it or post a pointer to the

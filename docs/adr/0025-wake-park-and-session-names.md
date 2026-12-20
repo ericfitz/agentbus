@@ -1,6 +1,7 @@
 # ADR 0025: background wait everywhere, park, and session names that never collide with the human
 
-Status: Accepted 2026-10-22. Supersedes ADR 0021 (watch under Monitor) and
+Status: Accepted 2026-10-22. Amended by ADR 0040 (decision 3: a parked session
+also wakes for @mentions on its subscribed channels). Supersedes ADR 0021 (watch under Monitor) and
 amends ADR 0012 (idle wake filter), ADR 0017 (identity from the working
 directory) and ADR 0022 (what a process remembers). The decisions under
 "Decisions (human)" were made by Eric on 2026-10-22, from a Claude-usage

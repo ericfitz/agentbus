@@ -42,8 +42,9 @@ should reach a parked agent without the extra DMs.
   - the rune before `@` is absent (start of content) or not a letter or digit
     (so `eric@example.com` does not mention `example.com`);
   - the rune after X is absent, or is not a letter, digit, `-` or `_`, and is
-    not a `.` followed by a letter or digit (so `@agentmesh` does not match
-    inside `@agentmesh-codex`, and `@agentbus.` at the end of a sentence does).
+    not a `.` or `/` followed by a letter or digit (so `@agentmesh` does not
+    match inside `@agentmesh-codex`, `@Sam/impl` (a subagent) does not mention
+    `Sam`, and `@agentbus.` at the end of a sentence does).
   Subject is not scanned (the decision says body). Backtick code spans are not
   special.
 - **Where it applies.** Only messages on chat channels: never `dm/…` (a DM
@@ -82,3 +83,9 @@ should reach a parked agent without the extra DMs.
 - Body only, not subject.
 - Word-boundary rule above; no code-span exclusion.
 - `-filter` lets a mention through.
+- A message delivered through a tag subscription counts as subscribed for
+  mentions.
+- Memory channels are excluded by name (agents cannot subscribe to them, ADR
+  0025 decision 7).
+- `/` followed by a letter or digit is not a boundary after the name, so a
+  subagent's `@parent/child` does not wake the parent.

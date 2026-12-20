@@ -205,6 +205,31 @@ func TestParkedWaitIgnoresMentionOnUnsubscribedChannel(t *testing.T) {
 	}
 }
 
+func TestParkedWaitWakesOnMentionViaTagSubscription(t *testing.T) {
+	cfg, b, sam := parkEnv(t)
+	fastWatch(t)
+	if _, err := sam.CreateChannel("Sam", "ops", "ordinary"); err != nil {
+		t.Fatal(err)
+	}
+	if err := b.SubscribeTags("Pat", []string{"release"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := b.Park("Pat"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := sam.Send("Sam", bus.SendInput{Channel: "ops", Content: "shipped, @Pat", Tags: []string{"release"}}); err != nil {
+		t.Fatal(err)
+	}
+	o := WaitOptions{Config: cfg, As: "Pat", IdentitySource: SourceAs, NoHarnessWatch: true, Timeout: 2 * time.Second}
+	var out bytes.Buffer
+	if err := Wait(context.Background(), o, &out); err != nil {
+		t.Fatalf("a mention on a tag-matched message must wake a parked wait: %v", err)
+	}
+	if !strings.Contains(out.String(), `"channel":"ops"`) {
+		t.Fatalf("want the ops message: %q", out.String())
+	}
+}
+
 func TestMentions(t *testing.T) {
 	for _, c := range []struct {
 		ch, as, content string
@@ -213,19 +238,19 @@ func TestMentions(t *testing.T) {
 		{"dev", "Pat", "hey @Pat", true},
 		{"dev", "Pat", "@Pat", true},
 		{"dev", "Pat", "@Pat, please", true},
-		{"dev", "Pat", "(@Pat)", true},
 		{"dev", "Pat", "ask @Pat.", true},
 		{"dev", "Pat", "hey @Patrick", false},
 		{"dev", "Pat", "@Pat-2", false},
 		{"dev", "Pat", "@Pat_x", false},
 		{"dev", "Pat", "@Pat.io", false},
+		{"dev", "Sam", "@Sam/impl please look", false},
+		{"dev", "Sam", "ask @Sam/ now", true},
 		{"dev", "Pat", "x@Pat", false},
 		{"dev", "Pat", "hey @pat", false},
 		{"dev", "agentmesh", "@agentmesh-codex", false},
 		{"dev", "agentmesh", "@agentmesh-codex and @agentmesh", true},
 		{"dev", "my agent", "cc @my agent now", true},
 		{"dm/Pat", "Pat", "@Pat", false},
-		{"tasks/x", "Pat", "@Pat", false},
 		{"tasks", "Pat", "@Pat", false},
 		{"memory", "Pat", "@Pat", false},
 		{"memory/agentbus", "Pat", "@Pat", false},

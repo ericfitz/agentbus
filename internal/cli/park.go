@@ -48,9 +48,10 @@ func harnessUnlessNamed(as string) (procs.Ref, error) {
 }
 
 // Park is `agentbus park` (ADR 0025 decision 3, ADR 0040): only as's direct
-// messages and @mentions of it wake it until an unpark. Parking a parked session succeeds. Without as it
-// parks the session this process runs for, or fails with ErrNoIdentity (or
-// ErrIdentityRead when the bus could not be read: nothing is parked).
+// messages and @mentions of it wake it until an unpark. Parking a parked
+// session succeeds. Without as it parks the session this process runs for, or
+// fails with ErrNoIdentity (or ErrIdentityRead when the bus could not be read:
+// nothing is parked).
 func Park(cfg config.Config, as, cwd string, out, warn io.Writer) error {
 	h, herr := harnessUnlessNamed(as) // before the bus opens: outside the hook's deadline
 	b, done, err := hookBus(cfg)
@@ -175,13 +176,13 @@ func parkedMatch(b *bus.Bus, as string, match func(bus.Message) bool) func(bus.M
 
 // mentions reports whether m, a chat-channel message, mentions as (ADR 0040):
 // its content holds "@"+as, case-sensitive, with no letter or digit before the
-// "@" and, after as, no letter, digit, "-" or "_" and no "." followed by a
-// letter or digit. Subject is not scanned. DM, task and memory channels never
-// mention. A message delivered through a tag subscription counts as subscribed.
+// "@" and, after as, no letter, digit, "-" or "_" and no "." or "/" followed
+// by a letter or digit (so @Sam/impl, a subagent, does not mention Sam).
+// Subject is not scanned. DM, task and memory channels never mention. A
+// message delivered through a tag subscription counts as subscribed.
 func mentions(m bus.Message, as string) bool {
-	switch {
-	case strings.HasPrefix(m.Channel, "dm/"), strings.HasPrefix(m.Channel, "tasks/"),
-		strings.HasPrefix(m.Channel, "memory/"), m.Channel == "tasks", m.Channel == "memory":
+	if strings.HasPrefix(m.Channel, bus.DMPrefix) || bus.IsTaskChannel(m.Channel) ||
+		m.Channel == "memory" || strings.HasPrefix(m.Channel, "memory/") {
 		return false
 	}
 	needle := "@" + as
@@ -203,7 +204,7 @@ func mentions(m bus.Message, as string) bool {
 		if unicode.IsLetter(r) || unicode.IsDigit(r) || r == '-' || r == '_' {
 			continue
 		}
-		if r == '.' {
+		if r == '.' || r == '/' {
 			if r2, _ := utf8.DecodeRuneInString(rest[n:]); unicode.IsLetter(r2) || unicode.IsDigit(r2) {
 				continue
 			}

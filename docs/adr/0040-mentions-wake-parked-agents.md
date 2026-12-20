@@ -28,3 +28,9 @@ act took a channel post plus DMs plus a pointer. Eric narrowed the request.
 - One predicate (`parkedMatch`) serves `wait`, `watch`, the Stop hook and the
   Codex wake.
 - `wait -filter` lets a mention through, as it does DMs and tag matches.
+- A message delivered through a tag subscription counts as subscribed for
+  mentions.
+- Memory channels are excluded by name (agents cannot subscribe to them, ADR
+  0025 decision 7).
+- `/` followed by a letter or digit is not a boundary after the name, so a
+  subagent's `@parent/child` does not wake the parent.

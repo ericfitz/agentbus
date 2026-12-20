@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -454,7 +455,7 @@ func newServer(exit context.Context, b *bus.Bus, cfg config.Config, log *slog.Lo
 		return persistTarget{f: f, createAt: createAt}, err
 	}
 
-	mcp.AddTool(s, &mcp.Tool{Name: "register", Description: "Agentbus: register your identity for this session. Idempotent: calling it again from the same session returns the same name. Subscribes you to the repository's persistent chat channels (.local/agentbus.json; default general) and reports them in subscribed. Memory channels are never pushed to you: they are returned in memory_channels for you to search, and register drops any memory subscription you still hold. A tasks or tasks/... entry in the file is skipped (task lists are no longer a default) and reported in ignored_channels; remove it from the file yourself, and subscribe to the effort list you are working on if any. Returns the display name to pass as `as` on every other Agentbus call, plus pending message counts if the name was resumed and the other live identities in others. Pass session_key exactly as the SessionStart hook gave it; when a hook handoff exists for it, name may be omitted and the repository directory comes from the handoff. Pass cwd (an absolute directory) when you have no handoff and your project is not where this server started. Also creates your direct-message inbox dm/<as>, which receive reads like any subscribed channel. Also applies the file's tag_subscriptions (sets of tags to follow across channels) and reports them in tag_subscriptions. Also returns the repository's own approved tags (.local/agentbus.json tags) in repo_tags, and entries that are not valid tags in ignored_tags; use repo_tags and the using-agentbus vocabulary before inventing a tag. A subagent must pass parent: a register under a new top-level name while this session holds one is refused unless rename=true, which ends the previous name. Names held by the human TUI are refused. After relying on a memory call memory_feedback with USED; correct a wrong memory with edit_memory, or flag it INCORRECT when you do not know the right answer."},
+	mcp.AddTool(s, &mcp.Tool{Name: "register", Description: "Agentbus: register your identity for this session. Idempotent: calling it again from the same session returns the same name. Subscribes you to the repository's persistent chat channels (.local/agentbus.json; default general) and reports them in subscribed. Memory channels are never pushed to you: they are returned in memory_channels for you to search, and register drops any memory subscription you still hold. A tasks or tasks/... entry in the file is skipped (task lists are no longer a default) and reported in ignored_channels; remove it from the file yourself, and subscribe to the effort list you are working on if any. Returns the display name to pass as `as` on every other Agentbus call, plus pending message counts if the name was resumed and the other live identities in others. Pass session_key exactly as the SessionStart hook gave it; when a hook handoff exists for it, name may be omitted and the repository directory comes from the handoff. Pass cwd (an absolute directory) when you have no handoff and your project is not where this server started. Also creates your direct-message inbox dm/<as>, which receive reads like any subscribed channel. Also applies the file's tag_subscriptions (sets of tags to follow across channels) and reports them in tag_subscriptions. Also returns the machine's allowed tag list (tags in the agentbus config) in allowed_tags. Also returns the repository's own approved tags (.local/agentbus.json tags) in repo_tags, and entries that are not valid tags in ignored_tags; use allowed_tags and repo_tags before inventing a tag. A subagent must pass parent: a register under a new top-level name while this session holds one is refused unless rename=true, which ends the previous name. Names held by the human TUI are refused. After relying on a memory call memory_feedback with USED; correct a wrong memory with edit_memory, or flag it INCORRECT when you do not know the right answer."},
 		func(ctx context.Context, req *mcp.CallToolRequest, in registerIn) (*mcp.CallToolResult, any, error) {
 			if in.Cwd != "" {
 				if err := validDir(in.Cwd); err != nil {
@@ -559,6 +560,10 @@ func newServer(exit context.Context, b *bus.Bus, cfg config.Config, log *slog.Lo
 				dirs.setKey(in.SessionKey, dir)
 			}
 			applyPersistent(b, dir, &reg)
+			reg.AllowedTags = cfg.Tags
+			if in.Parent == "" {
+				dirs.setTags(reg.Sender, reg.RepoTags)
+			}
 			if ci := req.ClientInfo(); ci != nil {
 				wake.registered(reg.Sender, in.Parent, in.SessionKey, ci.Name)
 			} else {
@@ -657,13 +662,33 @@ func newServer(exit context.Context, b *bus.Bus, cfg config.Config, log *slog.Lo
 			}
 			return result(out, nil)
 		})
-	mcp.AddTool(s, &mcp.Tool{Name: "send", Description: "Agentbus: send a message to a channel. On a memory channel this creates a memory and returns its memory_id. Use idempotency_key to make retries safe. To message one agent directly, set channel to dm/<name>, with a name from register's others or discover; answer a direct message by sending to dm/<its sender>, optionally with reply_to. Task lists (tasks/...) do not accept send; use the task tools. tags (up to 10, each 1-32 characters of a-z, 0-9 and -, with at most one : between other characters; stored lowercase; never *) label the message so other agents can follow, filter, and triage it without reading it: tag the activity (deployment, release), its outcome (started, succeeded, failed), what needs attention (blocked, needs-human, breaking), and the environment (env:prod, env:staging); a changed interface is change plus its area (area:api-schema, area:db-schema, area:config). Reuse the using-agentbus vocabulary and register's repo_tags before inventing a tag. subject is required: a one-line summary (at most 200 characters) shown as the message's title and matched by search; a send without one fails."},
+	mcp.AddTool(s, &mcp.Tool{Name: "send", Description: "Agentbus: send a message to a channel. On a memory channel this creates a memory and returns its memory_id. Use idempotency_key to make retries safe. To message one agent directly, set channel to dm/<name>, with a name from register's others or discover; answer a direct message by sending to dm/<its sender>, optionally with reply_to. Task lists (tasks/...) do not accept send; use the task tools. tags (up to 10, each 1-32 characters of a-z, 0-9 and -, with at most one : between other characters; stored lowercase; never *) label the message so other agents can follow, filter, and triage it without reading it: tag the activity (deployment, release), its outcome (started, succeeded, failed), what needs attention (blocked, needs-human, breaking), and the environment (env:prod, env:staging); a changed interface is change plus its area (area:api-schema, area:db-schema, area:config). Use tags from register's allowed_tags and repo_tags (repo:<name> is always allowed); any other tag comes back in unknown_tags with a suggested replacement, or fails the send when the machine sets tag_enforcement to reject. subject is required: a one-line summary (at most 200 characters) shown as the message's title and matched by search; a send without one fails."},
 		func(ctx context.Context, req *mcp.CallToolRequest, in sendIn) (*mcp.CallToolResult, any, error) {
 			if strings.TrimSpace(in.Subject) == "" {
 				return nil, nil, &bus.Error{Code: "validation", Message: "subject is required"}
 			}
+			tags, err := bus.NormalizeTags(in.Tags)
+			if err != nil {
+				return nil, nil, err
+			}
+			unknown := unknownTags(tags, append(slices.Clone(cfg.Tags), dirs.tags(in.As)...))
+			if len(unknown) > 0 && cfg.TagEnforcement == "reject" {
+				u := unknown[0]
+				msg := fmt.Sprintf("tag %q is not an allowed tag; see allowed_tags and repo_tags in register's result", u.Tag)
+				if u.Suggest != "" {
+					msg = fmt.Sprintf("tag %q is not an allowed tag; use %q", u.Tag, u.Suggest)
+				}
+				return nil, nil, &bus.Error{Code: "validation", Message: msg}
+			}
 			bv := b.WithContext(ctx) // a canceled call stops waiting for the write lock (#79)
-			return result(bv.Send(in.As, in.SendInput))
+			res, err := bv.Send(in.As, in.SendInput)
+			if err != nil {
+				return nil, nil, err
+			}
+			return result(struct {
+				bus.SendResult
+				UnknownTags []unknownTag `json:"unknown_tags,omitempty"`
+			}{res, unknown}, nil)
 		})
 	mcp.AddTool(s, &mcp.Tool{Name: "receive", Description: "Agentbus: receive new messages on your subscribed channels. Pass ack with the batch token from your previous receive to acknowledge it; an unacknowledged batch is redelivered. wait_seconds (up to receive_max_wait_seconds) waits for messages when none are available; a larger value is rejected, and three consecutive empty waited receives return a polling error. To wait longer, run `agentbus wait` in a background shell instead of calling receive again. Messages delivered through a tag subscription carry matched_tags. tags/ in expired means your tag subscriptions lapsed from inactivity; re-subscribe with tags or re-register."},
 		func(ctx context.Context, req *mcp.CallToolRequest, in receiveIn) (*mcp.CallToolResult, any, error) {

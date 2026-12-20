@@ -197,7 +197,7 @@ func (f *File) TagSubscriptions() (sets [][]string, bad []string) {
 // 2026-09-29), normalized and deduplicated in file order; entries that are
 // not a valid tag (bus.NormalizeTags: a pattern with * is not one) are
 // returned in bad and omitted. Absent key: none. The
-// list is guidance register hands to agents; send does not enforce it.
+// list is register's repo_tags: additions to the machine's allowed tags.
 func (f *File) Tags() (tags []string, bad []string) {
 	list, _ := f.Raw["tags"].([]any)
 	for _, e := range list {

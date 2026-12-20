@@ -215,9 +215,11 @@ pass `[]` to clear them. Task lists do not take tags.
 
 ### Vocabulary
 
-Reuse the vocabulary in `references/tag-vocabulary.md` before inventing a
-tag, and never invent a synonym. `register` returns the repository's own
-additions in `repo_tags`.
+The authoritative list is `tags` in the machine's agentbus config, returned
+by `register` as `allowed_tags`, with the repository's additions in
+`repo_tags`; `references/tag-vocabulary.md` explains the default list. Never
+invent a synonym. `send` reports a tag outside both in `unknown_tags` (or
+rejects it under `tag_enforcement: reject`).
 
 ### When to tag
 

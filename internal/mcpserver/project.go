@@ -16,9 +16,10 @@ import (
 // registered with, so a later subscribe or unsubscribe by that identity edits
 // the right repository file even when the server started elsewhere.
 type projectDirs struct {
-	mu   sync.Mutex
-	m    map[string]string
-	keys map[string]string // session_key -> directory recorded at a register
+	mu       sync.Mutex
+	m        map[string]string
+	keys     map[string]string   // session_key -> directory recorded at a register
+	repoTags map[string][]string // top-level name -> repo tags read at its register
 }
 
 // setKey records the directory a register with sessionKey resolved, so a
@@ -47,6 +48,24 @@ func (p *projectDirs) set(as, dir string) {
 		p.m = map[string]string{}
 	}
 	p.m[as] = dir
+}
+
+// setTags records the repo tags read at a top-level register; tags returns
+// them for that name or, for a subagent (parent/name), its parent's.
+func (p *projectDirs) setTags(as string, tags []string) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.repoTags == nil {
+		p.repoTags = map[string][]string{}
+	}
+	p.repoTags[as] = tags
+}
+
+func (p *projectDirs) tags(as string) []string {
+	top, _, _ := strings.Cut(as, "/")
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.repoTags[top]
 }
 
 func (p *projectDirs) get(as string) (string, bool) {

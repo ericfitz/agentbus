@@ -15,7 +15,7 @@
 - Work lands directly on `main`. Each task commits only its own files, by path (never `git add -A`). Every commit message ends with:
   `Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>` and `Claude-Session: https://claude.ai/code/session_011fnCFsLQbaEkioknwNvkEa`.
 - Done gate for every task: `make verify` passes, and its output is shown, before the commit.
-- The subject, result and tag checks are in the MCP tool path, never in `bus.Send` or `bus.TaskUpdate`: the agentbus TUI composer and its complete key must keep working with no subject and no result.
+- The "required" checks (subject on send, result on completion) and the tag check are in the MCP tool path, never in `bus.Send` or `bus.TaskUpdate`: the agentbus TUI composer and its complete key must keep working with no subject and no result. Only the "required" checks live in MCP; field rules that hold for every caller (result is one line, allowed only on a completed task, cleared on reopen) live in the bus. Field rules that hold for every caller (result is one line, allowed only on a completed task, cleared on reopen) live in the bus.
 - New config keys are exactly `tags` and `tag_enforcement` (`warn` | `reject`, default `warn`). No other option, flag or config key.
 - `minCompatibleSchema` stays 18. Schema 19 only adds a column that schema 18 processes ignore, so no upgrade drain is triggered.
 - No fuzzy tag matching, no file watching, no cache or ticker for `last_call`, nothing for harnesses other than Claude Code in section 6.
@@ -215,7 +215,6 @@ func TestTaskResultLifecycle(t *testing.T) { // bus
 	// TaskUpdate{Result: "corrected"} on the completed task -> Result == "corrected"
 	// TaskUpdate{Status: pending} -> Result == ""            (reopen clears)
 	// TaskUpdate{Status: completed} with no Result -> succeeds, Result == ""   (the bus does not require it)
-	// TaskUpdate{Result: "x"} on a pending task -> *Error code "validation"
 }
 
 func TestTaskUpdateToolRequiresResult(t *testing.T) { // mcpserver
@@ -306,11 +305,11 @@ Run: `go test ./internal/...` then `make verify`. Expected: PASS.
 - [ ] **Step 7: Commit**
 
 ```bash
-git add internal/bus/messages.go internal/mcpserver internal/cli/identity.go internal/cli/cli_test.go internal/cli/skills/using-agentbus/SKILL.md docs/adr/0010-message-subjects.md
+git add <each changed internal/mcpserver file by path> internal/bus/messages.go internal/cli/identity.go internal/cli/cli_test.go internal/cli/skills/using-agentbus/SKILL.md docs/adr/0010-message-subjects.md
 git commit -m "feat: the MCP send tool requires a subject (#109, amends ADR 0010)"
 ```
 
-(`git add internal/mcpserver` here stages only tracked changes plus this task's test edits; confirm with `git status --short` that nothing unrelated is staged.)
+(List every changed internal/mcpserver file by path, never the directory; confirm with `git status --short` that nothing unrelated is staged. Size-budget reason for the commit message: the test churn updates existing sends that had no subject.)
 
 ---
 
@@ -348,7 +347,7 @@ func TestSeedTags(t *testing.T) { // config
 }
 
 func TestDefaultTagsMatchVocabularyFile(t *testing.T) { // cli/agent_text_test.go
-	// every backticked tag on the bullet lines from "- Activity" up to (not including) "- Repository"
+	// every backticked tag from the "- Activity" line up to (not including) the "- Repository" line, continuation lines included (area:dependency, area:gh, area:macos sit on them)
 	// of references/tag-vocabulary.md, as a set, equals config.DefaultTags() as a set
 }
 ```

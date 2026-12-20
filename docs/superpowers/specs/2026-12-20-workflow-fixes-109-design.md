@@ -126,7 +126,7 @@ install does the writing, so the order is natural).
 as one conditional `UPDATE sessions SET last_call=? WHERE sender=? AND last_call < ?-30000` in
 the shared MCP call path, marked `shortcut: 30s granularity, upgrade if last seen needs to be
 exact`. No cache or ticker. `discover`, register's `others`, and the
-agentbus TUI's agent list show it as `last_call`. A migration adds the column; re-running it is
+agentbus TUI health pane (which shares discover's session list) show it as `last_call`. A migration adds the column; re-running it is
 a no-op. Subagents stamp their own rows.
 
 ### 6. Stalled on a human

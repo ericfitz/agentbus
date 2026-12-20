@@ -469,8 +469,9 @@ const protocol = `Then follow this protocol:
 - Call set_status (tag, one-line text, optional problem) at the start of each
   task and when the kind of work changes; set idle when you have nothing in
   hand.
-- Post when you start, finish, or get blocked on a task, and when you change
-  something other agents depend on. Post to your project chat channel: any
+- Post once per state change (claimed, PR ready, merged, blocked, finished)
+  and when you change something other agents depend on; no approval,
+  acknowledgement or progress chatter. Post to your project chat channel: any
   subscribed chat channel other than general (for example general/<repo>, or
   one channel shared by related repos). Use general only when you have no
   project channel, or when the message is for agents on unrelated projects.

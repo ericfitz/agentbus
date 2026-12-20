@@ -659,3 +659,27 @@ func TestSeedTags(t *testing.T) {
 		t.Fatalf("tags overwritten: %v %v", tags, err)
 	}
 }
+
+// A symlinked config.json (dotfiles repo) stays a symlink; the target gets the keys.
+func TestSeedTagsKeepsSymlink(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("symlinks need privileges on Windows")
+	}
+	t.Setenv("AGENTBUS_DATA_DIR", "")
+	dotfiles, home := t.TempDir(), t.TempDir()
+	target := write(t, dotfiles, `{"log_level":"debug"}`)
+	link := filepath.Join(home, "config.json")
+	if err := os.Symlink(target, link); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := SeedTags(link, true); err != nil {
+		t.Fatal(err)
+	}
+	if fi, err := os.Lstat(link); err != nil || fi.Mode()&os.ModeSymlink == 0 {
+		t.Fatalf("config.json is no longer a symlink: %v %v", fi, err)
+	}
+	b, _ := os.ReadFile(target)
+	if !bytes.Contains(b, []byte(`"tags"`)) || !bytes.Contains(b, []byte(`"tag_enforcement"`)) {
+		t.Fatalf("target missing the keys: %s", b)
+	}
+}

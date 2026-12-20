@@ -504,6 +504,11 @@ func SeedTags(path string, write bool) ([]string, error) {
 func editFile(path string, write bool, edit func(map[string]json.RawMessage) []string) ([]string, error) {
 	raw := map[string]json.RawMessage{}
 	mode := os.FileMode(0o644)
+	// A symlinked config (a dotfiles repo) is edited in place at its target:
+	// renaming over the link would replace it with a regular file.
+	if resolved, err := filepath.EvalSymlinks(path); err == nil {
+		path = resolved
+	}
 	body, err := os.ReadFile(path)
 	switch {
 	case errors.Is(err, os.ErrNotExist):
@@ -541,6 +546,10 @@ func editFile(path string, write bool, edit func(map[string]json.RawMessage) []s
 		return nil, err
 	}
 	if err := tmp.Chmod(mode); err != nil {
+		_ = tmp.Close()
+		return nil, err
+	}
+	if err := tmp.Sync(); err != nil {
 		_ = tmp.Close()
 		return nil, err
 	}

@@ -820,7 +820,7 @@ When the agent's own status is missing or stale, a nudge about it comes
 first. The text never carries the subject, sender, channel or content of a
 message.
 The agent calls `receive` and handles what concerns it. The turn does not
-lift a park: a parked agent is still woken only by direct messages.
+lift a park: a parked agent is still woken only by direct messages and @mentions.
 
 **Off switch.** Set `codex_wake: false` (see [Configuration](#configuration-optional))
 and restart Codex. `agentbus park -as <name>` keeps the bridge but limits it to

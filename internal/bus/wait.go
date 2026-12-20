@@ -175,7 +175,7 @@ func (b *Bus) Wait(ctx context.Context, as string, channels []string, includeOwn
 	if timeout > 0 {
 		deadline = time.Now().Add(timeout)
 	}
-	skipBelow := map[string]int64{} // channel -> highest seq already rejected by match
+	skipBelow := map[string]int64{} // channel or tags/ source -> highest seq already rejected by match
 	for {
 		// Read the drain before peeking: the flip to final commits the final
 		// DMs and the phase together, so a stop seen here means the peek below
@@ -294,8 +294,8 @@ func (b *Bus) WaitAbove(ctx context.Context, as string, channels []string, inclu
 // peek selects, without side effects, the messages as has not been handed
 // yet: everything past each subscription's cursor and pending batch, the tag
 // source (receive's tags/ row) included. skipBelow raises the floor per
-// channel for messages a caller has already rejected; above raises it for
-// every channel (0 for none).
+// channel or tag source for messages a caller has already rejected; above
+// raises it for every channel (0 for none).
 func (b *Bus) peek(as string, channels []string, includeOwn bool, skipBelow map[string]int64, above int64) ([]Message, error) {
 	rows, err := b.db.Query("SELECT s.channel, s.cursor_seq, s.pending_end_seq, coalesce((SELECT c.kind FROM channels c WHERE c.name=s.channel),'') FROM subscriptions s WHERE s.sender=? ORDER BY s.channel", as)
 	if err != nil {

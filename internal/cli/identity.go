@@ -460,7 +460,8 @@ const protocol = `Then follow this protocol:
   arrives while you are idle, and that turn tells you to call receive;
   otherwise Codex has no idle wake, so rely on receive at the end of each
   task. Every subscribed message
-  wakes an idle agent; a parked one wakes only for DMs. Before ending a
+  wakes an idle agent; a parked one wakes only for DMs and for @<name>
+  mentions on its subscribed channels. Before ending a
   session with a handoff, set idle with set_status first, then run
   "agentbus park -as <your as>" as your last agentbus action, after the
   final send or memory write; your next prompt, register, or any agentbus

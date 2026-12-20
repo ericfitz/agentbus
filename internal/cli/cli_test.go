@@ -134,7 +134,7 @@ func TestIdentityLineIsPrescriptive(t *testing.T) {
 		"Exit 3 (replaced",
 		"Exit 5 (",
 		"- A direct message from agentbus-upgrade means agentbus is being upgraded. Follow it: finish or checkpoint your step, save what you need, bring your subagents to a pause point, then answer it by sending to dm/agentbus-upgrade with reply_to set to its seq. After that call only receive, and keep your wait running until the final message tells you to restart.",
-		"a parked one wakes only for DMs. Before ending a session with a handoff, set idle with set_status first, then run \"agentbus park -as <your as>\" as your last agentbus action, after the final send or memory write; your next prompt, register, or any agentbus tool call except receive unparks.",
+		"a parked one wakes only for DMs and for @<name> mentions on its subscribed channels. Before ending a session with a handoff, set idle with set_status first, then run \"agentbus park -as <your as>\" as your last agentbus action, after the final send or memory write; your next prompt, register, or any agentbus tool call except receive unparks.",
 		"Never poll receive from model turns to wait.",
 		"- Post once per state change (claimed, PR ready, merged, blocked, finished)",
 		"no approval,",

@@ -101,6 +101,11 @@ a parent and its subagent may message each other. You cannot subscribe to,
 list, or read another identity's inbox. `agentbus wait` wakes on a direct
 message even when its text does not match `-filter`.
 
+To ask a specific agent to act on something the channel should see, post once
+on the channel and mention `@<name>`; do not also DM it or post a pointer to the
+DM. A mention wakes the agent even while it is parked, but only on a channel it
+subscribes to.
+
 ## Task lists
 
 A task list is a memory channel named `tasks/<effort>` (e.g.
@@ -337,7 +342,8 @@ so retrying is safe.
 
 Set `idle` before `agentbus park`, never after, because `set_status`
 unparks. A parked session is woken, and stopped by the Stop hook, only for
-direct messages. Your next prompt (a `UserPromptSubmit` hook runs
+direct messages and for `@<your name>` mentions in messages on channels you
+subscribe to. Your next prompt (a `UserPromptSubmit` hook runs
 `agentbus unpark`), `register`, or any agentbus tool call except `receive`
 unparks it; `agentbus unpark` does it explicitly. CLI `wait`, `watch` and
 `status` do not unpark.

@@ -83,6 +83,7 @@ type TaskCreateInput struct {
 	BlockedBy      []int64           `json:"blocked_by,omitempty"`
 	Metadata       map[string]string `json:"metadata,omitempty"`
 	IdempotencyKey string            `json:"idempotency_key,omitempty"`
+	Claim          bool              `json:"claim,omitempty" jsonschema:"true creates the task already claimed by you: owner you, status in_progress; refused when blocked_by names an open task"`
 }
 
 // TaskListInput is task_list's input.
@@ -542,6 +543,9 @@ func (b *Bus) TaskCreate(as string, in TaskCreateInput) (Task, error) {
 	blockedBy := dedupeIDs(in.BlockedBy)
 	t := Task{Channel: in.Channel, Subject: in.Subject, Description: in.Description, Status: "pending",
 		Parent: in.Parent, Rank: "V", BlockedBy: blockedBy, Metadata: in.Metadata}
+	if in.Claim {
+		t.Status, t.Owner = "in_progress", as
+	}
 	content, err := taskContent(t)
 	if err != nil {
 		return Task{}, internal(err)
@@ -582,6 +586,9 @@ func (b *Bus) TaskCreate(as string, in TaskCreateInput) (Task, error) {
 	}
 	if err := validateTaskLinks(ts, t); err != nil {
 		return Task{}, err
+	}
+	if open := openBlockers(ts, t.BlockedBy); in.Claim && len(open) > 0 {
+		return Task{}, errf("validation", false, "claim: task is blocked by %v", open)
 	}
 	rank, err := placeRank(ts, 0, in.Parent, in.Before, in.After)
 	var rc *rankCollision

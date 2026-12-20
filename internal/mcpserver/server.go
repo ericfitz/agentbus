@@ -741,7 +741,7 @@ func newServer(exit context.Context, b *bus.Bus, cfg config.Config, log *slog.Lo
 			bv := b.WithContext(ctx) // a canceled call stops waiting for the write lock (#79)
 			return result(bv.Discover(in.As))
 		})
-	mcp.AddTool(s, &mcp.Tool{Name: "task_create", Description: "Agentbus: add a task to a task list (a memory channel named tasks/<name>; create one with create_channel kind=memory). New tasks are pending and unowned. parent nests it under an existing task in the same list; before or after (a sibling task id) places it, default last. blocked_by lists task ids in the same list that must complete first. One deliverable per task with an imperative subject; blocked_by only for real ordering dependencies, sibling order for priority."},
+	mcp.AddTool(s, &mcp.Tool{Name: "task_create", Description: "Agentbus: add a task to a task list (a memory channel named tasks/<name>; create one with create_channel kind=memory). New tasks are pending and unowned; claim=true creates the task owned by you and in_progress in the same step (no lease; set one with task_claim) and is refused when blocked_by names an open task. A retry with the same idempotency_key returns the first result. parent nests it under an existing task in the same list; before or after (a sibling task id) places it, default last. blocked_by lists task ids in the same list that must complete first. One deliverable per task with an imperative subject; blocked_by only for real ordering dependencies, sibling order for priority."},
 		func(ctx context.Context, req *mcp.CallToolRequest, in taskCreateIn) (*mcp.CallToolResult, any, error) {
 			bv := b.WithContext(ctx) // a canceled call stops waiting for the write lock (#79)
 			return result(bv.TaskCreate(in.As, in.TaskCreateInput))

@@ -159,7 +159,8 @@ unit of handoff: if you would otherwise write "remaining: X, Y, Z" in
    it is blocked: pick another task, do not force. A claimed task is
    `in_progress`; a task must have an owner to be `in_progress` (the bus
    refuses otherwise, and clearing the owner of an in-progress task is
-   refused too).
+   refused too). For work you are starting now, `task_create` with
+   `claim: true` creates and claims it in one call.
 3. When you stop: `task_update` with `status: completed`, or `task_release`
    to hand it back. To hand a task you own to a specific agent,
    `task_update` with `owner: <their name>`; it keeps its status. Never leave a

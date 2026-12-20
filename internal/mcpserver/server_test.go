@@ -2021,3 +2021,13 @@ func TestReceiveStopsWaitingWhenExitCanceledUnderHeldLock(t *testing.T) {
 		t.Fatalf("receive result = %s (IsError %v), want a retryable internal give-up envelope", text, res.IsError)
 	}
 }
+
+func TestTaskCreateClaimTool(t *testing.T) {
+	cs := testSession(t)
+	call(t, cs, "register", map[string]any{"name": "Sam"})
+	call(t, cs, "create_channel", map[string]any{"as": "Sam", "name": "tasks/work", "kind": "memory"})
+	created, res := call(t, cs, "task_create", map[string]any{"as": "Sam", "channel": "tasks/work", "subject": "ship it", "claim": true})
+	if res.IsError || created["status"] != "in_progress" || created["owner"] != "Sam" {
+		t.Fatalf("%+v %+v", created, res)
+	}
+}

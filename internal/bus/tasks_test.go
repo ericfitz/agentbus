@@ -378,3 +378,41 @@ func TestEmbedderEmbedsTaskRows(t *testing.T) {
 		t.Fatalf("backlog=%d (%v), want 0", st.EmbeddingBacklog, err)
 	}
 }
+
+func TestTaskCreateClaim(t *testing.T) {
+	b := newTestBus(t)
+	reg(t, b, "Sam")
+	taskList(t, b)
+	in := TaskCreateInput{Subject: "Do it", Claim: true, IdempotencyKey: "k"}
+	first := mustCreate(t, b, in)
+	if first.Status != "in_progress" || first.Owner != "Sam" || first.LeasedUntil != 0 {
+		t.Fatalf("%+v", first)
+	}
+	if again := mustCreate(t, b, in); again.ID != first.ID {
+		t.Fatalf("replay made a new task: %d vs %d", again.ID, first.ID)
+	}
+	list, err := b.TaskList("Sam", TaskListInput{Channel: "tasks/work"})
+	if err != nil || len(list) != 1 {
+		t.Fatalf("%v %+v", err, list)
+	}
+}
+
+func TestTaskCreateClaimWithOpenBlocker(t *testing.T) {
+	b := newTestBus(t)
+	reg(t, b, "Sam")
+	taskList(t, b)
+	blocker := mustCreate(t, b, TaskCreateInput{Subject: "first"})
+	_, err := b.TaskCreate("Sam", TaskCreateInput{Channel: "tasks/work", Subject: "second", Claim: true, BlockedBy: []int64{blocker.ID}})
+	wantCode(t, err, "validation")
+	if list, _ := b.TaskList("Sam", TaskListInput{Channel: "tasks/work"}); len(list) != 1 {
+		t.Fatalf("refused create left a task: %+v", list)
+	}
+	done := "completed"
+	if _, err := b.TaskUpdate("Sam", TaskPatch{ID: blocker.ID, Status: &done}); err != nil {
+		t.Fatal(err)
+	}
+	got := mustCreate(t, b, TaskCreateInput{Subject: "second", Claim: true, BlockedBy: []int64{blocker.ID}})
+	if got.Status != "in_progress" {
+		t.Fatalf("%+v", got)
+	}
+}

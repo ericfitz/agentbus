@@ -152,3 +152,19 @@ func TestHealthLinesShowHarness(t *testing.T) {
 		t.Fatalf("a session with no clientInfo must read unknown:\n%s", body)
 	}
 }
+
+func TestHealthLinesShowLastCall(t *testing.T) {
+	f := newFixture(t)
+	f.run(f.m.statusCmd())
+	body := strings.Join(f.m.healthLines(), "\n")
+	if !strings.Contains(body, "Sam") || strings.Contains(body, "last call") {
+		t.Fatalf("Sam line before any call:\n%s", body)
+	}
+	if err := f.ab.NoteCall("Sam"); err != nil {
+		t.Fatal(err)
+	}
+	f.run(f.m.statusCmd())
+	if body := strings.Join(f.m.healthLines(), "\n"); !strings.Contains(body, "last call 0m") {
+		t.Fatalf("Sam line lacks last call:\n%s", body)
+	}
+}

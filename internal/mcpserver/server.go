@@ -367,24 +367,40 @@ func wrapSchemaErrorsInEnvelope(next mcp.MethodHandler) mcp.MethodHandler {
 	}
 }
 
-// unparkOnToolCall ends a session's park (ADR 0025 decision 3) on every tool
-// call except receive, for the call's `as`, before the tool runs. register
-// carries no `as`; the bus clears its park itself. Only a name this process
-// owns is unparked, so a call as another identity cannot end its park. It is one middleware so no
-// tool can forget it. An error is logged and never fails the call.
-func unparkOnToolCall(b *bus.Bus, log *slog.Logger) mcp.Middleware {
+// onToolCall runs two jobs on every tool call, for the call's `as`, before the
+// tool runs. First it stamps the identity's last_call (#109), for every tool
+// including receive and for subagent names. Then it ends the session's park
+// (ADR 0025 decision 3) on every tool call except receive; only top-level
+// names can be parked. register carries no `as`: the handler stamps last_call
+// and the bus clears the park itself. Only a name this process owns is
+// touched, so a call as another identity cannot end its park or stamp it. It
+// is one middleware so no tool can forget it. An error is logged and never
+// fails the call.
+func onToolCall(b *bus.Bus, log *slog.Logger) mcp.Middleware {
 	return func(next mcp.MethodHandler) mcp.MethodHandler {
 		return func(ctx context.Context, method string, req mcp.Request) (mcp.Result, error) {
 			if method == "tools/call" {
-				if p, ok := req.GetParams().(*mcp.CallToolParamsRaw); ok && p.Name != "receive" && len(p.Arguments) > 0 {
+				if p, ok := req.GetParams().(*mcp.CallToolParamsRaw); ok && len(p.Arguments) > 0 {
 					var a struct {
 						As string `json:"as"`
 					}
-					// A subagent identity ("parent/child") is never parked (only top-level
-					// identities can be), so skip it without a bus call or a warning.
-					if json.Unmarshal(p.Arguments, &a) == nil && a.As != "" && !strings.Contains(a.As, "/") && b.Owns(a.As) {
-						if err := b.Unpark(a.As); err != nil && log != nil {
-							b.WarnLimited("unpark:"+a.As+":"+bus.NormText(err.Error()), "unpark on tool call", "tool", p.Name, "as", a.As, "err", err)
+					if json.Unmarshal(p.Arguments, &a) == nil && a.As != "" && b.Owns(a.As) {
+						// The stamp is best effort: it waits for the write lock at most
+						// 250ms, so a held lock cannot stall every tool call (a
+						// receive must still end promptly when a drain cancels exit, #79).
+						// shortcut: fixed 250ms wait, upgrade if stamps are lost under load.
+						sctx, cancel := context.WithTimeout(ctx, 250*time.Millisecond)
+						err := b.WithContext(sctx).NoteCall(a.As)
+						cancel()
+						if err != nil && log != nil {
+							b.WarnLimited("notecall:"+a.As+":"+bus.NormText(err.Error()), "note call on tool call", "tool", p.Name, "as", a.As, "err", err)
+						}
+						// A subagent identity ("parent/child") is never parked (only top-level
+						// identities can be), so skip it without a bus call or a warning.
+						if p.Name != "receive" && !strings.Contains(a.As, "/") {
+							if err := b.Unpark(a.As); err != nil && log != nil {
+								b.WarnLimited("unpark:"+a.As+":"+bus.NormText(err.Error()), "unpark on tool call", "tool", p.Name, "as", a.As, "err", err)
+							}
 						}
 					}
 				}
@@ -406,7 +422,7 @@ func newServer(exit context.Context, b *bus.Bus, cfg config.Config, log *slog.Lo
 		func(context.Context, *mcp.GetPromptRequest) (*mcp.GetPromptResult, error) {
 			return &mcp.GetPromptResult{Messages: []*mcp.PromptMessage{{Role: "user", Content: &mcp.TextContent{Text: cli.ConfigPrompt}}}}, nil
 		})
-	s.AddReceivingMiddleware(refuseWhenDrained(b), wrapSchemaErrorsInEnvelope, unparkOnToolCall(b, log))
+	s.AddReceivingMiddleware(refuseWhenDrained(b), wrapSchemaErrorsInEnvelope, onToolCall(b, log))
 	cwd, err := os.Getwd()
 	defaultContext := defaultContextFor(cwd, err, log)
 	dirs := &projectDirs{}
@@ -534,6 +550,9 @@ func newServer(exit context.Context, b *bus.Bus, cfg config.Config, log *slog.Lo
 			reg, err := b.RegisterSession(opts)
 			if err != nil {
 				return nil, nil, err
+			}
+			if err := b.NoteCall(reg.Sender); err != nil && log != nil {
+				b.WarnLimited("notecall:"+reg.Sender+":"+bus.NormText(err.Error()), "note call on register", "as", reg.Sender, "err", err)
 			}
 			dirs.set(reg.Sender, dir)
 			if in.Parent == "" && in.SessionKey != "" {
@@ -717,7 +736,7 @@ func newServer(exit context.Context, b *bus.Bus, cfg config.Config, log *slog.Lo
 			bv := b.WithContext(ctx) // a canceled call stops waiting for the write lock (#79)
 			return result(bv.MemoryFeedback(in.As, in.Items))
 		})
-	mcp.AddTool(s, &mcp.Tool{Name: "discover", Description: "Agentbus: list live registered identities with their repository context."},
+	mcp.AddTool(s, &mcp.Tool{Name: "discover", Description: "Agentbus: list live registered identities with their repository context, latest status and last_call: the unix-ms time of the identity's last agentbus tool call, accurate to about 30 seconds and absent until its first call. A live identity with an old last_call is running but not calling agentbus."},
 		func(ctx context.Context, req *mcp.CallToolRequest, in asIn) (*mcp.CallToolResult, any, error) {
 			bv := b.WithContext(ctx) // a canceled call stops waiting for the write lock (#79)
 			return result(bv.Discover(in.As))

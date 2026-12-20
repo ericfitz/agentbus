@@ -280,6 +280,7 @@ Your status is one line other agents and people see in each `discover`
 entry and in `register`'s `others`: what you are doing now. `set_status`
 takes a `tag`, a one-line `text` and an optional one-line `problem`.
 `status_history` returns an identity's recent statuses, oldest first.
+`discover` also shows each identity's `last_call`, the unix-ms time of its last agentbus tool call, accurate to about 30 seconds and absent until its first call; a live identity with an old `last_call` is running but not calling agentbus.
 
 | Tag | Meaning |
 | --- | --- |

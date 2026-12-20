@@ -23,7 +23,8 @@ import (
 // old-binary session must be restarted. Schema 17 is additive, but schema 16
 // processes are no longer expected to keep working: min_compatible_schema is
 // 17 (ADR 0037). Schema 18 is additive but raises the floor to 18 (#78): a
-// schema 17 process is restarted with the upgrade (ADR 0039).
+// schema 17 process is restarted with the upgrade (ADR 0039). Schema 19 is
+// additive and keeps the floor at 18: a schema 18 process ignores last_call.
 var migrations = map[int]func(tx *sql.Tx) error{
 	1:  dropMessagesBytes,
 	2:  addTables,                               // message_tags (ADR 0009)
@@ -48,6 +49,8 @@ var migrations = map[int]func(tx *sql.Tx) error{
 	// codex_wake_targets and the codex-wake leases row (ADR 0039); raises the
 	// floor to 18 (#78)
 	17: raiseFloor,
+	// sessions.last_call (#109); additive, the floor stays 18
+	18: addSessionLastCall,
 }
 
 // addTables is the step for a version that only adds tables: the schema DDL
@@ -390,6 +393,17 @@ func addSessionKeys(tx *sql.Tx) error {
 // guard has cleared it.
 func raiseFloor(tx *sql.Tx) error {
 	_, err := tx.Exec("INSERT INTO meta(key,value) VALUES('min_compatible_schema',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", minCompatibleSchema)
+	return err
+}
+
+// addSessionLastCall (schema 18 -> 19, #109) adds sessions.last_call, the
+// time of the identity's last agentbus tool call; existing rows get 0.
+func addSessionLastCall(tx *sql.Tx) error {
+	var has int
+	if err := tx.QueryRow("SELECT count(*) FROM pragma_table_info('sessions') WHERE name='last_call'").Scan(&has); err != nil || has > 0 {
+		return err
+	}
+	_, err := tx.Exec("ALTER TABLE sessions ADD COLUMN last_call INTEGER NOT NULL DEFAULT 0")
 	return err
 }
 

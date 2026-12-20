@@ -1835,8 +1835,8 @@ func TestMigrate16To17KeepsRunningV16Sessions(t *testing.T) {
 	for pass := 1; pass <= 2; pass++ {
 		b := reopenQuiet(t, cfg)
 		var uv, gen, minc int
-		if err := b.db.QueryRow("PRAGMA user_version").Scan(&uv); err != nil || uv != 18 {
-			t.Fatalf("pass %d: user_version = %d, %v, want 18", pass, uv, err)
+		if err := b.db.QueryRow("PRAGMA user_version").Scan(&uv); err != nil || uv != schemaVersion {
+			t.Fatalf("pass %d: user_version = %d, %v, want %d", pass, uv, err, schemaVersion)
 		}
 		if sessionKeyColumns(t, b.sqldb) != 1 {
 			t.Fatalf("pass %d: want exactly one session_key column", pass)
@@ -1941,8 +1941,8 @@ func TestMigrate16To17TwoOpeners(t *testing.T) {
 		t.Fatalf("entered = %d, want 2", n)
 	}
 	var uv int
-	if err := buses[0].db.QueryRow("PRAGMA user_version").Scan(&uv); err != nil || uv != 18 {
-		t.Fatalf("user_version = %d, %v, want 18", uv, err)
+	if err := buses[0].db.QueryRow("PRAGMA user_version").Scan(&uv); err != nil || uv != schemaVersion {
+		t.Fatalf("user_version = %d, %v, want %d", uv, err, schemaVersion)
 	}
 	if n := sessionKeyColumns(t, buses[0].sqldb); n != 1 {
 		t.Fatalf("session_key columns = %d, want 1", n)
@@ -1953,8 +1953,8 @@ func TestMigrate16To17TwoOpeners(t *testing.T) {
 func checkDrainSchema(t *testing.T, label string, b *Bus, wantPhase string) {
 	t.Helper()
 	var uv, floor int
-	if err := b.db.QueryRow("PRAGMA user_version").Scan(&uv); err != nil || uv != 18 {
-		t.Fatalf("%s: user_version = %d, %v, want 18", label, uv, err)
+	if err := b.db.QueryRow("PRAGMA user_version").Scan(&uv); err != nil || uv != schemaVersion {
+		t.Fatalf("%s: user_version = %d, %v, want %d", label, uv, err, schemaVersion)
 	}
 	if err := b.db.QueryRow("SELECT value FROM meta WHERE key='min_compatible_schema'").Scan(&floor); err != nil || floor != 18 {
 		t.Fatalf("%s: floor = %d, %v, want 18", label, floor, err)
@@ -2072,8 +2072,8 @@ func TestMigrate16To17FailureRollsBack(t *testing.T) {
 	restore()
 	b := reopenQuiet(t, cfg)
 	defer func() { _ = b.Close() }()
-	if err := b.db.QueryRow("PRAGMA user_version").Scan(&uv); err != nil || uv != 18 {
-		t.Fatalf("user_version after retry = %d, %v, want 18", uv, err)
+	if err := b.db.QueryRow("PRAGMA user_version").Scan(&uv); err != nil || uv != schemaVersion {
+		t.Fatalf("user_version after retry = %d, %v, want %d", uv, err, schemaVersion)
 	}
 }
 
@@ -2124,8 +2124,50 @@ func TestMigrateIsAtomicAcrossSteps(t *testing.T) {
 	if err := db.QueryRow("SELECT count(*) FROM sqlite_master WHERE name='half_done'").Scan(&has); err != nil || has != 1 {
 		t.Fatalf("half_done after a successful migration: %d, %v", has, err)
 	}
-	if uv, _ := userVersionAndFloor(t, db); uv != 18 {
-		t.Fatalf("user_version = %d, want 18", uv)
+	if uv, _ := userVersionAndFloor(t, db); uv != schemaVersion {
+		t.Fatalf("user_version = %d, want %d", uv, schemaVersion)
+	}
+}
+
+// shapeV18 opens a fresh database, drops the sessions.last_call column schema
+// 19 added, applies stmts, stamps it 18 and closes (the floor stays 18).
+func shapeV18(t *testing.T, stmts ...string) config.Config {
+	t.Helper()
+	cfg := config.Default()
+	cfg.DataDirectory = t.TempDir()
+	cfg.Path = filepath.Join(cfg.DataDirectory, "config.json")
+	b, err := Open(cfg, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, s := range append(append([]string{"ALTER TABLE sessions DROP COLUMN last_call"}, stmts...), "PRAGMA user_version = 18") {
+		if _, err := b.db.Exec(s); err != nil {
+			t.Fatalf("%s: %v", s, err)
+		}
+	}
+	if err := b.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return cfg
+}
+
+// TestMigrate18To19AddsLastCall: the column arrives with 0, a second open is a
+// no-op, and a schema 18 process's session INSERT and heartbeat UPDATE (which
+// name no last_call) still work on the migrated file.
+func TestMigrate18To19AddsLastCall(t *testing.T) {
+	cfg := shapeV18(t, "INSERT INTO sessions(sender,context,owner,heartbeat,registered_at) VALUES('Old','c','o',5,5)")
+	for pass := 1; pass <= 2; pass++ {
+		b := reopenQuiet(t, cfg)
+		uv, floor := userVersionAndFloor(t, b.sqldb)
+		if uv != 19 || floor != 18 {
+			t.Fatalf("pass %d: user_version=%d floor=%d, want 19 and 18", pass, uv, floor)
+		}
+		if n := countRows(t, b, "SELECT count(*) FROM sessions WHERE sender='Old' AND last_call=0"); n != 1 {
+			t.Fatalf("pass %d: Old row lacks last_call=0", pass)
+		}
+		mustExec(t, b.sqldb, "INSERT OR REPLACE INTO sessions(sender,context,owner,heartbeat,registered_at) VALUES('Old18','c','o',5,5)")
+		mustExec(t, b.sqldb, "UPDATE sessions SET heartbeat=6 WHERE owner='o'")
+		_ = b.Close()
 	}
 }
 
@@ -2159,8 +2201,8 @@ var codexWakeColumns = []string{"sender", "thread_id", "socket_path", "harness_p
 func checkSchema18(t *testing.T, label string, db *sql.DB) {
 	t.Helper()
 	var uv, floor int
-	if err := db.QueryRow("PRAGMA user_version").Scan(&uv); err != nil || uv != 18 {
-		t.Fatalf("%s: user_version = %d, %v, want 18", label, uv, err)
+	if err := db.QueryRow("PRAGMA user_version").Scan(&uv); err != nil || uv != schemaVersion {
+		t.Fatalf("%s: user_version = %d, %v, want %d", label, uv, err, schemaVersion)
 	}
 	if err := db.QueryRow("SELECT value FROM meta WHERE key='min_compatible_schema'").Scan(&floor); err != nil || floor != 18 {
 		t.Fatalf("%s: floor = %d, %v, want 18", label, floor, err)

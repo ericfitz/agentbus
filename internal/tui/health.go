@@ -13,6 +13,7 @@ import (
 
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/x/ansi"
+	"github.com/ericfitz/agentbus/internal/bus"
 	"github.com/ericfitz/agentbus/internal/config"
 	"github.com/ericfitz/agentbus/internal/mcpserver"
 )
@@ -119,6 +120,9 @@ func (m Model) healthLines() []string {
 		h := "unknown"
 		if s.Harness != "" {
 			h = strings.TrimSpace(s.Harness + " " + s.HarnessVersion)
+		}
+		if s.LastCall > 0 {
+			h += " · last call " + bus.ShortAge(m.clock().Sub(time.UnixMilli(s.LastCall)))
 		}
 		p("  %s %s\n", s.Sender, dim.Render(h))
 	}

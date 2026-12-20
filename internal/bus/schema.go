@@ -2,14 +2,15 @@ package bus
 
 import "strconv"
 
-const schemaVersion = 18
+const schemaVersion = 19
 
 // minCompatibleSchema is the lowest schema version whose binaries may keep
 // using the database. The drain tables raised it to 17: a schema 16 process
 // knows nothing of a drain and must be restarted (ADR 0037). Schema 18 (the
 // codex_wake_targets table and the codex-wake lease row, ADR 0039) raised it
 // to 18 (#78): a schema 17 build has no drain cap on a floor-guard refusal, so
-// it is restarted with the upgrade.
+// it is restarted with the upgrade. Schema 19 (sessions.last_call, #109) only
+// adds a column that schema 18 processes ignore, so the floor stays 18.
 const minCompatibleSchema = 18
 
 // upgradeDDL holds the coordinated-upgrade drain state: one row for the drain
@@ -181,7 +182,8 @@ CREATE TABLE IF NOT EXISTS sessions (
   harness_pid INTEGER NOT NULL DEFAULT 0,
   harness_start INTEGER NOT NULL DEFAULT 0,
   session_key TEXT NOT NULL DEFAULT '',
-  binding_epoch INTEGER NOT NULL DEFAULT 0
+  binding_epoch INTEGER NOT NULL DEFAULT 0,
+  last_call INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS sessions_heartbeat ON sessions(heartbeat);
 CREATE TABLE IF NOT EXISTS subscriptions (

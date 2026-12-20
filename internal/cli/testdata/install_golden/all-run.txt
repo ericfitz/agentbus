@@ -47,14 +47,14 @@ grok mcp add --scope user agentbus -- agentbus mcp
 agy mcp remove agentbus
 agy mcp add agentbus -- agentbus mcp
 --- files
-.agents/skills/using-agentbus/SKILL.md 09dfc2af1ed4
+.agents/skills/using-agentbus/SKILL.md ea0e3c90ddc3
 .agents/skills/using-agentbus/references/codex.md 3ad7ce114387
 .agents/skills/using-agentbus/references/tag-vocabulary.md 1945949b3cc8
 .agents/skills/using-agentbus/references/task-example.md a304dcbc2423
 .agents/skills/using-agentbus/references/upgrades.md 83adf11585d6
 .claude.json 695cad175cf0
 .claude/settings.json 0dba17cac15b
-.claude/skills/using-agentbus/SKILL.md 09dfc2af1ed4
+.claude/skills/using-agentbus/SKILL.md ea0e3c90ddc3
 .claude/skills/using-agentbus/references/codex.md 3ad7ce114387
 .claude/skills/using-agentbus/references/tag-vocabulary.md 1945949b3cc8
 .claude/skills/using-agentbus/references/task-example.md a304dcbc2423
@@ -65,7 +65,7 @@ agy mcp add agentbus -- agentbus mcp
 .codex/prompts/agentbus.md ad27420bfc2d
 .gemini/config/hooks.json fa055d104b63
 .gemini/config/mcp_config.json 96faed0be941
-.gemini/config/skills/using-agentbus/SKILL.md 09dfc2af1ed4
+.gemini/config/skills/using-agentbus/SKILL.md ea0e3c90ddc3
 .gemini/config/skills/using-agentbus/references/codex.md 3ad7ce114387
 .gemini/config/skills/using-agentbus/references/tag-vocabulary.md 1945949b3cc8
 .gemini/config/skills/using-agentbus/references/task-example.md a304dcbc2423
@@ -74,7 +74,7 @@ agy mcp add agentbus -- agentbus mcp
 .grok/config.toml 657568740f66
 .grok/hooks/agentbus.json f92df386a73b
 .grok/rules/agentbus.md f5a3333d5b2b
-.grok/skills/using-agentbus/SKILL.md 09dfc2af1ed4
+.grok/skills/using-agentbus/SKILL.md ea0e3c90ddc3
 .grok/skills/using-agentbus/references/codex.md 3ad7ce114387
 .grok/skills/using-agentbus/references/tag-vocabulary.md 1945949b3cc8
 .grok/skills/using-agentbus/references/task-example.md a304dcbc2423

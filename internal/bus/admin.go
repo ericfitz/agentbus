@@ -85,7 +85,7 @@ func (b *Bus) liveSessions(db dbOrTx) ([]Session, error) {
 	if err != nil {
 		return nil, err
 	}
-	rows, err := db.Query("SELECT sender, context, registered_at, harness, harness_version FROM sessions WHERE heartbeat >= ? ORDER BY sender", cutoff)
+	rows, err := db.Query("SELECT sender, context, registered_at, harness, harness_version, last_call FROM sessions WHERE heartbeat >= ? ORDER BY sender", cutoff)
 	if err != nil {
 		return nil, internal(err)
 	}
@@ -93,7 +93,7 @@ func (b *Bus) liveSessions(db dbOrTx) ([]Session, error) {
 	out := []Session{}
 	for rows.Next() {
 		var s Session
-		if err := rows.Scan(&s.Sender, &s.Context, &s.RegisteredAt, &s.Harness, &s.HarnessVersion); err != nil {
+		if err := rows.Scan(&s.Sender, &s.Context, &s.RegisteredAt, &s.Harness, &s.HarnessVersion, &s.LastCall); err != nil {
 			return nil, internal(err)
 		}
 		out = append(out, s)

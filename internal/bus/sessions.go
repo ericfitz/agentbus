@@ -59,6 +59,9 @@ type Session struct {
 	// Status is the session's latest status (issue #43); nil when it never
 	// set one.
 	Status *AgentStatus `json:"status,omitempty"`
+	// LastCall is the unix-ms time of the identity's last agentbus tool call,
+	// accurate to about 30 seconds (NoteCall); omitted until its first call.
+	LastCall int64 `json:"last_call,omitempty"`
 }
 
 // cleanClientField makes a clientInfo string safe to store and show:
@@ -935,6 +938,21 @@ func (b *Bus) restoreOne(q execQuerier, name string) bool {
 		b.warnLimited("restore:"+name+":"+normText(err.Error()), "restore session", "name", name, "err", err)
 	}
 	return ok
+}
+
+// NoteCall records a tool call as as: it sets sessions.last_call to now unless
+// the stored value is under 30 seconds old. It writes nothing while this
+// process is too old for the database.
+// shortcut: 30s granularity, upgrade if last seen needs to be exact.
+func (b *Bus) NoteCall(as string) error {
+	if b.errRestartRequired() != nil {
+		return nil
+	}
+	now := b.nowMs()
+	if _, err := b.db.Exec("UPDATE sessions SET last_call=? WHERE sender=? AND last_call < ?", now, as, now-30000); err != nil {
+		return internal(err)
+	}
+	return nil
 }
 
 // Heartbeat refreshes every session this process owns, then puts back any

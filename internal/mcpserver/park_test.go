@@ -82,7 +82,7 @@ func TestUnparkMiddlewareSkipsSubagentNamesSilently(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = b.Close() })
 	reached := false
-	h := unparkOnToolCall(b, log)(func(context.Context, string, mcp.Request) (mcp.Result, error) {
+	h := onToolCall(b, log)(func(context.Context, string, mcp.Request) (mcp.Result, error) {
 		reached = true
 		return nil, nil
 	})

@@ -196,14 +196,18 @@ func (b *Bus) Wait(ctx context.Context, as string, channels []string, includeOwn
 		for _, m := range msgs {
 			if match == nil || match(m) {
 				out = append(out, m)
-			} else if m.Seq > skipBelow[m.Channel] {
-				skipBelow[m.Channel] = m.Seq
+			} else {
+				src := m.Channel // peek floors tag-delivered messages by the tag source row
+				if len(m.MatchedTags) > 0 {
+					src = tagSource
+				}
+				skipBelow[src] = max(skipBelow[src], m.Seq)
 			}
 		}
 		if len(out) > 0 {
 			return out, nil
 		}
-		if len(msgs) > 0 {
+		if len(msgs) > 0 && ctx.Err() == nil {
 			continue // everything rejected: look past it at once
 		}
 		if !deadline.IsZero() && time.Now().After(deadline) {

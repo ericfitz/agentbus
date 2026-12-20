@@ -320,3 +320,31 @@ func TestWaitLooksPastRejectedBacklog(t *testing.T) {
 		t.Fatalf("%v %v", got, err)
 	}
 }
+
+// A rejected tag-delivered message must not make Wait spin: it is recorded
+// under the tag source, so the next peek moves past it and the timeout holds.
+func TestWaitRejectedTagMessageDoesNotSpin(t *testing.T) {
+	b, sam, kim := setupTwo(t)
+	if _, err := b.CreateChannel(sam, "ops", "ordinary"); err != nil {
+		t.Fatal(err)
+	}
+	if err := b.SubscribeTags(kim, []string{"release"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := b.Send(sam, SendInput{Channel: "ops", Content: "shipped", Tags: []string{"release"}}); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan []Message, 1)
+	go func() {
+		got, _ := b.Wait(context.Background(), kim, nil, false, func(Message) bool { return false }, 100*time.Millisecond)
+		done <- got
+	}()
+	select {
+	case got := <-done:
+		if len(got) != 0 {
+			t.Fatalf("rejected message returned: %v", got)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("Wait spun past its timeout")
+	}
+}

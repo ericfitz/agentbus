@@ -322,3 +322,106 @@ func TestDiscoverIncludesStatus(t *testing.T) {
 		t.Fatal("offline name listed")
 	}
 }
+
+func latest(t *testing.T, b *Bus, name string) AgentStatus {
+	t.Helper()
+	s, err := b.LatestStatus(name)
+	if err != nil || s == nil {
+		t.Fatalf("latest %s = %v, %v", name, s, err)
+	}
+	return *s
+}
+
+func wantLatest(t *testing.T, b *Bus, name, tag, text, problem string) {
+	t.Helper()
+	if s := latest(t, b, name); s.Tag != tag || s.Text != text || s.Problem != problem {
+		t.Fatalf("latest = %+v, want %s / %q / %q", s, tag, text, problem)
+	}
+}
+
+func mustWrote(t *testing.T, want bool, wrote bool, err error) {
+	t.Helper()
+	if err != nil || wrote != want {
+		t.Fatalf("wrote = %v, %v; want %v", wrote, err, want)
+	}
+}
+
+func TestPromptStatusSetAndClear(t *testing.T) {
+	b := newTestBus(t)
+	reg(t, b, "Sam")
+	if _, err := b.SetStatus("Sam", "implementing", "writing tests", "slow CI"); err != nil {
+		t.Fatal(err)
+	}
+	w, err := b.SetPromptStatus("Sam", "permission_prompt")
+	mustWrote(t, true, w, err)
+	wantLatest(t, b, "Sam", "needs-human", "waiting on a permission prompt", "")
+	rev := latest(t, b, "Sam").Revision
+	w, err = b.SetPromptStatus("Sam", "elicitation_dialog")
+	mustWrote(t, false, w, err)
+	if latest(t, b, "Sam").Revision != rev {
+		t.Fatal("a second notification must write nothing")
+	}
+	w, err = b.ClearPromptStatus("Sam")
+	mustWrote(t, true, w, err)
+	w, err = b.SetPromptStatus("Sam", "elicitation_dialog")
+	mustWrote(t, true, w, err)
+	wantLatest(t, b, "Sam", "needs-human", "waiting on an input dialog", "")
+	if _, err := b.ClearPromptStatus("Sam"); err != nil {
+		t.Fatal(err)
+	}
+	w, err = b.SetPromptStatus("Sam", "idle_prompt")
+	mustWrote(t, false, w, err)
+	wantLatest(t, b, "Sam", "implementing", "writing tests", "slow CI")
+	w, err = b.SetPromptStatus("Sam", "permission_prompt")
+	mustWrote(t, true, w, err)
+	w, err = b.ClearPromptStatus("Sam/impl")
+	mustWrote(t, true, w, err)
+	wantLatest(t, b, "Sam", "implementing", "writing tests", "slow CI")
+	w, err = b.ClearPromptStatus("Sam")
+	mustWrote(t, false, w, err)
+}
+
+func TestClearPromptStatusLeavesOtherStatuses(t *testing.T) {
+	b := newTestBus(t)
+	reg(t, b, "Sam")
+	if _, err := b.SetPromptStatus("Sam", "permission_prompt"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := b.SetStatus("Sam", "reviewing", "PR 12", ""); err != nil {
+		t.Fatal(err)
+	}
+	w, err := b.ClearPromptStatus("Sam")
+	mustWrote(t, false, w, err)
+	wantLatest(t, b, "Sam", "reviewing", "PR 12", "")
+	if _, err := b.SetStatus("Sam", "needs-human", "need a decision on the schema", ""); err != nil {
+		t.Fatal(err)
+	}
+	w, err = b.ClearPromptStatus("Sam")
+	mustWrote(t, false, w, err)
+	wantLatest(t, b, "Sam", "needs-human", "need a decision on the schema", "")
+}
+
+func TestClearPromptStatusWithoutPrior(t *testing.T) {
+	b := newTestBus(t)
+	reg(t, b, "Sam")
+	if _, err := b.SetPromptStatus("Sam", "permission_prompt"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := b.ClearPromptStatus("Sam"); err != nil {
+		t.Fatal(err)
+	}
+	wantLatest(t, b, "Sam", "idle", "no status set", "")
+
+	b.cfg.StatusHistoryCount = 1
+	reg(t, b, "Kim")
+	if _, err := b.SetStatus("Kim", "implementing", "x", ""); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := b.SetPromptStatus("Kim", "permission_prompt"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := b.ClearPromptStatus("Kim"); err != nil {
+		t.Fatal(err)
+	}
+	wantLatest(t, b, "Kim", "idle", "no status set", "")
+}

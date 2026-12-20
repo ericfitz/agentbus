@@ -78,6 +78,19 @@ func (b *Bus) writeStatus(name string, owned bool, tag, text, problem string) (A
 	if err := validStatusLine("problem", problem, 0); err != nil {
 		return AgentStatus{}, err
 	}
+	st, err := b.insertStatus(tx, name, tag, text, problem)
+	if err != nil {
+		return AgentStatus{}, err
+	}
+	if err := tx.Commit(); err != nil {
+		return AgentStatus{}, internal(err)
+	}
+	return st, nil
+}
+
+// insertStatus appends a revision for name and prunes the history to
+// status_history_count.
+func (b *Bus) insertStatus(tx dbOrTx, name, tag, text, problem string) (AgentStatus, error) {
 	st := AgentStatus{Identity: name, Tag: tag, Text: text, Problem: problem, SetAt: b.nowMs()}
 	if err := tx.QueryRow(`INSERT INTO statuses(identity, revision, tag, text, problem, set_at)
 SELECT ?, COALESCE(MAX(revision),0)+1, ?, ?, ?, ? FROM statuses WHERE identity=? RETURNING revision`,
@@ -87,10 +100,116 @@ SELECT ?, COALESCE(MAX(revision),0)+1, ?, ?, ?, ? FROM statuses WHERE identity=?
 	if _, err := tx.Exec("DELETE FROM statuses WHERE identity=? AND revision <= ?", name, st.Revision-int64(b.cfg.StatusHistoryCount)); err != nil {
 		return AgentStatus{}, internal(err)
 	}
-	if err := tx.Commit(); err != nil {
-		return AgentStatus{}, internal(err)
-	}
 	return st, nil
+}
+
+// promptStatusText maps Claude Code's notification_type to the text of the
+// auto needs-human status (#109). A status is the auto one when its tag is
+// needs-human and its text is one of these.
+var promptStatusText = map[string]string{
+	"permission_prompt":  "waiting on a permission prompt",
+	"elicitation_dialog": "waiting on an input dialog",
+}
+
+func isPromptStatus(s AgentStatus) bool {
+	if s.Tag != "needs-human" {
+		return false
+	}
+	for _, t := range promptStatusText {
+		if s.Text == t {
+			return true
+		}
+	}
+	return false
+}
+
+// SetPromptStatus marks name needs-human because its harness is waiting on the
+// human (Notification hook, #109). A notification type outside the table, or a
+// status that is already the auto one, writes nothing. name needs a live
+// session; a subagent name stamps its top-level parent.
+func (b *Bus) SetPromptStatus(name, notificationType string) (bool, error) {
+	text, ok := promptStatusText[notificationType]
+	if !ok {
+		return false, nil
+	}
+	if err := b.errRestartRequired(); err != nil {
+		return false, err
+	}
+	name, _, _ = strings.Cut(name, "/")
+	tx, err := b.db.Begin()
+	if err != nil {
+		return false, internal(err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	if err := b.liveInTx(tx, name); err != nil {
+		return false, err
+	}
+	var cur AgentStatus
+	err = tx.QueryRow("SELECT tag, text FROM statuses WHERE identity=? ORDER BY revision DESC LIMIT 1", name).Scan(&cur.Tag, &cur.Text)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return false, internal(err)
+	}
+	if err == nil && isPromptStatus(cur) {
+		return false, nil
+	}
+	if _, err := b.insertStatus(tx, name, "needs-human", text, ""); err != nil {
+		return false, err
+	}
+	if err := tx.Commit(); err != nil {
+		return false, internal(err)
+	}
+	return true, nil
+}
+
+// ClearPromptStatus replaces name's newest status with the one before it when
+// the newest is the auto needs-human status, or with idle / "no status set"
+// when there is no earlier revision. Any other newest status is left alone.
+// No session check; a subagent name clears its top-level parent.
+func (b *Bus) ClearPromptStatus(name string) (bool, error) {
+	if err := b.errRestartRequired(); err != nil {
+		return false, err
+	}
+	name, _, _ = strings.Cut(name, "/")
+	if s, err := b.LatestStatus(name); err != nil || s == nil || !isPromptStatus(*s) {
+		return false, err
+	}
+	tx, err := b.db.Begin()
+	if err != nil {
+		return false, internal(err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	rows, err := tx.Query("SELECT tag, text, problem FROM statuses WHERE identity=? ORDER BY revision DESC LIMIT 2", name)
+	if err != nil {
+		return false, internal(err)
+	}
+	var last []AgentStatus
+	for rows.Next() {
+		var s AgentStatus
+		if err := rows.Scan(&s.Tag, &s.Text, &s.Problem); err != nil {
+			_ = rows.Close()
+			return false, internal(err)
+		}
+		last = append(last, s)
+	}
+	err = rows.Err()
+	_ = rows.Close()
+	if err != nil {
+		return false, internal(err)
+	}
+	if len(last) == 0 || !isPromptStatus(last[0]) {
+		return false, nil // cleared by someone else since the check
+	}
+	prev := AgentStatus{Tag: "idle", Text: "no status set"}
+	if len(last) == 2 {
+		prev = last[1]
+	}
+	if _, err := b.insertStatus(tx, name, prev.Tag, prev.Text, prev.Problem); err != nil {
+		return false, err
+	}
+	if err := tx.Commit(); err != nil {
+		return false, internal(err)
+	}
+	return true, nil
 }
 
 // liveInTx is SessionLive on a write transaction, failing not_registered.

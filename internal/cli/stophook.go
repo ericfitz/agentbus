@@ -61,9 +61,6 @@ func StopHookCodex(cfg config.Config, in io.Reader, out, warn io.Writer) {
 // waiting, may be the reason.
 func stopHook(cfg config.Config, in io.Reader, out, warn io.Writer, nudgeAlone bool, emit func(out io.Writer, reason string)) {
 	hi, _ := ReadHookInput(in, hookInputWait) // missing or odd input: the zero value
-	if hi.StopHookActive || hi.StopHookActiveGrok {
-		return
-	}
 	if hi.Cwd == "" {
 		hi.Cwd, _ = os.Getwd()
 	}
@@ -78,6 +75,10 @@ func stopHook(cfg config.Config, in io.Reader, out, warn io.Writer, nudgeAlone b
 	as, _ := hookSessionIdentity(b, hi, h, herr, hi.Cwd, io.Discard)
 	if as == "" {
 		return // no live row, binding or keyless harness row for this session, and the cwd name is another's
+	}
+	_, _ = b.ClearPromptStatus(as) // the turn ended: any permission prompt is answered (#109)
+	if hi.StopHookActive || hi.StopHookActiveGrok {
+		return
 	}
 	if reason := stopReason(b, cfg, as, true, nudgeAlone); reason != "" {
 		emit(out, reason)

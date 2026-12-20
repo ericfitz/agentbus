@@ -107,3 +107,46 @@ func TestDiscoverWithStatusesListsAll(t *testing.T) {
 		t.Fatalf("discover: %v %v", err, ss)
 	}
 }
+
+func TestToolCallClearsPromptStatus(t *testing.T) {
+	cfg := config.Default()
+	cfg.DataDirectory = t.TempDir()
+	cs := sessionOn(t, cfg)
+	admin, err := bus.Open(cfg, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = admin.Close() })
+	call(t, cs, "register", map[string]any{"name": "Sam"})
+	call(t, cs, "register", map[string]any{"name": "impl", "parent": "Sam"})
+	arm := func() {
+		t.Helper()
+		call(t, cs, "set_status", map[string]any{"as": "Sam", "tag": "implementing", "text": "work"})
+		if w, err := admin.SetPromptStatus("Sam", "permission_prompt"); err != nil || !w {
+			t.Fatalf("set prompt: %v %v", w, err)
+		}
+	}
+	tagNow := func() string {
+		t.Helper()
+		s, err := admin.LatestStatus("Sam")
+		if err != nil || s == nil {
+			t.Fatalf("latest: %v %v", s, err)
+		}
+		return s.Tag
+	}
+	arm()
+	call(t, cs, "list_channels", map[string]any{"as": "Sam"})
+	if tagNow() != "implementing" {
+		t.Fatalf("list_channels must clear, tag %s", tagNow())
+	}
+	arm()
+	call(t, cs, "receive", map[string]any{"as": "Sam"})
+	if tagNow() != "implementing" {
+		t.Fatalf("receive must clear, tag %s", tagNow())
+	}
+	arm()
+	call(t, cs, "list_channels", map[string]any{"as": "Sam/impl"})
+	if tagNow() != "implementing" {
+		t.Fatalf("a subagent call must clear the parent, tag %s", tagNow())
+	}
+}

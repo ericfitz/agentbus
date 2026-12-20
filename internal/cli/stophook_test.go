@@ -425,3 +425,18 @@ func TestStopHookClaudeHonorsStopHookActive(t *testing.T) {
 		t.Fatalf("stop_hook_active must print nothing: %q", got)
 	}
 }
+
+func TestStopHookClearsPromptStatus(t *testing.T) {
+	cfg, cwd, me := nudgeEnv(t, "implementing", "work", 0, nil)
+	b := peerBus(t, cfg, me)
+	if w, err := b.SetPromptStatus(me, "permission_prompt"); err != nil || !w {
+		t.Fatalf("set prompt: %v %v", w, err)
+	}
+	if got := runHook(cfg, cwd, map[string]any{"stop_hook_active": true}); got != "" {
+		t.Fatalf("a continuing stop must print nothing, got %q", got)
+	}
+	s, err := b.LatestStatus(me)
+	if err != nil || s == nil || s.Tag != "implementing" {
+		t.Fatalf("latest = %+v %v, want implementing", s, err)
+	}
+}

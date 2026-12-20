@@ -368,9 +368,10 @@ func wrapSchemaErrorsInEnvelope(next mcp.MethodHandler) mcp.MethodHandler {
 	}
 }
 
-// onToolCall runs two jobs on every tool call, for the call's `as`, before the
+// onToolCall runs three jobs on every tool call, for the call's `as`, before the
 // tool runs. First it stamps the identity's last_call (#109), for every tool
-// including receive and for subagent names. Then it ends the session's park
+// including receive and for subagent names, and clears the auto needs-human
+// status (#109). Then it ends the session's park
 // (ADR 0025 decision 3) on every tool call except receive; only top-level
 // names can be parked. register carries no `as`: the handler stamps last_call
 // and the bus clears the park itself. Only a name this process owns is
@@ -395,6 +396,14 @@ func onToolCall(b *bus.Bus, log *slog.Logger) mcp.Middleware {
 						cancel()
 						if err != nil && log != nil {
 							b.WarnLimited("notecall:"+a.As+":"+bus.NormText(err.Error()), "note call on tool call", "tool", p.Name, "as", a.As, "err", err)
+						}
+						// The auto needs-human status ends with the identity's next call
+						// (a subagent's call is its parent's), best effort like the stamp.
+						cctx, ccancel := context.WithTimeout(ctx, 250*time.Millisecond)
+						_, cerr := b.WithContext(cctx).ClearPromptStatus(a.As)
+						ccancel()
+						if cerr != nil && log != nil {
+							b.WarnLimited("clearprompt:"+a.As+":"+bus.NormText(cerr.Error()), "clear prompt status on tool call", "tool", p.Name, "as", a.As, "err", cerr)
 						}
 						// A subagent identity ("parent/child") is never parked (only top-level
 						// identities can be), so skip it without a bus call or a warning.

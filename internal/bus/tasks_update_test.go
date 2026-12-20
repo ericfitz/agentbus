@@ -887,3 +887,39 @@ func TestOwnerHandsOff(t *testing.T) {
 		t.Fatalf("in-progress handoff keeps status: %+v %v", res.Task, err)
 	}
 }
+
+func TestTaskResultLifecycle(t *testing.T) {
+	b := newTestBus(t)
+	reg(t, b, "Sam")
+	taskList(t, b)
+	tk := mustCreate(t, b, TaskCreateInput{Subject: "x"})
+	if _, err := b.TaskClaim("Sam", tk.ID, 0, ""); err != nil {
+		t.Fatal(err)
+	}
+	done, pending, text := "completed", "pending", "  merged as 4f2c1ab  "
+	res, err := b.TaskUpdate("Sam", TaskPatch{ID: tk.ID, Status: &done, Result: text})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Task.Result != "merged as 4f2c1ab" {
+		t.Fatalf("result = %q", res.Task.Result)
+	}
+	got, err := b.TaskGet("Sam", tk.ID)
+	if err != nil || got.Result != "merged as 4f2c1ab" {
+		t.Fatalf("TaskGet: %+v %v", got, err)
+	}
+	sums, err := b.TaskList("Sam", TaskListInput{Channel: "tasks/work"})
+	if err != nil || len(sums) != 1 || sums[0].Result != "merged as 4f2c1ab" || !sums[0].HasDetails {
+		t.Fatalf("TaskList: %+v %v", sums, err)
+	}
+	if res, err = b.TaskUpdate("Sam", TaskPatch{ID: tk.ID, Result: "corrected"}); err != nil || res.Task.Result != "corrected" {
+		t.Fatalf("edit on completed: %+v %v", res.Task, err)
+	}
+	if res, err = b.TaskUpdate("Sam", TaskPatch{ID: tk.ID, Status: &pending}); err != nil || res.Task.Result != "" {
+		t.Fatalf("reopen must clear result: %+v %v", res.Task, err)
+	}
+	// The bus does not require a result; the MCP tool does.
+	if res, err = b.TaskUpdate("Sam", TaskPatch{ID: tk.ID, Status: &done}); err != nil || res.Task.Status != "completed" || res.Task.Result != "" {
+		t.Fatalf("complete without result: %+v %v", res.Task, err)
+	}
+}

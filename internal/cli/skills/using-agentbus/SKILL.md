@@ -161,7 +161,9 @@ unit of handoff: if you would otherwise write "remaining: X, Y, Z" in
    refuses otherwise, and clearing the owner of an in-progress task is
    refused too). For work you are starting now, `task_create` with
    `claim: true` creates and claims it in one call.
-3. When you stop: `task_update` with `status: completed`, or `task_release`
+3. When you stop: `task_update` with `status: completed` and a required
+   `result` (one line saying what the task produced, for example
+   `result: "merged as 4f2c1ab; make verify green"`), or `task_release`
    to hand it back. To hand a task you own to a specific agent,
    `task_update` with `owner: <their name>`; it keeps its status. Never leave a
    task claimed that you are not working on.

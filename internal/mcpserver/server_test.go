@@ -2031,3 +2031,50 @@ func TestTaskCreateClaimTool(t *testing.T) {
 		t.Fatalf("%+v %+v", created, res)
 	}
 }
+
+func TestTaskUpdateToolRequiresResult(t *testing.T) {
+	cfg := config.Default()
+	cfg.DataDirectory = t.TempDir()
+	b, err := bus.Open(cfg, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = b.Close() })
+	st, ct := mcp.NewInMemoryTransports()
+	ctx := context.Background()
+	if _, err := NewServer(b, cfg).Connect(ctx, st, nil); err != nil {
+		t.Fatal(err)
+	}
+	cs, err := mcp.NewClient(&mcp.Implementation{Name: "test", Version: "0"}, nil).Connect(ctx, ct, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = cs.Close() })
+
+	call(t, cs, "register", map[string]any{"name": "Sam"})
+	call(t, cs, "create_channel", map[string]any{"as": "Sam", "name": "tasks/work", "kind": "memory"})
+	first, _ := call(t, cs, "task_create", map[string]any{"as": "Sam", "channel": "tasks/work", "subject": "one"})
+	id := int64(first["id"].(float64))
+
+	for _, force := range []bool{false, true} {
+		out, res := call(t, cs, "task_update", map[string]any{"as": "Sam", "task_id": id, "status": "completed", "force": force})
+		if !res.IsError || out["code"] != "validation" || out["message"] != "result is required when completing a task" {
+			t.Fatalf("force=%v: want result-required error, got %v", force, out)
+		}
+	}
+	out, res := call(t, cs, "task_update", map[string]any{"as": "Sam", "task_id": id, "status": "completed", "result": "done: merged"})
+	if res.IsError || out["task"].(map[string]any)["result"] != "done: merged" {
+		t.Fatalf("complete with result: %v", out)
+	}
+
+	// A task completed without a result (as the agentbus TUI does) stays editable.
+	second, _ := call(t, cs, "task_create", map[string]any{"as": "Sam", "channel": "tasks/work", "subject": "two"})
+	id2 := int64(second["id"].(float64))
+	done := "completed"
+	if _, err := b.TaskUpdate("Sam", bus.TaskPatch{ID: id2, Status: &done}); err != nil {
+		t.Fatal(err)
+	}
+	if out, res := call(t, cs, "task_update", map[string]any{"as": "Sam", "task_id": id2, "description": "more"}); res.IsError {
+		t.Fatalf("edit of a result-less completed task: %v", out)
+	}
+}

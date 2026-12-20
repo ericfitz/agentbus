@@ -616,6 +616,9 @@ func (m *Model) renderTaskBlock(t bus.TaskSummary, byID map[int64]bus.TaskSummar
 		if detail.Description != "" {
 			lines = append(lines, detail.Description)
 		}
+		if detail.Result != "" {
+			lines = append(lines, "result: "+detail.Result)
+		}
 		for _, bid := range detail.BlockedBy {
 			subj := "#" + itoa(bid)
 			if s, ok := byID[bid]; ok {

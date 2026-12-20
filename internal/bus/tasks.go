@@ -44,6 +44,7 @@ type Task struct {
 	Revision     int64             `json:"revision"`
 	Subject      string            `json:"subject"`
 	Description  string            `json:"description,omitempty"`
+	Result       string            `json:"result,omitempty"`
 	Status       string            `json:"status"`
 	Owner        string            `json:"owner,omitempty"`
 	Parent       int64             `json:"parent,omitempty"`
@@ -69,6 +70,7 @@ type TaskSummary struct {
 	Depth        int     `json:"depth"`
 	OpenBlockers []int64 `json:"open_blockers,omitempty"`
 	LeasedUntil  int64   `json:"leased_until,omitempty"`
+	Result       string  `json:"result,omitempty"`
 	HasDetails   bool    `json:"has_details,omitempty"`
 }
 
@@ -99,6 +101,7 @@ type TaskListInput struct {
 type taskDoc struct {
 	Subject     string            `json:"subject"`
 	Description string            `json:"description,omitempty"`
+	Result      string            `json:"result,omitempty"`
 	Status      string            `json:"status"`
 	Owner       string            `json:"owner,omitempty"`
 	Parent      int64             `json:"parent,omitempty"`
@@ -111,7 +114,7 @@ type taskDoc struct {
 // taskContent returns the JSON document stored as t's memory content.
 func taskContent(t Task) (string, error) {
 	j, err := json.Marshal(taskDoc{
-		Subject: t.Subject, Description: t.Description, Status: t.Status,
+		Subject: t.Subject, Description: t.Description, Result: t.Result, Status: t.Status,
 		Owner: t.Owner, Parent: t.Parent, Rank: t.Rank, BlockedBy: t.BlockedBy,
 		LeasedUntil: t.LeasedUntil, Metadata: t.Metadata,
 	})
@@ -182,7 +185,7 @@ func loadTasks(q querier, channel string) ([]Task, error) {
 		}
 		ts = append(ts, Task{
 			ID: id, Channel: channel, Revision: rev,
-			Subject: d.Subject, Description: d.Description, Status: d.Status,
+			Subject: d.Subject, Description: d.Description, Result: d.Result, Status: d.Status,
 			Owner: d.Owner, Parent: d.Parent, Rank: d.Rank, BlockedBy: d.BlockedBy,
 			LeasedUntil: d.LeasedUntil, Metadata: d.Metadata,
 			UpdatedAt: createdAt, UpdatedBy: sender, seq: seq,
@@ -756,8 +759,8 @@ func (b *Bus) TaskList(as string, in TaskListInput) ([]TaskSummary, error) {
 		sums = append(sums, TaskSummary{
 			ID: t.ID, Subject: t.Subject, Status: t.Status, Owner: t.Owner,
 			Parent: t.Parent, Depth: depth[t.ID], OpenBlockers: t.OpenBlockers,
-			LeasedUntil: t.LeasedUntil,
-			HasDetails:  t.Description != "" || len(t.Metadata) > 0 || len(t.BlockedBy) > 0,
+			LeasedUntil: t.LeasedUntil, Result: t.Result,
+			HasDetails: t.Description != "" || t.Result != "" || len(t.Metadata) > 0 || len(t.BlockedBy) > 0,
 		})
 	}
 	return trimToBytes(sums, taskSummaryBytes, min(b.cfg.ResultDefaultKiB*1024, trimHardCeilingBytes)), nil

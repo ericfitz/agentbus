@@ -14,8 +14,8 @@ agy mcp add agentbus -- agentbus mcp
 --- files
 .gemini/config/hooks.json fa055d104b63
 .gemini/config/mcp_config.json 96faed0be941
-.gemini/config/skills/using-agentbus/SKILL.md d48e1538d43f
+.gemini/config/skills/using-agentbus/SKILL.md 701cf641a918
 .gemini/config/skills/using-agentbus/references/codex.md 3ad7ce114387
 .gemini/config/skills/using-agentbus/references/tag-vocabulary.md 1945949b3cc8
-.gemini/config/skills/using-agentbus/references/task-example.md a304dcbc2423
+.gemini/config/skills/using-agentbus/references/task-example.md 350bd721cc0c
 .gemini/config/skills/using-agentbus/references/upgrades.md 83adf11585d6

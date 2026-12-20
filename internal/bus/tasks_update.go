@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
+	"strings"
 )
 
 // TaskPatch is task_update's input: absent fields are unchanged. Before and
@@ -17,6 +18,7 @@ type TaskPatch struct {
 	Owner           *string           `json:"owner,omitempty"`
 	Subject         *string           `json:"subject,omitempty"`
 	Description     *string           `json:"description,omitempty"`
+	Result          string            `json:"result,omitempty" jsonschema:"one line, 1-200 characters, saying what the task produced; required with status completed, refused on a task that is not completed"`
 	Parent          *int64            `json:"parent,omitempty"`
 	Before          int64             `json:"before,omitempty"`
 	After           int64             `json:"after,omitempty"`
@@ -72,7 +74,7 @@ func ownerGuardBlocked(cur Task, p TaskPatch, as string) bool {
 // task; ownerKnown reports whether a candidate owner has ever registered.
 func applyPatch(ts []Task, cur Task, p TaskPatch, as string, now int64, ownerKnown func(string) (bool, error)) (Task, error) {
 	// Rule 1: delete cannot be combined with any other change.
-	if p.Delete && (p.Status != nil || p.Owner != nil || p.Subject != nil || p.Description != nil ||
+	if p.Delete && (p.Status != nil || p.Owner != nil || p.Subject != nil || p.Description != nil || p.Result != "" ||
 		p.Parent != nil || p.Before != 0 || p.After != 0 || len(p.AddBlockedBy) > 0 ||
 		len(p.RemoveBlockedBy) > 0 || p.LeasedUntil != nil || p.Metadata != nil) {
 		return Task{}, errf("validation", false, "delete cannot be combined with other changes")
@@ -198,6 +200,21 @@ func applyPatch(ts []Task, cur Task, p TaskPatch, as string, now int64, ownerKno
 			}
 		}
 		patched.Status = ns
+	}
+
+	// Result: stored only on a completed task and dropped when the task
+	// leaves completed (a reopened task has no outcome yet).
+	if patched.Status != "completed" {
+		if p.Result != "" {
+			return Task{}, errf("validation", false, "result is only for a completed task")
+		}
+		patched.Result = ""
+	} else if p.Result != "" {
+		r := strings.TrimSpace(p.Result)
+		if err := validStatusLine("result", r, 1); err != nil {
+			return Task{}, err
+		}
+		patched.Result = r
 	}
 
 	// An in_progress task always needs a non-empty owner. Checked as an

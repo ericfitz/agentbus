@@ -676,3 +676,30 @@ func TestTaskRowCutEndsInEllipsis(t *testing.T) {
 	}
 	t.Fatal("no row for the long task")
 }
+
+func TestTaskBlockShowsResult(t *testing.T) {
+	f := newFixture(t)
+	f.key("esc")
+	if _, err := f.ab.CreateChannel(f.sam, "tasks/work", "memory"); err != nil {
+		t.Fatal(err)
+	}
+	tk, err := f.ab.TaskCreate(f.sam, bus.TaskCreateInput{Channel: "tasks/work", Subject: "ship"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	done := "completed"
+	if _, err := f.ab.TaskUpdate(f.sam, bus.TaskPatch{ID: tk.ID, Status: &done, Result: "merged as 4f2c1ab"}); err != nil {
+		t.Fatal(err)
+	}
+	f.run(f.m.statusCmd())
+	f.selectTaskChannel(t, "tasks/work")
+	f.key("tab")
+	cmd := f.m.expandTask()
+	if cmd == nil {
+		t.Fatal("a task with only a result must have details to expand")
+	}
+	f.run(cmd)
+	if got := ansi.Strip(f.m.renderStream()); !strings.Contains(got, "result: merged as 4f2c1ab") {
+		t.Fatalf("expanded block should show the result:\n%s", got)
+	}
+}

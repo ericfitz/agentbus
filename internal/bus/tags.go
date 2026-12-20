@@ -12,16 +12,8 @@ import (
 // maxTags is the per-message (and per-subscription) tag ceiling (ADR 0009).
 const maxTags = 10
 
-// maxTagLen caps a stored tag, and a pattern's prefix, at 32 characters in
-// total (spec 2026-10-06 decision 6; was 20). The parts around the colon
-// have no limit of their own.
-const maxTagLen = config.MaxTagLen
-
 // tagRuleText is the rule as NormalizeTags states it to the caller.
 const tagRuleText = "tag %q must be 1-32 characters of a-z, 0-9 and -, with at most one : between other characters"
-
-// validTag reports whether t (already lowercased) is a storable tag.
-func validTag(t string) bool { return config.ValidTag(t) }
 
 // normalizeTagList is the shared body of NormalizeTags and the pattern
 // normalizer: lowercase, reject any entry valid rejects (one bad entry fails
@@ -54,7 +46,7 @@ func normalizeTagList(tags []string, valid func(string) bool, badFmt, capFmt str
 // maxTags. nil in, nil out. Exported for repoconfig's persistent tag sets.
 // Filters take patterns instead: see NormalizeTagPatterns.
 func NormalizeTags(tags []string) ([]string, error) {
-	return normalizeTagList(tags, validTag, tagRuleText, "at most %d tags per message")
+	return normalizeTagList(tags, config.ValidTag, tagRuleText, "at most %d tags per message")
 }
 
 // tagPrefixRe is what may precede a pattern's trailing *: the start of some
@@ -74,9 +66,9 @@ func NormalizeTagPatterns(patterns []string) ([]string, error) {
 func validTagPattern(p string) bool {
 	prefix, ok := strings.CutSuffix(p, "*")
 	if !ok {
-		return validTag(p)
+		return config.ValidTag(p)
 	}
-	return len(prefix) <= maxTagLen && tagPrefixRe.MatchString(prefix)
+	return len(prefix) <= config.MaxTagLen && tagPrefixRe.MatchString(prefix)
 }
 
 // tagRange maps a pattern to the inclusive byte range of the tags it

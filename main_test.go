@@ -1280,7 +1280,8 @@ func TestChildEnvironmentHasNoMarkerCI(t *testing.T) {
 		}
 	}
 	env = append(env, "PATH="+stubDir+string(os.PathListSeparator)+os.Getenv("PATH"),
-		"HOME="+home, "USERPROFILE="+home, "AGENTBUS_DATA_DIR="+filepath.Join(home, "data"))
+		"HOME="+home, "USERPROFILE="+home, "AGENTBUS_DATA_DIR="+filepath.Join(home, "data"),
+		"AGENTBUS_CONFIG="+filepath.Join(home, "config.json"))
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, bin, "install", "-harness", "claude")

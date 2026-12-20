@@ -151,6 +151,8 @@ so one pattern matching two tags on a message counts once. Schema v10 adds
 `lo` and `hi` to `tag_subscription_tags`. `matched_tags` lists the
 message's tags, not the patterns.
 
-The bus does not enforce a vocabulary. The using-agentbus skill keys the
+The bus does not enforce a vocabulary. (Amended by #109: the MCP `send` tool
+now reports or rejects tags outside the user-wide allowed list; see
+`docs/superpowers/specs/2026-12-20-workflow-fixes-109-design.md`.) The using-agentbus skill keys the
 dimensions (`env:`, `repo:`, `area:`, `kind:`) and keeps triage tags flat.
 Spec: `docs/superpowers/specs/2026-10-06-structured-tags-design.md`.

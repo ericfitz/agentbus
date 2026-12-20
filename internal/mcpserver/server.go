@@ -368,16 +368,15 @@ func wrapSchemaErrorsInEnvelope(next mcp.MethodHandler) mcp.MethodHandler {
 	}
 }
 
-// onToolCall runs three jobs on every tool call, for the call's `as`, before the
-// tool runs. First it stamps the identity's last_call (#109), for every tool
-// including receive and for subagent names, and clears the auto needs-human
-// status (#109). Then it ends the session's park
-// (ADR 0025 decision 3) on every tool call except receive; only top-level
-// names can be parked. register carries no `as`: the handler stamps last_call
-// and the bus clears the park itself. Only a name this process owns is
-// touched, so a call as another identity cannot end its park or stamp it. It
-// is one middleware so no tool can forget it. An error is logged and never
-// fails the call.
+// onToolCall runs before every tool call, for the call's `as`, and does three
+// things. It stamps the identity's last_call, clears the auto needs-human status
+// (both for every tool including receive, and for subagent names, whose call
+// counts as the parent's), and ends the session's park (ADR 0025 decision 3)
+// except on receive; only top-level names can be parked. register carries no
+// `as`: its handler stamps last_call and the bus clears the park itself. Only
+// a name this process owns is touched, so a call as another identity cannot
+// end its park or stamp it. It is one middleware so no tool can forget it. An
+// error is logged and never fails the call.
 func onToolCall(b *bus.Bus, log *slog.Logger) mcp.Middleware {
 	return func(next mcp.MethodHandler) mcp.MethodHandler {
 		return func(ctx context.Context, method string, req mcp.Request) (mcp.Result, error) {
@@ -387,21 +386,19 @@ func onToolCall(b *bus.Bus, log *slog.Logger) mcp.Middleware {
 						As string `json:"as"`
 					}
 					if json.Unmarshal(p.Arguments, &a) == nil && a.As != "" && b.Owns(a.As) {
-						// The stamp is best effort: it waits for the write lock at most
-						// 250ms, so a held lock cannot stall every tool call (a
-						// receive must still end promptly when a drain cancels exit, #79).
+						// The stamp and the status clear are best effort: together
+						// they wait for the write lock at most 250ms, so a held lock
+						// cannot stall every tool call (a receive must still end
+						// promptly when a drain cancels exit, #79).
 						// shortcut: fixed 250ms wait, upgrade if stamps are lost under load.
 						sctx, cancel := context.WithTimeout(ctx, 250*time.Millisecond)
-						err := b.WithContext(sctx).NoteCall(a.As)
-						cancel()
+						bv := b.WithContext(sctx)
+						err := bv.NoteCall(a.As)
 						if err != nil && log != nil {
 							b.WarnLimited("notecall:"+a.As+":"+bus.NormText(err.Error()), "note call on tool call", "tool", p.Name, "as", a.As, "err", err)
 						}
-						// The auto needs-human status ends with the identity's next call
-						// (a subagent's call is its parent's), best effort like the stamp.
-						cctx, ccancel := context.WithTimeout(ctx, 250*time.Millisecond)
-						_, cerr := b.WithContext(cctx).ClearPromptStatus(a.As)
-						ccancel()
+						_, cerr := bv.ClearPromptStatus(a.As)
+						cancel()
 						if cerr != nil && log != nil {
 							b.WarnLimited("clearprompt:"+a.As+":"+bus.NormText(cerr.Error()), "clear prompt status on tool call", "tool", p.Name, "as", a.As, "err", cerr)
 						}

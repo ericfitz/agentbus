@@ -537,9 +537,10 @@ func run(cmd string, args []string) int {
 			unknownFormat(cmd, *format)
 		}
 		return 0
-	case "subagent-hook":
-		// Installed as a Claude Code SubagentStart hook by agentbus install
-		// (ADR 0016). Always exits 0 and prints nothing on any failure.
+	case "subagent-hook", "notify-hook":
+		// Installed as Claude Code SubagentStart (ADR 0016) and Notification
+		// (#109) hooks by agentbus install. Always exits 0 and prints nothing
+		// on stdout on any failure.
 		cfg, err := loadConfig(cmd, args)
 		if errors.Is(err, flag.ErrHelp) {
 			return 0
@@ -548,20 +549,11 @@ func run(cmd string, args []string) int {
 			fmt.Fprintln(os.Stderr, "agentbus:", err)
 			return 0
 		}
-		cli.SubagentHook(cfg, os.Stdin, os.Stdout, os.Stderr)
-		return 0
-	case "notify-hook":
-		// Installed as a Claude Code Notification hook by agentbus install
-		// (#109). Always exits 0 and prints nothing on stdout.
-		cfg, err := loadConfig(cmd, args)
-		if errors.Is(err, flag.ErrHelp) {
-			return 0
+		if cmd == "notify-hook" {
+			cli.NotifyHook(cfg, os.Stdin, os.Stderr)
+		} else {
+			cli.SubagentHook(cfg, os.Stdin, os.Stdout, os.Stderr)
 		}
-		if err != nil {
-			fmt.Fprintln(os.Stderr, "agentbus:", err)
-			return 0
-		}
-		cli.NotifyHook(cfg, os.Stdin, os.Stderr)
 		return 0
 	case "help", "-h", "--help":
 		if code := noArgs(cmd, args); code != 0 {

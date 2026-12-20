@@ -91,7 +91,7 @@ User config (`internal/config`) gains:
 ```
 
 - `tags` absent: the built-in default, today's core vocabulary from
-  `references/tag-vocabulary.md` (41 tags). Present: replaces the default wholesale. Each entry
+  `references/tag-vocabulary.md` (35 tags). Present: replaces the default wholesale. Each entry
   must be a valid tag; an invalid one fails config load naming the entry, like other settings.
 - `tag_enforcement`: `warn` (default when absent) or `reject`; any other value fails config
   load.

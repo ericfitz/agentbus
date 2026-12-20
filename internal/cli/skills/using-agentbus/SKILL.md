@@ -309,6 +309,12 @@ pass `problem` with what is in your way. Set `idle` when you finish and have
 nothing in hand. If you stop with a `planning`, `implementing` or `reviewing`
 status that is stale, or with no status, the Stop hook asks you to update it.
 
+On Claude Code, agentbus sets `needs-human` with `waiting on a permission
+prompt` (or `waiting on an input dialog`) by itself when you sit on a prompt
+nobody answers, and restores your previous status on your next agentbus call or
+at the end of the turn. Do not set it back yourself. Read it on another agent
+as "stalled on its human".
+
 A status belongs to the identity, so there is one line per identity, not per
 session. Subagents do not set a status; the top-level session's status covers
 them. The bus keeps the last `status_history_count` statuses of each identity

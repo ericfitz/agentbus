@@ -326,7 +326,8 @@ identity` SessionStart hook, an `agentbus stop-hook` Stop hook (for Claude Code,
 each replaces an older plain entry), an `agentbus
 unpark` UserPromptSubmit hook (ADR 0025; for Codex `agentbus unpark -format codex`, which
 replaces the plain entry), and (Claude Code only) an `agentbus
-subagent-hook` SubagentStart hook (backing the file up to `.bak` first), and
+subagent-hook` SubagentStart hook and an `agentbus notify-hook` Notification hook
+(matcher `permission_prompt|elicitation_dialog`) (backing the file up to `.bak` first), and
 installs the `using-agentbus` skill (`SKILL.md` and its `references/` files
 beside it). The skill, prompt, command and rule files are agentbus's own:
 install rewrites them without a backup and deletes a `.bak` an older
@@ -334,7 +335,7 @@ install left beside one. Hook and skill paths:
 
 | Harness | Hooks | Skill |
 |---------|-------|-------|
-| Claude Code | `~/.claude/settings.json` (SessionStart, Stop, UserPromptSubmit, SubagentStart) | `~/.claude/skills/using-agentbus/SKILL.md` |
+| Claude Code | `~/.claude/settings.json` (SessionStart, Stop, UserPromptSubmit, SubagentStart, Notification) | `~/.claude/skills/using-agentbus/SKILL.md` |
 | Codex | `~/.codex/hooks.json` (SessionStart, Stop, UserPromptSubmit) | `~/.agents/skills/using-agentbus/SKILL.md` |
 | Grok Build | `~/.grok/hooks/agentbus.json` (Stop, UserPromptSubmit; see below) | `~/.grok/skills/using-agentbus/SKILL.md` |
 | Antigravity | `~/.gemini/config/hooks.json` (SessionStart, PreInvocation, Stop; see [Antigravity](#antigravity-manual-setup)) | `~/.gemini/config/skills/using-agentbus/SKILL.md` |
@@ -422,7 +423,7 @@ For each harness it removes:
   that CLI on PATH it prints the entry to delete by hand (for Antigravity,
   `agy mcp remove agentbus`);
 - the hook commands that contain `agentbus identity`, `agentbus stop-hook`,
-  `agentbus unpark` or `agentbus subagent-hook` (a substring match, so a
+  `agentbus unpark`, `agentbus subagent-hook` or `agentbus notify-hook` (a substring match, so a
   hook whose command merely contains one of these, such as a wrapper script
   line, is removed too; the plain `agentbus stop-hook` an older agentbus wrote
   to Claude Code is removed as well), from `~/.claude/settings.json`,
@@ -694,7 +695,8 @@ leaves your other hooks alone):
   "SessionStart": [ { "hooks": [ { "type": "command", "command": "agentbus identity" } ] } ],
   "Stop": [ { "hooks": [ { "type": "command", "command": "agentbus stop-hook -format claude" } ] } ],
   "UserPromptSubmit": [ { "hooks": [ { "type": "command", "command": "agentbus unpark" } ] } ],
-  "SubagentStart": [ { "hooks": [ { "type": "command", "command": "agentbus subagent-hook" } ] } ]
+  "SubagentStart": [ { "hooks": [ { "type": "command", "command": "agentbus subagent-hook" } ] } ],
+  "Notification": [ { "matcher": "permission_prompt|elicitation_dialog", "hooks": [ { "type": "command", "command": "agentbus notify-hook" } ] } ]
 } }
 ```
 
@@ -1308,7 +1310,7 @@ the Codex app-server daemon, after installing the build and restarting Codex.
   `identity` reads its stdin for the hook's JSON, never from a terminal: a
   caller that leaves a pipe open and never closes it makes the command wait
   500 ms.
-- Every hook (`identity`, `stop-hook`, `unpark` and `subagent-hook`, with
+- Every hook (`identity`, `stop-hook`, `unpark`, `subagent-hook` and `notify-hook`, with
   their `-format antigravity` adapters) gives up on a busy database after 3
   seconds, not the roughly 15 the database's own retries take, and fails
   open: the reason goes to stderr (`agentbus stop-hook:
@@ -1347,6 +1349,15 @@ the Codex app-server daemon, after installing the build and restarting Codex.
   `cwd` and `agent_type` from stdin and, when its session is registered,
   prints `hookSpecificOutput.additionalContext`
   telling the subagent to register only if its prompt asks it to. Always exits 0.
+- `agentbus notify-hook` is the Claude Code Notification hook (matcher
+  `permission_prompt|elicitation_dialog`). It reads `cwd`, `session_id` and
+  `notification_type` from stdin and, when its session is registered, sets the
+  agent's status to `needs-human` with `waiting on a permission prompt` (or
+  `waiting on an input dialog`). Claude Code fires it only after a prompt has
+  waited about six seconds, so it marks an agent stalled on its human, not
+  one whose human is at the keyboard. The status clears on the agent's next
+  agentbus call or at the end of the turn. Prints nothing on stdout and always
+  exits 0.
 - `agentbus wait` exits 0 when a message arrives or when its identity has no
   live session, 1 on `-timeout`, 2 on an error, 3 when a newer `agentbus wait`
   for the same identity replaced it or the identity is held by another harness

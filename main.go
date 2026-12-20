@@ -70,7 +70,7 @@ const waitRestartLine = "agentbus: upgrade in progress or this build is too old;
 
 // usage is the top-level usage line, printed to stdout for help and when no
 // command is given.
-const usage = "usage: agentbus <install|config|uninstall|mcp|tui|status|upgrade|reset|delete-channel|identity|subscribe|unsubscribe|wait|watch (deprecated)|park|unpark|set-status|statuses|export-memories|stop-hook|subagent-hook|version> [flags]"
+const usage = "usage: agentbus <install|config|uninstall|mcp|tui|status|upgrade|reset|delete-channel|identity|subscribe|unsubscribe|wait|watch (deprecated)|park|unpark|set-status|statuses|export-memories|stop-hook|subagent-hook|notify-hook|version> [flags]"
 
 func main() {
 	// Undo the CI marker the termquery package set at init so children do not
@@ -549,6 +549,19 @@ func run(cmd string, args []string) int {
 			return 0
 		}
 		cli.SubagentHook(cfg, os.Stdin, os.Stdout, os.Stderr)
+		return 0
+	case "notify-hook":
+		// Installed as a Claude Code Notification hook by agentbus install
+		// (#109). Always exits 0 and prints nothing on stdout.
+		cfg, err := loadConfig(cmd, args)
+		if errors.Is(err, flag.ErrHelp) {
+			return 0
+		}
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "agentbus:", err)
+			return 0
+		}
+		cli.NotifyHook(cfg, os.Stdin, os.Stderr)
 		return 0
 	case "help", "-h", "--help":
 		if code := noArgs(cmd, args); code != 0 {

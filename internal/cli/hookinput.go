@@ -19,6 +19,9 @@ type HookInput struct {
 	StopHookActive     bool   `json:"stop_hook_active"`
 	StopHookActiveGrok bool   `json:"stopHookActive"`
 
+	// NotificationType is the Claude Code Notification hook's type.
+	NotificationType string `json:"notification_type"`
+
 	// Prompt is the UserPromptSubmit prompt text (Claude Code and Codex).
 	Prompt string `json:"prompt"`
 

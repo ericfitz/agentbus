@@ -74,6 +74,9 @@ const (
 	// subagentHookCommand is Claude Code only (ADR 0016): Codex subagents get
 	// their own MCP process, and no other harness has a SubagentStart prompt.
 	subagentHookCommand = "agentbus subagent-hook"
+	// notifyHookCommand is Claude Code only: it marks the agent stalled on a
+	// permission prompt or input dialog (#109).
+	notifyHookCommand = "agentbus notify-hook"
 )
 
 // skillFS is the using-agentbus skill (SKILL.md and its reference files),

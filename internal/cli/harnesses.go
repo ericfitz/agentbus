@@ -73,6 +73,8 @@ var harnesses = []harness{
 			{"Stop", stopHookClaudeCommand, "", []string{stopHookCommand}},
 			{"UserPromptSubmit", unparkHookCommand, "", nil},
 			{"SubagentStart", subagentHookCommand, "", nil},
+			// shortcut: Claude Code only, upgrade when another harness exposes a permission-prompt hook
+			{"Notification", notifyHookCommand, "permission_prompt|elicitation_dialog", nil},
 		},
 		files: skillFiles(".claude/"),
 	},

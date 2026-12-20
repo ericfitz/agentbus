@@ -38,7 +38,7 @@ func TestParkEndedByToolCallsExceptReceive(t *testing.T) {
 	for name, args := range map[string]map[string]any{
 		"discover":      {"as": "Sam"},
 		"list_channels": {"as": "Sam"},
-		"send":          {"as": "Sam", "channel": "general", "content": "hi"},
+		"send":          {"as": "Sam", "channel": "general", "content": "hi", "subject": "s"},
 		"task_list":     {"as": "Sam", "channel": "tasks/x"},
 	} {
 		park()

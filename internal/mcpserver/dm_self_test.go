@@ -13,7 +13,7 @@ import (
 func TestSendToOwnInboxIsAToolError(t *testing.T) {
 	cs := testSession(t)
 	call(t, cs, "register", map[string]any{"name": "Sam"})
-	_, res := call(t, cs, "send", map[string]any{"as": "Sam", "channel": "dm/Sam", "content": "note to self"})
+	_, res := call(t, cs, "send", map[string]any{"subject": "s", "as": "Sam", "channel": "dm/Sam", "content": "note to self"})
 	if !res.IsError {
 		t.Fatal("a DM to your own inbox must fail")
 	}

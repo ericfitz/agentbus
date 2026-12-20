@@ -99,17 +99,17 @@ func TestRegisterSendReceiveOverMCP(t *testing.T) {
 	kim, _ := call(t, peer, "register", map[string]any{"name": "Kim"})
 	call(t, cs, "create_channel", map[string]any{"as": "Sam", "name": "dev", "kind": "ordinary"})
 	call(t, peer, "subscribe", map[string]any{"as": kim["as"], "channel": "dev"})
-	call(t, cs, "send", map[string]any{"as": "Sam", "channel": "dev", "content": "hi"})
+	call(t, cs, "send", map[string]any{"subject": "s", "as": "Sam", "channel": "dev", "content": "hi"})
 	r, _ := call(t, peer, "receive", map[string]any{"as": "Kim"})
 	msgs := r["messages"].([]any)
 	if len(msgs) != 1 || r["batch"] == "" {
 		t.Fatalf("%v", r)
 	}
-	_, res := call(t, cs, "send", map[string]any{"as": "Nobody", "channel": "dev", "content": "x"})
+	_, res := call(t, cs, "send", map[string]any{"subject": "s", "as": "Nobody", "channel": "dev", "content": "x"})
 	if !res.IsError || !strings.Contains(res.Content[0].(*mcp.TextContent).Text, "not_registered") {
 		t.Fatalf("error must be a tool error carrying the code: %+v", res)
 	}
-	_, res = call(t, cs, "send", map[string]any{"channel": "dev", "content": "x"})
+	_, res = call(t, cs, "send", map[string]any{"subject": "s", "channel": "dev", "content": "x"})
 	if !res.IsError {
 		t.Fatal("missing as must fail")
 	}
@@ -440,7 +440,7 @@ func TestRegisterSubscribesDefaultsWithoutRepoFile(t *testing.T) {
 	}
 	// A message on general is now received without an explicit subscribe.
 	kim, _ := call(t, peer, "register", map[string]any{"name": "Kim"})
-	call(t, peer, "send", map[string]any{"as": kim["as"], "channel": "general", "content": "hi"})
+	call(t, peer, "send", map[string]any{"subject": "s", "as": kim["as"], "channel": "general", "content": "hi"})
 	got, _ := call(t, cs, "receive", map[string]any{"as": "Sam"})
 	if msgs, _ := got["messages"].([]any); len(msgs) != 1 {
 		t.Fatal(got)
@@ -511,7 +511,7 @@ func TestRegisterSubscribesListedChannelsAndReportsUnknown(t *testing.T) {
 		t.Fatal(reg)
 	}
 	kim, _ := call(t, cs, "register", map[string]any{"name": "Kim"})
-	call(t, cs, "send", map[string]any{"as": kim["as"], "channel": "general", "content": "unseen"})
+	call(t, cs, "send", map[string]any{"subject": "s", "as": kim["as"], "channel": "general", "content": "unseen"})
 	got, _ := call(t, cs, "receive", map[string]any{"as": "Sam"})
 	if msgs, _ := got["messages"].([]any); len(msgs) != 0 {
 		t.Fatal("Sam must not be subscribed to general:", got)
@@ -543,7 +543,7 @@ func TestRegisterDropsMemorySubscription(t *testing.T) {
 		t.Fatalf("register must drop every memory subscription: %d %v", n, err)
 	}
 	kim, _ := call(t, peer, "register", map[string]any{"name": "Kim"})
-	call(t, peer, "send", map[string]any{"as": kim["as"], "channel": "memory", "content": "a fact"})
+	call(t, peer, "send", map[string]any{"subject": "s", "as": kim["as"], "channel": "memory", "content": "a fact"})
 	got, _ := call(t, cs, "receive", map[string]any{"as": "Sam"})
 	if msgs, _ := got["messages"].([]any); len(msgs) != 0 {
 		t.Fatal("memories must not be pushed:", got)
@@ -606,7 +606,7 @@ func TestRegisterExistingCursorUntouched(t *testing.T) {
 	cs := testSessionIn(t, dir)
 	call(t, cs, "register", map[string]any{"name": "Sam"})
 	kim, _ := call(t, cs, "register", map[string]any{"name": "Kim", "rename": true})
-	call(t, cs, "send", map[string]any{"as": kim["as"], "channel": "general", "content": "before"})
+	call(t, cs, "send", map[string]any{"subject": "s", "as": kim["as"], "channel": "general", "content": "before"})
 	// Re-register; the general cursor must still be behind the message.
 	call(t, cs, "register", map[string]any{"name": "Sam", "rename": true})
 	got, _ := call(t, cs, "receive", map[string]any{"as": "Sam"})
@@ -765,8 +765,8 @@ func TestRegisterIgnoresBareTasksEntry(t *testing.T) {
 func TestSendTagsRoundTripOverMCP(t *testing.T) {
 	cs := testSession(t)
 	call(t, cs, "register", map[string]any{"name": "Sam"})
-	call(t, cs, "send", map[string]any{"as": "Sam", "channel": "general", "content": "tagged", "tags": []string{"Release", "bug"}})
-	call(t, cs, "send", map[string]any{"as": "Sam", "channel": "general", "content": "plain"})
+	call(t, cs, "send", map[string]any{"subject": "s", "as": "Sam", "channel": "general", "content": "tagged", "tags": []string{"Release", "bug"}})
+	call(t, cs, "send", map[string]any{"subject": "s", "as": "Sam", "channel": "general", "content": "plain"})
 	res, err := cs.CallTool(context.Background(), &mcp.CallToolParams{Name: "history", Arguments: map[string]any{"as": "Sam", "channel": "general", "tags": []string{"bug"}}})
 	if err != nil {
 		t.Fatal(err)
@@ -775,7 +775,7 @@ func TestSendTagsRoundTripOverMCP(t *testing.T) {
 	if !strings.Contains(text, `"tags":["bug","release"]`) || strings.Contains(text, "plain") {
 		t.Fatalf("history tags filter and tags field: %s", text)
 	}
-	_, bad := call(t, cs, "send", map[string]any{"as": "Sam", "channel": "general", "content": "x", "tags": []string{"no spaces"}})
+	_, bad := call(t, cs, "send", map[string]any{"subject": "s", "as": "Sam", "channel": "general", "content": "x", "tags": []string{"no spaces"}})
 	if !bad.IsError {
 		t.Fatal("invalid tag must be rejected")
 	}
@@ -800,7 +800,7 @@ func TestTagSubscriptionOverMCP(t *testing.T) {
 	if _, res := call(t, peer, "subscribe", map[string]any{"as": "Kim", "channel": "general", "tags": []string{"x"}}); !res.IsError {
 		t.Fatal("channel and tags together must be rejected")
 	}
-	call(t, cs, "send", map[string]any{"as": "Sam", "channel": "dev", "content": "ship it", "tags": []string{"release"}})
+	call(t, cs, "send", map[string]any{"subject": "s", "as": "Sam", "channel": "dev", "content": "ship it", "tags": []string{"release"}})
 	res, err := peer.CallTool(context.Background(), &mcp.CallToolParams{Name: "receive", Arguments: map[string]any{"as": "Kim"}})
 	if err != nil {
 		t.Fatal(err)
@@ -900,7 +900,7 @@ func TestSearchAndGetMemoryToolsUpdateAccessedAt(t *testing.T) {
 
 	call(t, cs, "register", map[string]any{"name": "Sam"})
 	call(t, cs, "create_channel", map[string]any{"as": "Sam", "name": "mem", "kind": "memory"})
-	sent, _ := call(t, cs, "send", map[string]any{"as": "Sam", "channel": "mem", "content": "widget rollout notes"})
+	sent, _ := call(t, cs, "send", map[string]any{"subject": "s", "as": "Sam", "channel": "mem", "content": "widget rollout notes"})
 	id := int64(sent["memory_id"].(float64))
 
 	accessedAt := func() int64 {
@@ -955,7 +955,7 @@ func TestSearchAndGetMemoryToolsCountServes(t *testing.T) {
 	call(t, cs, "register", map[string]any{"name": "Sam"})
 	call(t, cs, "create_channel", map[string]any{"as": "Sam", "name": "mem", "kind": "memory"})
 	sent := func(content string) int64 {
-		out, _ := call(t, cs, "send", map[string]any{"as": "Sam", "channel": "mem", "content": content})
+		out, _ := call(t, cs, "send", map[string]any{"subject": "s", "as": "Sam", "channel": "mem", "content": content})
 		return int64(out["memory_id"].(float64))
 	}
 	a := sent("widget alpha")
@@ -1154,7 +1154,7 @@ func TestTagsOnlySearchTouchesMemoryAccess(t *testing.T) {
 	call(t, cs, "create_channel", map[string]any{"as": "Sam", "name": "notes", "kind": "memory"})
 	send := func(content string, tags ...string) {
 		t.Helper()
-		call(t, cs, "send", map[string]any{"as": "Sam", "channel": "notes", "content": content, "tags": tags})
+		call(t, cs, "send", map[string]any{"subject": "s", "as": "Sam", "channel": "notes", "content": content, "tags": tags})
 	}
 	send("hit", "deployment")
 	send("miss", "other")
@@ -1308,7 +1308,7 @@ func TestTagDescriptionsStateRulesAndPatterns(t *testing.T) {
 	if _, res := call(t, cs, "history", map[string]any{"as": "Sam", "channel": "general", "tags": []string{"env_*"}}); !res.IsError {
 		t.Fatal("history must reject an invalid pattern")
 	}
-	if _, res := call(t, cs, "send", map[string]any{"as": "Sam", "channel": "general", "content": "x", "tags": []string{"env:*"}}); !res.IsError {
+	if _, res := call(t, cs, "send", map[string]any{"subject": "s", "as": "Sam", "channel": "general", "content": "x", "tags": []string{"env:*"}}); !res.IsError {
 		t.Fatal("send must reject a pattern as a stored tag")
 	}
 }
@@ -1343,7 +1343,7 @@ func TestSendAndEditMemoryRejectRefs(t *testing.T) {
 	call(t, cs, "create_channel", map[string]any{"as": sam["as"], "name": "mem", "kind": "memory"})
 	refs := []map[string]any{{"kind": "url", "value": "https://example.com"}}
 
-	_, res := call(t, cs, "send", map[string]any{"as": sam["as"], "channel": "mem", "content": "x", "refs": refs})
+	_, res := call(t, cs, "send", map[string]any{"subject": "s", "as": sam["as"], "channel": "mem", "content": "x", "refs": refs})
 	assertValidationEnvelope(t, res)
 	if text := res.Content[0].(*mcp.TextContent).Text; !strings.Contains(text, "refs") {
 		t.Fatalf("send error must name refs: %s", text)
@@ -1356,7 +1356,7 @@ func TestSendAndEditMemoryRejectRefs(t *testing.T) {
 		t.Fatalf("refused send must write nothing: %v %v", hist, err)
 	}
 
-	created, res := call(t, cs, "send", map[string]any{"as": sam["as"], "channel": "mem", "content": "x"})
+	created, res := call(t, cs, "send", map[string]any{"subject": "s", "as": sam["as"], "channel": "mem", "content": "x"})
 	if res.IsError {
 		t.Fatalf("send without refs: %+v", res)
 	}
@@ -1494,7 +1494,7 @@ func TestSearchToolTagsOnly(t *testing.T) {
 	call(t, cs, "register", map[string]any{"name": "Sam"})
 	send := func(content string, tags ...string) {
 		t.Helper()
-		call(t, cs, "send", map[string]any{"as": "Sam", "channel": "general", "content": content, "tags": tags})
+		call(t, cs, "send", map[string]any{"subject": "s", "as": "Sam", "channel": "general", "content": content, "tags": tags})
 	}
 	send("first", "deployment", "failed")
 	send("second", "deployment")
@@ -1572,8 +1572,8 @@ func TestSearchToolKinds(t *testing.T) {
 	call(t, cs, "create_channel", map[string]any{"as": as, "name": "talk"})
 	created, _ := call(t, cs, "task_create", map[string]any{"as": as, "channel": "tasks/work", "subject": "ship the widget"})
 	taskID := int64(created["id"].(float64))
-	call(t, cs, "send", map[string]any{"as": as, "channel": "notes", "body": "widget memory"})
-	call(t, cs, "send", map[string]any{"as": as, "channel": "talk", "body": "widget chat"})
+	call(t, cs, "send", map[string]any{"subject": "s", "as": as, "channel": "notes", "body": "widget memory"})
+	call(t, cs, "send", map[string]any{"subject": "s", "as": as, "channel": "talk", "body": "widget chat"})
 
 	out, res := call(t, cs, "search", map[string]any{"as": as, "query": "widget", "kinds": []string{"tasks"}})
 	if res.IsError {
@@ -1627,7 +1627,7 @@ func TestMemoryFeedbackTool(t *testing.T) {
 	call(t, cs, "create_channel", map[string]any{"as": "Sam", "name": "mem", "kind": "memory"})
 	var ids []int64
 	for _, c := range []string{"one", "two"} {
-		out, _ := call(t, cs, "send", map[string]any{"as": "Sam", "channel": "mem", "content": c})
+		out, _ := call(t, cs, "send", map[string]any{"subject": "s", "as": "Sam", "channel": "mem", "content": c})
 		ids = append(ids, int64(out["memory_id"].(float64)))
 	}
 	out, res := call(t, cs, "memory_feedback", map[string]any{"as": "Sam", "items": []map[string]any{
@@ -1660,7 +1660,7 @@ func flaggedMemSession(t *testing.T) (cs *mcp.ClientSession, dir string, flagged
 	call(t, cs, "register", map[string]any{"name": "Sam"})
 	call(t, cs, "create_channel", map[string]any{"as": "Sam", "name": "mem", "kind": "memory"})
 	sent := func(content string) int64 {
-		out, _ := call(t, cs, "send", map[string]any{"as": "Sam", "channel": "mem", "content": content})
+		out, _ := call(t, cs, "send", map[string]any{"subject": "s", "as": "Sam", "channel": "mem", "content": content})
 		return int64(out["memory_id"].(float64))
 	}
 	flagged = sent("widget flagged")
@@ -1934,7 +1934,7 @@ func TestToolCallStopsWaitingWhenCanceled(t *testing.T) {
 		return len(msgs)
 	}
 	send := func(ctx context.Context) error {
-		res, err := cs.CallTool(ctx, &mcp.CallToolParams{Name: "send", Arguments: map[string]any{"as": "Sam", "channel": "dev", "content": "x"}})
+		res, err := cs.CallTool(ctx, &mcp.CallToolParams{Name: "send", Arguments: map[string]any{"as": "Sam", "channel": "dev", "content": "x", "subject": "s"}})
 		if err == nil && res.IsError {
 			return errors.New(res.Content[0].(*mcp.TextContent).Text)
 		}
@@ -2076,5 +2076,22 @@ func TestTaskUpdateToolRequiresResult(t *testing.T) {
 	}
 	if out, res := call(t, cs, "task_update", map[string]any{"as": "Sam", "task_id": id2, "description": "more"}); res.IsError {
 		t.Fatalf("edit of a result-less completed task: %v", out)
+	}
+}
+
+func TestSendRequiresSubject(t *testing.T) {
+	cs := testSession(t)
+	call(t, cs, "register", map[string]any{"name": "Sam"})
+	call(t, cs, "create_channel", map[string]any{"as": "Sam", "name": "general", "kind": "ordinary"})
+	out, res := call(t, cs, "send", map[string]any{"as": "Sam", "channel": "general", "subject": "   ", "content": "x"})
+	if !res.IsError || out["code"] != "validation" || out["message"] != "subject is required" {
+		t.Fatalf("want subject-required error, got %v", out)
+	}
+	if out, res := call(t, cs, "send", map[string]any{"as": "Sam", "channel": "general", "subject": "Title", "content": "x"}); res.IsError {
+		t.Fatalf("send with subject: %v", out)
+	}
+	_, h := call(t, cs, "history", map[string]any{"as": "Sam", "channel": "general"})
+	if text := h.Content[0].(*mcp.TextContent).Text; strings.Count(text, `"seq"`) != 1 {
+		t.Fatalf("history should hold exactly one message: %s", text)
 	}
 }

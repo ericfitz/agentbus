@@ -44,7 +44,7 @@ func TestPrunedMemoryNeverLeaksThroughAnyTool(t *testing.T) {
 	call(t, cs, "create_channel", map[string]any{"as": "Sam", "name": "mem", "kind": "memory"})
 	call(t, cs, "create_channel", map[string]any{"as": "Sam", "name": "tasks/work", "kind": "memory"})
 	send := func(content string) int64 {
-		out, _ := call(t, cs, "send", map[string]any{"as": "Sam", "channel": "mem", "content": content, "tags": []string{"kind:gotcha"}})
+		out, _ := call(t, cs, "send", map[string]any{"subject": "s", "as": "Sam", "channel": "mem", "content": content, "tags": []string{"kind:gotcha"}})
 		return int64(out["memory_id"].(float64))
 	}
 	p, d, live := send("zebracorn pruned"), send("zebracorn deleted"), send("zebracorn live")
@@ -138,7 +138,7 @@ func TestPrunedMemoryNeverLeaksThroughAnyTool(t *testing.T) {
 		"subscribe":      clean("subscribe", as(map[string]any{"channel": "chat"})),
 		"unsubscribe":    clean("unsubscribe", as(map[string]any{"channel": "chat"})),
 		"send": func(t *testing.T) {
-			clean("send", as(map[string]any{"channel": "chat", "content": "hello"}))(t)
+			clean("send", as(map[string]any{"channel": "chat", "content": "hello", "subject": "s"}))(t)
 			// reply_to a pruned memory's seq fails like a seq that never existed.
 			var pseq int64
 			if err := raw.QueryRow("SELECT seq FROM messages WHERE memory_id=? AND tombstone=0", p).Scan(&pseq); err != nil {
@@ -146,7 +146,7 @@ func TestPrunedMemoryNeverLeaksThroughAnyTool(t *testing.T) {
 			}
 			const missing = int64(987654)
 			replyTo := func(seq int64) map[string]any {
-				return as(map[string]any{"channel": "chat", "content": "re", "reply_to": seq})
+				return as(map[string]any{"channel": "chat", "content": "re", "subject": "s", "reply_to": seq})
 			}
 			_, rp := call(t, cs, "send", replyTo(pseq))
 			_, rm := call(t, cs, "send", replyTo(missing))

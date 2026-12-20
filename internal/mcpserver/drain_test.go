@@ -192,7 +192,7 @@ func TestDrainedServerExitsWhileReceiveWaits(t *testing.T) {
 	if _, _, err := hb.StartDrain("1"); err != nil {
 		t.Fatal(err)
 	}
-	if _, e := p.call(t, "send", map[string]any{"as": "Sam", "channel": bus.DMChannel(bus.CoordinatorName), "content": "ready"}); e != "" {
+	if _, e := p.call(t, "send", map[string]any{"subject": "s", "as": "Sam", "channel": bus.DMChannel(bus.CoordinatorName), "content": "ready"}); e != "" {
 		t.Fatal(e)
 	}
 	if st, err := hb.ForceDrain(); err != nil || st.Phase != bus.DrainFinal {

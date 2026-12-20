@@ -488,8 +488,9 @@ const protocol = `Then follow this protocol:
   receive, and keep your wait running until the final message tells you to
   restart. If the final message reaches you after you have already restarted,
   or a message says the upgrade is over, ignore the drain message and carry on.
-- Give every send a subject: a one-line summary of the message. The TUI
-  shows it as the message's title, and search matches it.
+- Give every send a subject: a one-line summary of the message. The agentbus TUI
+  shows it as the message's title, and search matches it. A send without a
+  subject fails.
 - Tag what you send so others can find it and triage it without reading
   it: the activity (deployment, release, migration), its outcome (started,
   succeeded, failed), what needs attention (blocked, needs-human, breaking),

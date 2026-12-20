@@ -300,7 +300,7 @@ func TestTwoProcessesShareNamesAndMessages(t *testing.T) {
 	if _, e := b.call(t, "subscribe", map[string]any{"as": "Sam2", "channel": "dev"}); e != "" {
 		t.Fatal(e)
 	}
-	sent, e := a.call(t, "send", map[string]any{"as": "Sam", "channel": "dev", "content": "hello"})
+	sent, e := a.call(t, "send", map[string]any{"subject": "s", "as": "Sam", "channel": "dev", "content": "hello"})
 	if e != "" {
 		t.Fatal(e)
 	}
@@ -392,7 +392,7 @@ func TestHookRunsInSendingProcess(t *testing.T) {
 	if _, e := a.call(t, "create_channel", map[string]any{"as": "Sam", "name": "dev", "kind": "ordinary"}); e != "" {
 		t.Fatal(e)
 	}
-	_, e := a.call(t, "send", map[string]any{"as": "Sam", "channel": "dev", "content": "x"})
+	_, e := a.call(t, "send", map[string]any{"subject": "s", "as": "Sam", "channel": "dev", "content": "x"})
 	env := decodeErr(t, e)
 	if env.Code != "inspection_rejected" || !strings.Contains(env.Message, "blocked by test") {
 		t.Fatalf("expected inspection_rejected with the hook's reason: %s", e)
@@ -416,7 +416,7 @@ func TestResetWhileLive(t *testing.T) {
 	if _, e := a.call(t, "create_channel", map[string]any{"as": "Sam", "name": "dev", "kind": "ordinary"}); e != "" {
 		t.Fatal(e)
 	}
-	before, e := a.call(t, "send", map[string]any{"as": "Sam", "channel": "dev", "content": "before reset"})
+	before, e := a.call(t, "send", map[string]any{"subject": "s", "as": "Sam", "channel": "dev", "content": "before reset"})
 	if e != "" {
 		t.Fatal(e)
 	}
@@ -458,7 +458,7 @@ func TestResetWhileLive(t *testing.T) {
 	if _, e := a.call(t, "create_channel", map[string]any{"as": "Sam", "name": "dev", "kind": "ordinary"}); e != "" {
 		t.Fatal(e)
 	}
-	s, e := a.call(t, "send", map[string]any{"as": "Sam", "channel": "dev", "content": "first again"})
+	s, e := a.call(t, "send", map[string]any{"subject": "s", "as": "Sam", "channel": "dev", "content": "first again"})
 	if e != "" {
 		t.Fatal(e)
 	}
@@ -489,7 +489,7 @@ func TestMemoryEditVisibleAcrossProcesses(t *testing.T) {
 	if _, e := a.call(t, "create_channel", map[string]any{"as": "Sam", "name": "mem", "kind": "memory"}); e != "" {
 		t.Fatal(e)
 	}
-	c, e := a.call(t, "send", map[string]any{"as": "Sam", "channel": "mem", "content": "v1"})
+	c, e := a.call(t, "send", map[string]any{"subject": "s", "as": "Sam", "channel": "mem", "content": "v1"})
 	if e != "" {
 		t.Fatal(e)
 	}

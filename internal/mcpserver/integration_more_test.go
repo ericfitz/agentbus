@@ -269,7 +269,7 @@ func TestConcurrentRegistrationDisambiguatesAcrossProcesses(t *testing.T) {
 		if _, e := p.call(t, "create_channel", map[string]any{"as": names[i], "name": ch, "kind": "ordinary"}); e != "" {
 			t.Fatalf("process %d (as=%q) follow-up create_channel failed: %s", i, names[i], e)
 		}
-		if _, e := p.call(t, "send", map[string]any{"as": names[i], "channel": ch, "content": "hi"}); e != "" {
+		if _, e := p.call(t, "send", map[string]any{"subject": "s", "as": names[i], "channel": ch, "content": "hi"}); e != "" {
 			t.Fatalf("process %d (as=%q) follow-up send failed: %s", i, names[i], e)
 		}
 	}
@@ -506,7 +506,7 @@ func TestGapAfterAgeEvictionUnderConcurrentSends(t *testing.T) {
 			default:
 			}
 			// callSafe, not b.call: runs on a worker goroutine (see callSafe's doc).
-			_, e, protoErr := callSafe(b, "send", map[string]any{"as": "Kim", "channel": "dev", "content": fmt.Sprintf("live-%d", i)})
+			_, e, protoErr := callSafe(b, "send", map[string]any{"subject": "s", "as": "Kim", "channel": "dev", "content": fmt.Sprintf("live-%d", i)})
 			sendErrs[i], sendProtoErrs[i] = e, protoErr
 		}
 	}()
@@ -602,7 +602,7 @@ func TestDirectMessageAcrossProcesses(t *testing.T) {
 	if _, e := b.call(t, "register", map[string]any{"name": "Pat"}); e != "" {
 		t.Fatal(e)
 	}
-	if _, e := a.call(t, "send", map[string]any{"as": "Sam", "channel": "dm/Pat", "content": "ping"}); e != "" {
+	if _, e := a.call(t, "send", map[string]any{"subject": "s", "as": "Sam", "channel": "dm/Pat", "content": "ping"}); e != "" {
 		t.Fatal(e)
 	}
 	got, e := b.call(t, "receive", map[string]any{"as": "Pat"})
@@ -955,7 +955,7 @@ func TestEmbeddingImmediatePassAndTickDrain(t *testing.T) {
 	// endpoint must have completed a request containing the content itself.
 	const immediateContent = "immediate-pass-memory-content-alpha"
 	const immediateQuery = "unrelated-search-probe-text-beta"
-	if _, e := a.call(t, "send", map[string]any{"as": "Sam", "channel": "mem", "content": immediateContent}); e != "" {
+	if _, e := a.call(t, "send", map[string]any{"subject": "s", "as": "Sam", "channel": "mem", "content": immediateContent}); e != "" {
 		t.Fatal(e)
 	}
 	var immediateResult map[string]any
@@ -977,7 +977,7 @@ func TestEmbeddingImmediatePassAndTickDrain(t *testing.T) {
 	sawImmediate := false
 	for _, req := range fake.completedSnapshot() {
 		for _, in := range req.Input {
-			if in == immediateContent {
+			if strings.Contains(in, immediateContent) {
 				sawImmediate = true
 			}
 		}
@@ -998,7 +998,7 @@ func TestEmbeddingImmediatePassAndTickDrain(t *testing.T) {
 	for i := 0; i < n; i++ {
 		text := fmt.Sprintf("drain-%d", i)
 		want[text] = true
-		if _, e := a.call(t, "send", map[string]any{"as": "Sam", "channel": "mem", "content": text}); e != "" {
+		if _, e := a.call(t, "send", map[string]any{"subject": "s", "as": "Sam", "channel": "mem", "content": text}); e != "" {
 			t.Fatalf("send drain memory %d: %s", i, e)
 		}
 	}
@@ -1169,7 +1169,7 @@ func TestSearchFallsBackWhenEmbeddingEndpointFails(t *testing.T) {
 	if _, e := a.call(t, "create_channel", map[string]any{"as": "Sam", "name": "mem", "kind": "memory"}); e != "" {
 		t.Fatal(e)
 	}
-	if _, e := a.call(t, "send", map[string]any{"as": "Sam", "channel": "mem", "content": "fallback probe content"}); e != "" {
+	if _, e := a.call(t, "send", map[string]any{"subject": "s", "as": "Sam", "channel": "mem", "content": "fallback probe content"}); e != "" {
 		t.Fatal(e)
 	}
 
@@ -1295,7 +1295,7 @@ func TestTaskClaimContentionAcrossProcesses(t *testing.T) {
 		t.Fatalf("expected the claimed task to be in_progress: %v", tasks[0])
 	}
 
-	_, e = a.call(t, "send", map[string]any{"as": "Sam", "channel": "tasks/work", "content": "nope"})
+	_, e = a.call(t, "send", map[string]any{"subject": "s", "as": "Sam", "channel": "tasks/work", "content": "nope"})
 	if e == "" {
 		t.Fatal("send to a task list was accepted")
 	}
@@ -1369,7 +1369,7 @@ func TestDrainedServerExitsAfterFinalDM(t *testing.T) {
 	if _, _, err := tb.StartDrain("1"); err != nil {
 		t.Fatal(err)
 	}
-	if _, e := a.call(t, "send", map[string]any{"as": "repo", "channel": "dm/agentbus-upgrade", "content": "ready"}); e != "" {
+	if _, e := a.call(t, "send", map[string]any{"subject": "s", "as": "repo", "channel": "dm/agentbus-upgrade", "content": "ready"}); e != "" {
 		t.Fatal(e)
 	}
 	st, err := tb.DrainStatus()

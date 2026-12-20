@@ -10,7 +10,7 @@ import (
 
 type SendInput struct {
 	Channel        string            `json:"channel"`
-	Subject        string            `json:"subject,omitempty" jsonschema:"optional one-line summary (at most 200 characters) shown as the message's title; without one, readers see the first line of content"`
+	Subject        string            `json:"subject" jsonschema:"required one-line summary (1-200 characters) shown as the message's title and matched by search"`
 	Content        string            `json:"content"`
 	Type           string            `json:"type,omitempty"`
 	ReplyTo        *int64            `json:"reply_to,omitempty"`

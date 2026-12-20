@@ -34,3 +34,10 @@ message to have one, and panes to show subjects until you expand a row.
   and restarts together.
 - The FTS table is rebuilt once during the migration.
 - The protocol text changes, so `agentbus init --global` is needed.
+
+## Amendment 2026-12-20 (human decision, Eric)
+
+Decision 2 is amended: the MCP send tool rejects an empty subject. The bus
+still stores a message without one, so the agentbus TUI composer (decision
+6), task documents and coordinator messages are unchanged. See spec
+`2026-12-20-workflow-fixes-109-design.md` section 3 (#109).

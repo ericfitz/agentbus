@@ -189,8 +189,10 @@ A worked example is in `references/task-example.md`.
 ## Subjects
 
 `send` takes `subject`: a one-line summary of at most 200 characters that
-the TUI shows as the message's title and that `search` matches. Set it on
-every message; a message without one is shown by its first line. Every
+the agentbus TUI shows as the message's title and that `search` matches.
+`send` rejects a message without a subject (`validation: subject is
+required`); messages from before this rule, and ones the human sends from
+the agentbus TUI, may have none and are shown by their first line. Every
 payload carries `subject` when it is set. `edit_memory` takes it too: omit
 it to keep the memory's subject, pass `""` to clear it. Tasks already have
 one.

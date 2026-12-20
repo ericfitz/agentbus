@@ -438,7 +438,7 @@ func TestWakeOwnMessagesNeverFire(t *testing.T) {
 	e.register(cs, "Sam", wakeKey1)
 	call(t, cs, "create_channel", map[string]any{"as": "Sam", "name": "dev", "kind": "ordinary"})
 	call(t, cs, "subscribe", map[string]any{"as": "Sam", "channel": "dev"})
-	if _, res := call(t, cs, "send", map[string]any{"as": "Sam", "channel": "dev", "content": "to myself"}); res.IsError {
+	if _, res := call(t, cs, "send", map[string]any{"subject": "s", "as": "Sam", "channel": "dev", "content": "to myself"}); res.IsError {
 		t.Fatal("send failed")
 	}
 	steady(t, "no wake for an own message", func() bool { return e.q.count() == 0 })
@@ -485,7 +485,7 @@ func TestWakeDrainSilences(t *testing.T) {
 	if msgs, _ := out["messages"].([]any); len(msgs) == 0 {
 		t.Fatalf("no drain message: %v", out)
 	}
-	if _, res := call(t, cs, "send", map[string]any{"as": "Sam", "channel": string(bus.DMChannel(bus.CoordinatorName)), "content": "ready"}); res.IsError {
+	if _, res := call(t, cs, "send", map[string]any{"subject": "s", "as": "Sam", "channel": string(bus.DMChannel(bus.CoordinatorName)), "content": "ready"}); res.IsError {
 		t.Fatal("ready reply failed")
 	}
 	if !e.b.DrainSilencesStop("Sam") {
@@ -689,7 +689,7 @@ func TestWakeToolCallsDoNotWaitOnCommand(t *testing.T) {
 		t.Fatal("the command never started")
 	}
 	start := time.Now()
-	if _, res := call(t, cs, "send", map[string]any{"as": "Sam", "channel": string(bus.DMChannel("Kim")), "content": "x"}); res.IsError {
+	if _, res := call(t, cs, "send", map[string]any{"subject": "s", "as": "Sam", "channel": string(bus.DMChannel("Kim")), "content": "x"}); res.IsError {
 		t.Fatal("send failed")
 	}
 	call(t, cs, "receive", map[string]any{"as": "Sam"})

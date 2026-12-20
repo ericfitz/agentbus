@@ -1,3 +1,4 @@
+would add tags, tag_enforcement to ~/.config/agentbus/config.json
 Grok Build:
 would have run grok mcp remove --scope user agentbus
 would have run grok mcp add --scope user agentbus -- agentbus mcp

@@ -554,6 +554,17 @@ reminder alone (Codex would answer again and repeat its final answer); the
 reminder rides with a message wake, and reaches the model as added context
 with the next prompt you type.
 
+`tags` (default: the core tag vocabulary of the using-agentbus skill, 35
+tags) is the list of tags the MCP `send` tool accepts. A `tags` key in the
+file replaces the default wholesale, and an entry that is not a valid tag
+(1-32 characters of a-z, 0-9 and -, with at most one : between other
+characters) fails config load. `tag_enforcement` (`warn`, the default, or
+`reject`) is what `send` does with a tag outside the list. `agentbus install`
+writes both keys when they are absent and never overwrites an existing
+`tags`. A process reads them once, at start, so a session sees an edit after
+it reconnects. An agentbus older than the release that adds these keys
+refuses a config file that has them.
+
 `upgrade_drain_minutes` (default 30, range 1-1440) is how long `agentbus
 upgrade` waits for agents to reply before it sends the restart message on its
 own. The deadline is stored when the drain starts; see [Upgrading](#upgrading).

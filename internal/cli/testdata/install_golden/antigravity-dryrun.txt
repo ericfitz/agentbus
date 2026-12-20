@@ -1,3 +1,4 @@
+would add tags, tag_enforcement to ~/.config/agentbus/config.json
 Antigravity:
 would have run agy mcp remove agentbus
 would have run agy mcp add agentbus -- agentbus mcp

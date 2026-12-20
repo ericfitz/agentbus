@@ -1,3 +1,4 @@
+would add tags, tag_enforcement to ~/.config/agentbus/config.json
 Claude Code:
 would have run claude mcp remove -s user agentbus
 would have run claude mcp add -s user agentbus -- agentbus mcp

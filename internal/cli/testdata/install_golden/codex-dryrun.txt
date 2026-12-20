@@ -1,3 +1,4 @@
+would add tags, tag_enforcement to ~/.config/agentbus/config.json
 Codex:
 would have run codex mcp remove agentbus
 would have run codex mcp add agentbus -- agentbus mcp

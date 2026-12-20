@@ -5,6 +5,8 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+
+	"github.com/ericfitz/agentbus/internal/config"
 )
 
 // maxTags is the per-message (and per-subscription) tag ceiling (ADR 0009).
@@ -13,20 +15,13 @@ const maxTags = 10
 // maxTagLen caps a stored tag, and a pattern's prefix, at 32 characters in
 // total (spec 2026-10-06 decision 6; was 20). The parts around the colon
 // have no limit of their own.
-const maxTagLen = 32
-
-// tagRe is the stored-tag rule (ADR 0009 amendment 2026-10-06): a-z, 0-9
-// and -, with at most one colon between other characters. The colon is an
-// ordinary character to the bus; the using-agentbus skill gives it its
-// key:value reading. Length is checked apart from the regexp so one message
-// can name both limits.
-var tagRe = regexp.MustCompile(`^[a-z0-9-]+(:[a-z0-9-]+)?$`)
+const maxTagLen = config.MaxTagLen
 
 // tagRuleText is the rule as NormalizeTags states it to the caller.
 const tagRuleText = "tag %q must be 1-32 characters of a-z, 0-9 and -, with at most one : between other characters"
 
 // validTag reports whether t (already lowercased) is a storable tag.
-func validTag(t string) bool { return len(t) <= maxTagLen && tagRe.MatchString(t) }
+func validTag(t string) bool { return config.ValidTag(t) }
 
 // normalizeTagList is the shared body of NormalizeTags and the pattern
 // normalizer: lowercase, reject any entry valid rejects (one bad entry fails

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"io"
 	"log/slog"
+	"maps"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -188,5 +189,28 @@ func TestAgentTextClosedCodexWake(t *testing.T) {
 	want := "With `codex_wake_unloaded` set on the machine, a direct message can also start a turn in your thread after it was closed; the same limits apply."
 	if !strings.Contains(normWS(skillText()), want) {
 		t.Errorf("skill lacks %q", want)
+	}
+}
+
+// TestDefaultTagsMatchVocabularyFile ties config.DefaultTags to the skill's
+// vocabulary: every backticked tag from the Activity line up to the
+// Repository line, continuation lines included.
+func TestDefaultTagsMatchVocabularyFile(t *testing.T) {
+	body := string(mustReadSkill("skills/using-agentbus/references/tag-vocabulary.md"))
+	i := strings.Index(body, "- Activity")
+	j := strings.Index(body, "- Repository")
+	if i < 0 || j < i {
+		t.Fatal("vocabulary file lost its Activity or Repository line")
+	}
+	want := map[string]bool{}
+	for _, m := range regexp.MustCompile("`([^`]+)`").FindAllStringSubmatch(body[i:j], -1) {
+		want[m[1]] = true
+	}
+	got := map[string]bool{}
+	for _, d := range config.DefaultTags() {
+		got[d] = true
+	}
+	if len(want) != 35 || !maps.Equal(want, got) {
+		t.Fatalf("vocabulary file has %d tags, DefaultTags %d; they must match:\nfile: %v\ndefault: %v", len(want), len(got), want, got)
 	}
 }

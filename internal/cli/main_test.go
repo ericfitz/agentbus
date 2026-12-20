@@ -2,6 +2,7 @@ package cli
 
 import (
 	"os"
+	"path/filepath"
 	"testing"
 	"time"
 )
@@ -16,5 +17,15 @@ const testHookBusWait = 30 * time.Second
 
 func TestMain(m *testing.M) {
 	hookBusWait = testHookBusWait
-	os.Exit(m.Run())
+	// Backstop: no test may read or write the real user config.
+	dir, err := os.MkdirTemp("", "agentbus-cli-test")
+	if err != nil {
+		panic(err)
+	}
+	if err := os.Setenv("AGENTBUS_CONFIG", filepath.Join(dir, "config.json")); err != nil {
+		panic(err)
+	}
+	code := m.Run()
+	_ = os.RemoveAll(dir)
+	os.Exit(code)
 }

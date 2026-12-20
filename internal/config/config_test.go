@@ -1,11 +1,13 @@
 package config
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -566,5 +568,94 @@ func TestCodexWakeUnloaded(t *testing.T) {
 		if err == nil || !strings.Contains(err.Error(), "codex_wake_unloaded") {
 			t.Errorf("%s: want an error naming codex_wake_unloaded, got %v", body, err)
 		}
+	}
+}
+
+func TestTagsDefaultAndOverride(t *testing.T) {
+	t.Setenv("AGENTBUS_DATA_DIR", "")
+	c, _, err := Load(filepath.Join(t.TempDir(), "missing.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(c.Tags) != 35 || !slices.Contains(c.Tags, "kind:gotcha") || !slices.Contains(c.Tags, "area:macos") || c.TagEnforcement != "warn" {
+		t.Fatalf("defaults wrong: %v %q", c.Tags, c.TagEnforcement)
+	}
+	c, _, err = Load(write(t, t.TempDir(), `{"tags":["x","env:prod"],"tag_enforcement":"reject"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(c.Tags, []string{"x", "env:prod"}) || c.TagEnforcement != "reject" {
+		t.Fatalf("override wrong: %v %q", c.Tags, c.TagEnforcement)
+	}
+	c, _, err = Load(write(t, t.TempDir(), `{"tags":[]}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(c.Tags) != 0 {
+		t.Fatalf("present empty list must replace the default, got %v", c.Tags)
+	}
+}
+
+func TestSeedTags(t *testing.T) {
+	t.Setenv("AGENTBUS_DATA_DIR", "")
+	keys := func(t *testing.T, p string) map[string]json.RawMessage {
+		t.Helper()
+		b, err := os.ReadFile(p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		m := map[string]json.RawMessage{}
+		if err := json.Unmarshal(b, &m); err != nil {
+			t.Fatal(err)
+		}
+		return m
+	}
+	want := []string{"tags", "tag_enforcement"}
+
+	p := filepath.Join(t.TempDir(), "sub", "config.json")
+	if added, err := SeedTags(p, false); err != nil || !slices.Equal(added, want) {
+		t.Fatalf("dry run: %v %v", added, err)
+	}
+	if _, err := os.Stat(p); err == nil {
+		t.Fatal("write=false created the file")
+	}
+	added, err := SeedTags(p, true)
+	if err != nil || !slices.Equal(added, want) {
+		t.Fatalf("missing file: %v %v", added, err)
+	}
+	if m := keys(t, p); len(m) != 2 {
+		t.Fatalf("file keys: %v", m)
+	}
+	if _, _, err := Load(p); err != nil {
+		t.Fatal(err)
+	}
+	before, _ := os.ReadFile(p)
+	if added, err := SeedTags(p, true); err != nil || len(added) != 0 {
+		t.Fatalf("second run: %v %v", added, err)
+	}
+	if after, _ := os.ReadFile(p); !bytes.Equal(before, after) {
+		t.Fatal("second run changed the file")
+	}
+
+	p = write(t, t.TempDir(), `{"log_level":"debug"}`)
+	if added, err := SeedTags(p, true); err != nil || !slices.Equal(added, want) {
+		t.Fatalf("existing file: %v %v", added, err)
+	}
+	if m := keys(t, p); string(m["log_level"]) != `"debug"` || len(m) != 3 {
+		t.Fatalf("keys: %v", m)
+	}
+	if runtime.GOOS != "windows" {
+		if fi, _ := os.Stat(p); fi.Mode().Perm() != 0o600 {
+			t.Fatalf("mode %v", fi.Mode().Perm())
+		}
+	}
+
+	p = write(t, t.TempDir(), `{"tags":["mine"]}`)
+	if added, err := SeedTags(p, true); err != nil || !slices.Equal(added, []string{"tag_enforcement"}) {
+		t.Fatalf("partial: %v %v", added, err)
+	}
+	var tags []string
+	if err := json.Unmarshal(keys(t, p)["tags"], &tags); err != nil || !slices.Equal(tags, []string{"mine"}) {
+		t.Fatalf("tags overwritten: %v %v", tags, err)
 	}
 }

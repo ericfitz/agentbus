@@ -1,3 +1,4 @@
+added tags, tag_enforcement to ~/.config/agentbus/config.json
 Claude Code:
   registered the agentbus MCP server via claude mcp add -s user agentbus -- agentbus mcp
 wrote ~/.claude/settings.json
@@ -18,3 +19,4 @@ claude mcp add -s user agentbus -- agentbus mcp
 .claude/skills/using-agentbus/references/tag-vocabulary.md 1945949b3cc8
 .claude/skills/using-agentbus/references/task-example.md 350bd721cc0c
 .claude/skills/using-agentbus/references/upgrades.md 83adf11585d6
+.config/agentbus/config.json 4839efa75607

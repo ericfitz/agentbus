@@ -1,3 +1,4 @@
+added tags, tag_enforcement to ~/.config/agentbus/config.json
 Antigravity:
   registered the agentbus MCP server via agy mcp add agentbus -- agentbus mcp
 wrote ~/.gemini/config/hooks.json
@@ -12,6 +13,7 @@ done: restart the harness, then run agentbus config inside each repository
 agy mcp remove agentbus
 agy mcp add agentbus -- agentbus mcp
 --- files
+.config/agentbus/config.json 4839efa75607
 .gemini/config/hooks.json fa055d104b63
 .gemini/config/mcp_config.json 96faed0be941
 .gemini/config/skills/using-agentbus/SKILL.md 0eb9da2de152

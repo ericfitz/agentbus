@@ -63,6 +63,8 @@ that every allowed budget is appropriate for every host.
 | `inspection_timeout_seconds` | 5 | 0.1 | 60 | Deadline for one hook invocation |
 | `log_level` | `info` | N/A | `debug`, `info`, `warn`, `error` | Diagnostic verbosity; no payload logging |
 | `upgrade_drain_minutes` | 30 | 1 | 1440 | How long `agentbus upgrade` waits for agents to reply before it sends the restart message on its own |
+| `tags` | the core tag vocabulary (35 tags) | N/A | Valid tags: 1-32 characters of a-z, 0-9 and -, at most one `:` | Tags the MCP `send` tool accepts; present replaces the default wholesale; an invalid entry fails config load; `agentbus install` writes it when absent and never overwrites it; read once at process start; an older agentbus refuses a config that has it |
+| `tag_enforcement` | `warn` | N/A | `warn`, `reject` | What the MCP `send` tool does with a tag outside `tags`; written by `agentbus install` when absent |
 | `codex_wake` | true | N/A | true / false | Start a turn in an idle Codex thread when a message arrives (macOS and Linux, Codex app-server daemon) |
 | `codex_wake_unloaded` | false | N/A | true / false | Also let a live agentbus process start an unattended turn in a closed Codex thread when a direct message arrives (needs `codex_wake`; macOS and Linux; see install.md for the `auto_review` exposure) |
 

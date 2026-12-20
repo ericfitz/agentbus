@@ -125,6 +125,9 @@ type InitOptions struct {
 	Home    string        // home directory; defaults to os.UserHomeDir
 	Cwd     string        // working directory; defaults to os.Getwd
 	Config  config.Config // bus config, for creating the repository's channels
+	// ConfigPath is the user config file Install seeds with tags and
+	// tag_enforcement; "" means the default location.
+	ConfigPath string
 	// LookPath and Run are the harness CLI seams (exec.LookPath / exec.Command).
 	LookPath func(string) (string, error)
 	Run      func(name string, args ...string) error
@@ -375,6 +378,22 @@ func (in *initer) wants(h harness) bool {
 }
 
 func (in *initer) global() error {
+	path, err := config.ResolvePath(in.ConfigPath)
+	if err != nil {
+		return err
+	}
+	added, err := config.SeedTags(path, !in.DryRun)
+	if err != nil {
+		return err
+	}
+	switch {
+	case len(added) == 0:
+		in.say("%s already has tags and tag_enforcement", path)
+	case in.DryRun:
+		in.say("would add %s to %s", strings.Join(added, ", "), path)
+	default:
+		in.say("added %s to %s", strings.Join(added, ", "), path)
+	}
 	did := false
 	for _, h := range harnesses {
 		if !in.wants(h) {

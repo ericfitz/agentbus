@@ -71,7 +71,7 @@ func initOpts(t *testing.T, home string, f *fakeHarness) InitOptions {
 	cfg.DataDirectory = t.TempDir()
 	// OS is fixed so the fake LookPath (/fake/agentbus) never meets the
 	// Windows PATH check; TestWindowsRequiresThisBinaryOnPath covers it.
-	return InitOptions{Home: home, Cwd: t.TempDir(), LookPath: f.lookPath, Run: f.run, Config: cfg, OS: "linux"}
+	return InitOptions{Home: home, Cwd: t.TempDir(), LookPath: f.lookPath, Run: f.run, Config: cfg, OS: "linux", ConfigPath: filepath.Join(home, ".config", "agentbus", "config.json")}
 }
 
 func readJSON(t *testing.T, path string) map[string]any {

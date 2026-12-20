@@ -84,6 +84,12 @@ type Config struct {
 	// such a turn can run commands outside the sandbox with no person present.
 	// A process reads it once, at start.
 	CodexWakeUnloaded bool `json:"codex_wake_unloaded"`
+	// Tags is the allowed tag list (the core vocabulary by default; a file
+	// that has the key replaces it wholesale). TagEnforcement is what the
+	// MCP send tool does with a tag outside it: warn or reject. A process
+	// reads both once, at start.
+	Tags           []string `json:"tags"`
+	TagEnforcement string   `json:"tag_enforcement"`
 
 	// Path is the config file that was loaded (or would have been). Not a setting.
 	Path string `json:"-"`
@@ -127,6 +133,8 @@ func Default() Config {
 		Theme:                        "default",
 		Themes:                       []Theme{DefaultTheme()},
 		Icons:                        "emoji",
+		Tags:                         DefaultTags(),
+		TagEnforcement:               "warn",
 	}
 }
 
@@ -247,19 +255,24 @@ func DefaultPath() (string, error) {
 	return defaultConfigPath()
 }
 
-// Load reads path (or AGENTBUS_CONFIG, or the default path), applies defaults,
-// validates strictly, then applies AGENTBUS_DATA_DIR. A missing file means defaults.
-func Load(path string) (Config, string, error) {
-	c := Default()
+// ResolvePath is path, else AGENTBUS_CONFIG, else the default path.
+func ResolvePath(path string) (string, error) {
 	if path == "" {
 		path = os.Getenv("AGENTBUS_CONFIG")
 	}
 	if path == "" {
-		var err error
-		path, err = DefaultPath()
-		if err != nil {
-			return c, "", err
-		}
+		return DefaultPath()
+	}
+	return path, nil
+}
+
+// Load reads path (or AGENTBUS_CONFIG, or the default path), applies defaults,
+// validates strictly, then applies AGENTBUS_DATA_DIR. A missing file means defaults.
+func Load(path string) (Config, string, error) {
+	c := Default()
+	path, err := ResolvePath(path)
+	if err != nil {
+		return c, "", err
 	}
 	body, err := os.ReadFile(path)
 	switch {
@@ -277,10 +290,14 @@ func Load(path string) (Config, string, error) {
 		// values; start from an empty list instead and put the built-in
 		// "default" back below if the file did not define one.
 		c.Themes = nil
+		c.Tags = nil
 		dec := json.NewDecoder(bytes.NewReader(body))
 		dec.DisallowUnknownFields()
 		if err := dec.Decode(&c); err != nil {
 			return c, path, fmt.Errorf("%s: %w", path, err)
+		}
+		if c.Tags == nil { // key absent ([] decodes non-nil)
+			c.Tags = DefaultTags()
 		}
 		if _, ok := c.FindTheme("default"); !ok {
 			c.Themes = append(c.Themes, DefaultTheme())
@@ -437,6 +454,16 @@ func (c *Config) validate() error {
 	if c.TUIName == "" {
 		return errors.New("tui_name must not be empty")
 	}
+	for _, t := range c.Tags {
+		if !ValidTag(t) {
+			return fmt.Errorf("tags: %q is not a valid tag (1-32 characters of a-z, 0-9 and -, with at most one : between other characters)", t)
+		}
+	}
+	switch c.TagEnforcement {
+	case "warn", "reject":
+	default:
+		return fmt.Errorf("tag_enforcement must be one of warn, reject, got %q", c.TagEnforcement)
+	}
 	return nil
 }
 
@@ -444,47 +471,81 @@ func (c *Config) validate() error {
 // every other key as written (though not their order or spacing) and
 // creating the file if it is missing. The write is atomic.
 func SaveTUIRailWidth(path string, width int) error {
+	_, err := editFile(path, true, func(raw map[string]json.RawMessage) []string {
+		raw["tui_rail_width"] = json.RawMessage(strconv.Itoa(width))
+		return []string{"tui_rail_width"}
+	})
+	return err
+}
+
+// SeedTags adds tags (the default list) and tag_enforcement ("warn") to the
+// config file at path when each is absent, creating the file if it is
+// missing, and returns the keys it added. With write false it only reports.
+// A second run adds nothing and leaves the file untouched.
+func SeedTags(path string, write bool) ([]string, error) {
+	return editFile(path, write, func(raw map[string]json.RawMessage) []string {
+		var added []string
+		if _, ok := raw["tags"]; !ok {
+			raw["tags"], _ = json.Marshal(DefaultTags())
+			added = append(added, "tags")
+		}
+		if _, ok := raw["tag_enforcement"]; !ok {
+			raw["tag_enforcement"] = json.RawMessage(`"warn"`)
+			added = append(added, "tag_enforcement")
+		}
+		return added
+	})
+}
+
+// editFile reads the config file at path as a JSON object (a missing or
+// empty file is {}), applies edit, which returns the keys it changed, and,
+// when write is true and edit changed any, writes the result atomically
+// through a temp file in the same directory, keeping the file's mode.
+func editFile(path string, write bool, edit func(map[string]json.RawMessage) []string) ([]string, error) {
 	raw := map[string]json.RawMessage{}
 	mode := os.FileMode(0o644)
 	body, err := os.ReadFile(path)
 	switch {
 	case errors.Is(err, os.ErrNotExist):
-		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-			return err
-		}
 	case err != nil:
-		return err
+		return nil, err
 	default:
 		// The loader treats an empty file as {}, so the saver does too.
 		if len(bytes.TrimSpace(body)) > 0 {
 			if err := json.Unmarshal(body, &raw); err != nil || raw == nil {
-				return fmt.Errorf("%s: must be a JSON object", path)
+				return nil, fmt.Errorf("%s: must be a JSON object", path)
 			}
 		}
 		if fi, err := os.Stat(path); err == nil {
 			mode = fi.Mode().Perm()
 		}
 	}
-	raw["tui_rail_width"] = json.RawMessage(strconv.Itoa(width))
+	changed := edit(raw)
+	if len(changed) == 0 || !write {
+		return changed, nil
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		return nil, err
+	}
 	out, err := json.MarshalIndent(raw, "", "  ")
 	if err != nil {
-		return err
+		return nil, err
 	}
 	tmp, err := os.CreateTemp(filepath.Dir(path), ".config-*.tmp")
 	if err != nil {
-		return err
+		return nil, err
 	}
 	defer func() { _ = os.Remove(tmp.Name()) }()
 	if _, err := tmp.Write(append(out, '\n')); err != nil {
 		_ = tmp.Close()
-		return err
+		return nil, err
 	}
 	if err := tmp.Chmod(mode); err != nil {
 		_ = tmp.Close()
-		return err
+		return nil, err
 	}
 	if err := tmp.Close(); err != nil {
-		return err
+		return nil, err
 	}
-	return os.Rename(tmp.Name(), path)
+	return changed, os.Rename(tmp.Name(), path)
 }

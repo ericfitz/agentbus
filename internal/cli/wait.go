@@ -185,7 +185,7 @@ func Wait(ctx context.Context, o WaitOptions, out io.Writer) error {
 
 // waitMatch compiles filter into the wake predicate for identity as; nil when
 // filter is empty. A direct message is addressed to as by definition, and a
-// tag-subscription match is addressed to it too, so both wake the waiter even
+// tag-subscription match or an @mention of it is addressed to it too, so all wake the waiter even
 // when their text does not match the filter.
 func waitMatch(filter, as string) (func(bus.Message) bool, error) {
 	if filter == "" {
@@ -197,7 +197,7 @@ func waitMatch(filter, as string) (func(bus.Message) bool, error) {
 	}
 	inbox := bus.DMChannel(as)
 	return func(m bus.Message) bool {
-		return m.Channel == inbox || len(m.MatchedTags) > 0 || re.MatchString(m.Subject) || re.MatchString(m.Content)
+		return m.Channel == inbox || len(m.MatchedTags) > 0 || mentions(m, as) || re.MatchString(m.Subject) || re.MatchString(m.Content)
 	}, nil
 }
 

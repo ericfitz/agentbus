@@ -304,3 +304,19 @@ func TestUnreceivedPeerDMs(t *testing.T) {
 	}
 	want("at or below the cursor", 0)
 }
+
+// A peek truncated at ReceiveMaxCount and entirely rejected by match must not
+// hide an acceptable message behind it.
+func TestWaitLooksPastRejectedBacklog(t *testing.T) {
+	b, sam, kim := setupTwo(t)
+	b.cfg.ReceiveMaxCount = 3
+	for i := 0; i < 5; i++ {
+		_, _ = b.Send(sam, SendInput{Channel: "dev", Content: "noise"})
+	}
+	_, _ = b.Send(sam, SendInput{Channel: "dev", Content: "wanted"})
+	match := func(m Message) bool { return m.Content == "wanted" }
+	got, err := b.Wait(context.Background(), kim, nil, false, match, time.Nanosecond)
+	if err != nil || len(got) != 1 || got[0].Content != "wanted" {
+		t.Fatalf("%v %v", got, err)
+	}
+}

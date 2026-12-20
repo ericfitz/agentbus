@@ -7,6 +7,8 @@ import (
 	"io"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/ericfitz/agentbus/internal/bus"
 	"github.com/ericfitz/agentbus/internal/config"
@@ -45,8 +47,8 @@ func harnessUnlessNamed(as string) (procs.Ref, error) {
 	return findHarness()
 }
 
-// Park is `agentbus park` (ADR 0025 decision 3): only as's direct messages
-// wake it until an unpark. Parking a parked session succeeds. Without as it
+// Park is `agentbus park` (ADR 0025 decision 3, ADR 0040): only as's direct
+// messages and @mentions of it wake it until an unpark. Parking a parked session succeeds. Without as it
 // parks the session this process runs for, or fails with ErrNoIdentity (or
 // ErrIdentityRead when the bus could not be read: nothing is parked).
 func Park(cfg config.Config, as, cwd string, out, warn io.Writer) error {
@@ -75,7 +77,7 @@ func Park(cfg config.Config, as, cwd string, out, warn io.Writer) error {
 	if err := b.Park(name); err != nil {
 		return err
 	}
-	_, err = fmt.Fprintf(out, "parked %s: only direct messages wake it until it is unparked\n", name)
+	_, err = fmt.Fprintf(out, "parked %s: only direct messages and @mentions wake it until it is unparked\n", name)
 	return err
 }
 
@@ -157,16 +159,56 @@ func humanPrompt(hi HookInput) bool {
 }
 
 // parkedMatch wraps match, the wake predicate, for a session that may be
-// parked (ADR 0025): while b.Parked(as) a message must be on dm/<as> and also
-// pass match (nil accepts everything). The park file is read per message, so
-// a running wait or watch sees park and unpark as they happen.
+// parked (ADR 0025, ADR 0040): while b.Parked(as) a message must be on dm/<as>
+// or mention as (mentions), and also pass match (nil accepts everything). The
+// park file is read per message, so a running wait or watch sees park and
+// unpark as they happen.
 func parkedMatch(b *bus.Bus, as string, match func(bus.Message) bool) func(bus.Message) bool {
 	inbox := bus.DMChannel(as)
 	return func(m bus.Message) bool {
-		if b.Parked(as) && m.Channel != inbox {
+		if b.Parked(as) && m.Channel != inbox && !mentions(m, as) {
 			return false
 		}
 		return match == nil || match(m)
+	}
+}
+
+// mentions reports whether m, a chat-channel message, mentions as (ADR 0040):
+// its content holds "@"+as, case-sensitive, with no letter or digit before the
+// "@" and, after as, no letter, digit, "-" or "_" and no "." followed by a
+// letter or digit. Subject is not scanned. DM, task and memory channels never
+// mention. A message delivered through a tag subscription counts as subscribed.
+func mentions(m bus.Message, as string) bool {
+	switch {
+	case strings.HasPrefix(m.Channel, "dm/"), strings.HasPrefix(m.Channel, "tasks/"),
+		strings.HasPrefix(m.Channel, "memory/"), m.Channel == "tasks", m.Channel == "memory":
+		return false
+	}
+	needle := "@" + as
+	for off := 0; ; {
+		i := strings.Index(m.Content[off:], needle)
+		if i < 0 {
+			return false
+		}
+		i += off
+		off = i + 1
+		if r, _ := utf8.DecodeLastRuneInString(m.Content[:i]); i > 0 && (unicode.IsLetter(r) || unicode.IsDigit(r)) {
+			continue
+		}
+		rest := m.Content[i+len(needle):]
+		r, n := utf8.DecodeRuneInString(rest)
+		if rest == "" {
+			return true
+		}
+		if unicode.IsLetter(r) || unicode.IsDigit(r) || r == '-' || r == '_' {
+			continue
+		}
+		if r == '.' {
+			if r2, _ := utf8.DecodeRuneInString(rest[n:]); unicode.IsLetter(r2) || unicode.IsDigit(r2) {
+				continue
+			}
+		}
+		return true
 	}
 }
 

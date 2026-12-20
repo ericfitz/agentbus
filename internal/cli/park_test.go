@@ -152,19 +152,87 @@ func TestParkedWaitIgnoresChannelWakesOnDM(t *testing.T) {
 	}
 }
 
-func TestParkedWaitWithFilterStillRequiresDM(t *testing.T) {
+func TestParkedWaitWakesOnMention(t *testing.T) {
 	cfg, b, sam := parkEnv(t)
 	fastWatch(t)
 	if err := b.Park("Pat"); err != nil {
 		t.Fatal(err)
 	}
-	// Matches the filter but is not a DM: ignored while parked.
+	if _, err := sam.Send("Sam", bus.SendInput{Channel: "dev", Content: "chatter"}); err != nil {
+		t.Fatal(err)
+	}
+	o := WaitOptions{Config: cfg, As: "Pat", IdentitySource: SourceAs, NoHarnessWatch: true, Timeout: 300 * time.Millisecond}
+	if err := Wait(context.Background(), o, io.Discard); !errors.Is(err, ErrWaitTimeout) {
+		t.Fatalf("chatter must not wake a parked wait: %v", err)
+	}
 	if _, err := sam.Send("Sam", bus.SendInput{Channel: "dev", Content: "hey @Pat"}); err != nil {
 		t.Fatal(err)
 	}
-	o := WaitOptions{Config: cfg, As: "Pat", IdentitySource: SourceAs, NoHarnessWatch: true, Filter: "@Pat", Timeout: 300 * time.Millisecond}
+	o.Timeout = 2 * time.Second
+	var out bytes.Buffer
+	if err := Wait(context.Background(), o, &out); err != nil {
+		t.Fatalf("a mention must wake a parked wait: %v", err)
+	}
+	if !strings.Contains(out.String(), `"channel":"dev"`) {
+		t.Fatalf("want the dev message: %q", out.String())
+	}
+	// A mention bypasses a filter it does not match.
+	if _, err := sam.Send("Sam", bus.SendInput{Channel: "dev", Content: "again @Pat"}); err != nil {
+		t.Fatal(err)
+	}
+	o.Filter = "nomatch"
+	out.Reset()
+	if err := Wait(context.Background(), o, &out); err != nil {
+		t.Fatalf("a mention must wake despite -filter: %v", err)
+	}
+}
+
+func TestParkedWaitIgnoresMentionOnUnsubscribedChannel(t *testing.T) {
+	cfg, b, sam := parkEnv(t)
+	fastWatch(t)
+	if err := b.Park("Pat"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := sam.CreateChannel("Sam", "other", "ordinary"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := sam.Send("Sam", bus.SendInput{Channel: "other", Content: "@Pat"}); err != nil {
+		t.Fatal(err)
+	}
+	o := WaitOptions{Config: cfg, As: "Pat", IdentitySource: SourceAs, NoHarnessWatch: true, Timeout: 300 * time.Millisecond}
 	if err := Wait(context.Background(), o, io.Discard); !errors.Is(err, ErrWaitTimeout) {
-		t.Fatalf("filter-matching channel message must not wake a parked wait: %v", err)
+		t.Fatalf("a mention on an unsubscribed channel must not wake: %v", err)
+	}
+}
+
+func TestMentions(t *testing.T) {
+	for _, c := range []struct {
+		ch, as, content string
+		want            bool
+	}{
+		{"dev", "Pat", "hey @Pat", true},
+		{"dev", "Pat", "@Pat", true},
+		{"dev", "Pat", "@Pat, please", true},
+		{"dev", "Pat", "(@Pat)", true},
+		{"dev", "Pat", "ask @Pat.", true},
+		{"dev", "Pat", "hey @Patrick", false},
+		{"dev", "Pat", "@Pat-2", false},
+		{"dev", "Pat", "@Pat_x", false},
+		{"dev", "Pat", "@Pat.io", false},
+		{"dev", "Pat", "x@Pat", false},
+		{"dev", "Pat", "hey @pat", false},
+		{"dev", "agentmesh", "@agentmesh-codex", false},
+		{"dev", "agentmesh", "@agentmesh-codex and @agentmesh", true},
+		{"dev", "my agent", "cc @my agent now", true},
+		{"dm/Pat", "Pat", "@Pat", false},
+		{"tasks/x", "Pat", "@Pat", false},
+		{"tasks", "Pat", "@Pat", false},
+		{"memory", "Pat", "@Pat", false},
+		{"memory/agentbus", "Pat", "@Pat", false},
+	} {
+		if got := mentions(bus.Message{Channel: c.ch, Content: c.content}, c.as); got != c.want {
+			t.Errorf("mentions(%s, %q, as=%s) = %v, want %v", c.ch, c.content, c.as, got, c.want)
+		}
 	}
 }
 
@@ -221,9 +289,10 @@ func TestParkedWatchIgnoresChannelAnnouncesDM(t *testing.T) {
 	}
 }
 
-func TestStopHookParkedKeepsOnlyDMs(t *testing.T) {
+func TestStopHookParkedKeepsDMsAndMentions(t *testing.T) {
 	cfg := config.Default()
 	cfg.DataDirectory = t.TempDir()
+	cfg.ReceiveMaxCount = 3
 	cwd := t.TempDir()
 	me := filepath.Base(cwd)
 	b, err := bus.Open(cfg, slog.New(slog.NewTextHandler(io.Discard, nil)))
@@ -256,15 +325,37 @@ func TestStopHookParkedKeepsOnlyDMs(t *testing.T) {
 	if err := b.Park(me); err != nil {
 		t.Fatal(err)
 	}
+	for range 4 { // five chatter messages in all, past ReceiveMaxCount
+		if _, err := sam.Send("Sam", bus.SendInput{Channel: "dev", Content: "chatter"}); err != nil {
+			t.Fatal(err)
+		}
+	}
 	if got := hook(); got != "" {
-		t.Fatalf("parked: a channel message must not block: %q", got)
+		t.Fatalf("parked: chatter must not block: %q", got)
+	}
+	if _, err := sam.Send("Sam", bus.SendInput{Channel: "dev", Content: "hey @" + me}); err != nil {
+		t.Fatal(err)
+	}
+	if got := hook(); !strings.Contains(got, "dev") {
+		t.Fatalf("parked: a mention behind a backlog must block, naming dev: %q", got)
+	}
+	// Receive and ack the backlog, so the DM is the only unreceived wake.
+	var ack string
+	for {
+		r, err := b.Receive(me, bus.ReceiveInput{Ack: ack})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(r.Messages) == 0 {
+			break
+		}
+		ack = r.Batch
 	}
 	if _, err := sam.Send("Sam", bus.SendInput{Channel: bus.DMChannel(me), Content: "psst"}); err != nil {
 		t.Fatal(err)
 	}
-	got := hook()
-	if !strings.Contains(got, "dm/"+me) || strings.Contains(got, "dev") {
-		t.Fatalf("parked: want a block naming only the DM: %q", got)
+	if got := hook(); !strings.Contains(got, "dm/"+me) {
+		t.Fatalf("parked: a DM must block, naming the inbox: %q", got)
 	}
 }
 

@@ -176,15 +176,9 @@ const nudgeTextRunes = 80
 // limit cannot prove "only").
 func wakeHead(b *bus.Bus, cfg config.Config, as string, withChannels bool) (head string, coordSeq int64, coordinatorOnly bool) {
 	// A nanosecond timeout makes Wait check once and return.
-	// A parked session keeps only its direct messages (ADR 0025 decision 3).
-	// A parked agent keeps only its DMs: restrict the peek to the inbox, because
-	// the peek's receive_max_count limit applies before the match and a channel
-	// backlog would otherwise hide a DM behind it.
-	var only []string
-	if b.Parked(as) {
-		only = []string{bus.DMChannel(as)}
-	}
-	msgs, err := b.Wait(context.Background(), as, only, false, WakeMatch(b, as), time.Nanosecond)
+	// A parked session keeps only DMs and mentions (ADR 0025, ADR 0040); Wait
+	// looks past a backlog the match rejects, so it cannot hide a mention.
+	msgs, err := b.Wait(context.Background(), as, nil, false, WakeMatch(b, as), time.Nanosecond)
 	if err != nil || len(msgs) == 0 {
 		return "", 0, false
 	}

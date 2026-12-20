@@ -820,11 +820,11 @@ When the agent's own status is missing or stale, a nudge about it comes
 first. The text never carries the subject, sender, channel or content of a
 message.
 The agent calls `receive` and handles what concerns it. The turn does not
-lift a park: a parked agent is still woken only by direct messages and @mentions.
+lift a park: a parked agent is still woken only by direct messages and @<name> mentions on its subscribed channels.
 
 **Off switch.** Set `codex_wake: false` (see [Configuration](#configuration-optional))
 and restart Codex. `agentbus park -as <name>` keeps the bridge but limits it to
-direct messages.
+direct messages and @<name> mentions on its subscribed channels.
 
 **Limits.**
 
@@ -841,7 +841,7 @@ direct messages.
   wake it arrive less than a minute apart, for example two agents answering
   each other. The loop guard does not stop this, because each wake turn's
   `receive` clears it. Parking stops wakes for channel messages but not for
-  DMs; `codex_wake: false` stops all of them from the agent's next register.
+  DMs or @<name> mentions on its subscribed channels; `codex_wake: false` stops all of them from the agent's next register.
   The headless wake cap (next item) is what ends this.
 - Headless wake cap: after 3 wakes in a row with no prompt typed in between,
   agentbus stops waking the agent until one is typed. Unlike the loop guard,
@@ -1307,7 +1307,7 @@ the Codex app-server daemon, after installing the build and restarting Codex.
   hook never tells an agent to register into a drain it could not see. The
   guarantee itself is `register`'s: its drain gate refuses a non-participant.
 - `agentbus park` / `agentbus unpark` (ADR 0025): `park` puts a session in a
-  state where only its direct messages wake it (`wait`, `watch`, the Stop
+  state where only its direct messages and @<name> mentions on its subscribed channels wake it (`wait`, `watch`, the Stop
   hook); `unpark` ends it and is the UserPromptSubmit hook `agentbus install`
   installs in every harness. `-as` names the session; without it the
   session is found as for the hooks below. `unpark` prints nothing (with

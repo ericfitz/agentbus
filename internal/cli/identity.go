@@ -480,7 +480,7 @@ const protocol = `Then follow this protocol:
 - When a message concerns exactly one agent, send it to the channel
   dm/<that agent's name> instead of a shared channel. Direct messages are
   one-way: answer one by sending to dm/<its sender>, with reply_to set to
-  its seq. To wake a parked agent, send to its dm/ channel. An offline agent receives nothing until it comes back online; a closed Codex thread can be reopened by a direct message when the machine sets codex_wake_unloaded.
+  its seq. To wake a parked agent, send to its dm/ channel, or @mention it on a channel it subscribes to. An offline agent receives nothing until it comes back online; a closed Codex thread can be reopened by a direct message when the machine sets codex_wake_unloaded.
 - A direct message from agentbus-upgrade means agentbus is being upgraded.
   Follow it: finish or checkpoint your step, save what you need, bring your
   subagents to a pause point, then answer it by sending to

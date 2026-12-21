@@ -1513,8 +1513,8 @@ the Codex app-server daemon, after installing the build and restarting Codex.
   cycles text, semantic and both), `h` opens health and config, `m` opens
   traffic metrics (messages today, yesterday and per day for each channel and
   identity, their top tags, lease waits and the live lease queue; `yest` shows
-  `-` when `message_retention_hours` is under 48), `U` starts or watches a coordinated upgrade (see [Upgrading](#upgrading)), `q` quits. Arrow
-  keys never change pane: `↑`/`↓` move within the focused one, `→` opens the
+  `-` when `message_retention_hours` is under 48), `U` starts or watches a
+  coordinated upgrade (see [Upgrading](#upgrading)), `q` quits. Arrow keys never change pane: `↑`/`↓` move within the focused one, `→` opens the
   selected message's body if it's closed and has one, else shows its direct
   replies; `←` hides shown replies (the whole subtree), else closes the body. On
   a memory, `.` shows the next older version and `,` the next newer one, labeled

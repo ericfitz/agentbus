@@ -1,5 +1,12 @@
 package bus
 
+import (
+	"database/sql"
+	"fmt"
+	"strconv"
+	"strings"
+)
+
 // Agent-facing resource leases with a queue (#107, ADR 0041). They are
 // unrelated to the `leases` table and LeaseKind, which elect the maintenance
 // and codex-wake leaders.
@@ -18,3 +25,243 @@ const (
 	LeaseDefaultTTLSeconds = 900
 	LeaseMaxTTLSeconds     = 7200
 )
+
+// leaseContext is the context column of the notices the bus sends.
+const leaseContext = "lease"
+
+type LeaseAcquireResult struct {
+	Lease     string `json:"lease"`
+	State     string `json:"state"` // "held" or "queued"
+	Holder    string `json:"holder"`
+	GrantedAt int64  `json:"granted_at"` // the holder's grant time, unix ms
+	ExpiresAt int64  `json:"expires_at"` // the holder's expiry, unix ms
+	// Renewed: the caller already held the lease and this call extended it.
+	Renewed  bool `json:"renewed"`
+	Position int  `json:"position,omitempty"` // queued only; 1 is next
+	Waiters  int  `json:"waiters"`            // queue length
+}
+
+type LeaseReleaseResult struct {
+	Lease string `json:"lease"`
+	Was   string `json:"was"` // "held", "queued" or "none"
+}
+
+type ResourceLease struct {
+	Name      string                `json:"lease"`
+	Holder    string                `json:"holder"`
+	GrantedAt int64                 `json:"granted_at"`
+	ExpiresAt int64                 `json:"expires_at"`
+	Waiters   []ResourceLeaseWaiter `json:"waiters"`
+}
+
+type ResourceLeaseWaiter struct {
+	Name     string `json:"name"`
+	QueuedAt int64  `json:"queued_at"`
+}
+
+func validateLeaseName(name string) error {
+	ok := len(name) <= 128
+	for _, seg := range strings.Split(name, "/") {
+		if seg == "" || seg == "." || seg == ".." {
+			ok = false
+		}
+		for _, c := range seg {
+			if (c < 'a' || c > 'z') && (c < '0' || c > '9') && c != '.' && c != '_' && c != '-' {
+				ok = false
+			}
+		}
+	}
+	if !ok {
+		return errf("validation", false, "lease must be /-separated segments of a-z, 0-9, ., _ and -, at most 128 bytes")
+	}
+	return nil
+}
+
+func leaseTTLMs(ttlSeconds int) (int64, error) {
+	if ttlSeconds == 0 {
+		ttlSeconds = LeaseDefaultTTLSeconds
+	}
+	if ttlSeconds < 0 || ttlSeconds > LeaseMaxTTLSeconds {
+		return 0, errf("validation", false, "ttl_seconds must be between 1 and %d (default %d)", LeaseMaxTTLSeconds, LeaseDefaultTTLSeconds)
+	}
+	return int64(ttlSeconds) * 1000, nil
+}
+
+// leaseNotice writes one bus-sent direct message to dm/<to>, creating the inbox if it is missing.
+func (b *Bus) leaseNotice(tx *sql.Tx, to, typ, subject, content string, meta map[string]string) error {
+	if err := ensureOrdinaryChannel(tx, DMChannel(to)); err != nil {
+		return err
+	}
+	_, err := b.insertMessage(tx, LeaseSenderName, leaseContext, SendInput{
+		Channel: DMChannel(to), Type: typ, Subject: subject, Content: content, Metadata: meta,
+	}, "ordinary")
+	return internal(err)
+}
+
+// passLease hands lease to its first waiter (grant notice included) or deletes the row; next is "" when nobody waited.
+func (b *Bus) passLease(tx *sql.Tx, lease string, now int64) (next string, err error) {
+	var id, queuedAt, ttlMs int64
+	err = tx.QueryRow("SELECT id, waiter, queued_at, ttl_ms FROM resource_lease_waiters WHERE name=? ORDER BY id LIMIT 1", lease).Scan(&id, &next, &queuedAt, &ttlMs)
+	if err == sql.ErrNoRows {
+		_, err = tx.Exec("DELETE FROM resource_leases WHERE name=?", lease)
+		return "", internal(err)
+	}
+	if err != nil {
+		return "", internal(err)
+	}
+	if _, err = tx.Exec("UPDATE resource_leases SET holder=?, granted_at=?, expires_at=? WHERE name=?", next, now, now+ttlMs, lease); err != nil {
+		return "", internal(err)
+	}
+	if _, err = tx.Exec("DELETE FROM resource_lease_waiters WHERE id=?", id); err != nil {
+		return "", internal(err)
+	}
+	waited := max(now-queuedAt, 0)
+	content := fmt.Sprintf("You now hold the lease %q. You waited %d seconds; the lease lasts %d seconds from this message. Call lease_acquire again before then to renew it, and lease_release when you are done. If you no longer need it, call lease_release now. No reply is needed.", lease, waited/1000, ttlMs/1000)
+	err = b.leaseNotice(tx, next, LeaseGrantedType, "Lease granted: "+lease, content,
+		map[string]string{"lease": lease, "wait_ms": strconv.FormatInt(waited, 10)})
+	return next, err
+}
+
+// LeaseAcquire takes the lease, renews it for its holder, or queues the caller.
+func (b *Bus) LeaseAcquire(as, lease string, ttlSeconds int) (LeaseAcquireResult, error) {
+	if err := b.auth(b.db, as); err != nil {
+		return LeaseAcquireResult{}, err
+	}
+	if err := validateLeaseName(lease); err != nil {
+		return LeaseAcquireResult{}, err
+	}
+	ttl, err := leaseTTLMs(ttlSeconds)
+	if err != nil {
+		return LeaseAcquireResult{}, err
+	}
+	if !b.limits.allow(as, 0, b.Now()) {
+		return LeaseAcquireResult{}, errf("rate_limited", true, "send_messages_per_second rate limit exceeded for %s", as)
+	}
+	tx, err := b.db.Begin()
+	if err != nil {
+		return LeaseAcquireResult{}, internal(err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	if err := b.auth(tx, as); err != nil {
+		return LeaseAcquireResult{}, err
+	}
+	now := b.nowMs()
+	res := LeaseAcquireResult{Lease: lease}
+	err = tx.QueryRow("SELECT holder, granted_at, expires_at FROM resource_leases WHERE name=?", lease).Scan(&res.Holder, &res.GrantedAt, &res.ExpiresAt)
+	switch {
+	case err == sql.ErrNoRows:
+		res.State, res.Holder, res.GrantedAt, res.ExpiresAt = "held", as, now, now+ttl
+		_, err = tx.Exec("INSERT INTO resource_leases(name,holder,granted_at,expires_at) VALUES(?,?,?,?)", lease, as, now, res.ExpiresAt)
+	case err != nil:
+		return LeaseAcquireResult{}, internal(err)
+	case res.Holder == as:
+		res.State, res.Renewed, res.ExpiresAt = "held", true, now+ttl
+		_, err = tx.Exec("UPDATE resource_leases SET expires_at=? WHERE name=?", res.ExpiresAt, lease)
+	default:
+		res.State = "queued"
+		_, err = tx.Exec("INSERT INTO resource_lease_waiters(name,waiter,queued_at,ttl_ms) VALUES(?,?,?,?) ON CONFLICT(name, waiter) DO UPDATE SET ttl_ms=excluded.ttl_ms", lease, as, now, ttl)
+	}
+	if err != nil {
+		return LeaseAcquireResult{}, internal(err)
+	}
+	if err = tx.QueryRow("SELECT count(*) FROM resource_lease_waiters WHERE name=?", lease).Scan(&res.Waiters); err != nil {
+		return LeaseAcquireResult{}, internal(err)
+	}
+	if res.State == "queued" {
+		err = tx.QueryRow("SELECT count(*) FROM resource_lease_waiters WHERE name=? AND id<=(SELECT id FROM resource_lease_waiters WHERE name=? AND waiter=?)", lease, lease, as).Scan(&res.Position)
+		if err != nil {
+			return LeaseAcquireResult{}, internal(err)
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return LeaseAcquireResult{}, internal(err)
+	}
+	return res, nil
+}
+
+// LeaseRelease gives the lease up (it passes to the next waiter) or leaves the queue.
+func (b *Bus) LeaseRelease(as, lease string) (LeaseReleaseResult, error) {
+	if err := b.auth(b.db, as); err != nil {
+		return LeaseReleaseResult{}, err
+	}
+	if err := validateLeaseName(lease); err != nil {
+		return LeaseReleaseResult{}, err
+	}
+	tx, err := b.db.Begin()
+	if err != nil {
+		return LeaseReleaseResult{}, internal(err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	if err := b.auth(tx, as); err != nil {
+		return LeaseReleaseResult{}, err
+	}
+	res := LeaseReleaseResult{Lease: lease, Was: "none"}
+	var holder string
+	err = tx.QueryRow("SELECT holder FROM resource_leases WHERE name=?", lease).Scan(&holder)
+	if err != nil && err != sql.ErrNoRows {
+		return LeaseReleaseResult{}, internal(err)
+	}
+	if err == nil && holder == as {
+		if _, err = b.passLease(tx, lease, b.nowMs()); err != nil {
+			return LeaseReleaseResult{}, err
+		}
+		res.Was = "held"
+	} else {
+		r, err := tx.Exec("DELETE FROM resource_lease_waiters WHERE name=? AND waiter=?", lease, as)
+		if err != nil {
+			return LeaseReleaseResult{}, internal(err)
+		}
+		if n, _ := r.RowsAffected(); n > 0 {
+			res.Was = "queued"
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return LeaseReleaseResult{}, internal(err)
+	}
+	return res, nil
+}
+
+// LeaseList returns every lease with its queue, sorted by name.
+// shortcut: no cap on leases per identity, queue length or lease_list's result size, upgrade if a use case names a scale.
+func (b *Bus) LeaseList(as string) ([]ResourceLease, error) {
+	if err := b.auth(b.db, as); err != nil {
+		return nil, err
+	}
+	rows, err := b.db.Query("SELECT name, holder, granted_at, expires_at FROM resource_leases ORDER BY name")
+	if err != nil {
+		return nil, internal(err)
+	}
+	out := []ResourceLease{}
+	for rows.Next() {
+		l := ResourceLease{Waiters: []ResourceLeaseWaiter{}}
+		if err := rows.Scan(&l.Name, &l.Holder, &l.GrantedAt, &l.ExpiresAt); err != nil {
+			_ = rows.Close()
+			return nil, internal(err)
+		}
+		out = append(out, l)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, internal(err)
+	}
+	_ = rows.Close()
+	for i := range out {
+		wr, err := b.db.Query("SELECT waiter, queued_at FROM resource_lease_waiters WHERE name=? ORDER BY id", out[i].Name)
+		if err != nil {
+			return nil, internal(err)
+		}
+		for wr.Next() {
+			var w ResourceLeaseWaiter
+			if err := wr.Scan(&w.Name, &w.QueuedAt); err != nil {
+				_ = wr.Close()
+				return nil, internal(err)
+			}
+			out[i].Waiters = append(out[i].Waiters, w)
+		}
+		if err := wr.Err(); err != nil {
+			_ = wr.Close()
+			return nil, internal(err)
+		}
+		_ = wr.Close()
+	}
+	return out, nil
+}

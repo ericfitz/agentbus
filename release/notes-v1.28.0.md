@@ -1,7 +1,8 @@
 ## Upgrade
 
-Install the new binary first (`agentbus upgrade` or the package manager),
-then run `agentbus install` once. Install writes `tags` and
+Install the new binary first (run `agentbus upgrade`, which coordinates the
+agent drain and prints the install command for you to run), then run
+`agentbus install` once. Install writes `tags` and
 `tag_enforcement` into `~/.config/agentbus/config.json` when they are
 absent, and a pre-1.28 binary refuses a config that holds either key, so
 running the new install before the binary breaks every old hook, `agentbus

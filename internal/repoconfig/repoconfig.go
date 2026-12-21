@@ -368,13 +368,14 @@ func (f *File) Rules() (text, problem string) {
 
 // hiddenRune reports what bus.UnsafeLineRune refuses (controls, bidi
 // formatting, line separators) except tab, newline and carriage return, plus
-// the other format characters (unicode.Cf, which covers the tag block and
-// zero-width characters) and the variation selectors, which hide text from a
-// reader.
+// the other format characters (unicode.Cf, which covers zero-width
+// characters), the whole tag block (U+E0000-E007F, unassigned code points
+// included) and the variation selectors, which hide text from a reader.
 func hiddenRune(r rune) bool {
 	if r == '\t' || r == '\n' || r == '\r' {
 		return false
 	}
 	return bus.UnsafeLineRune(r) || unicode.Is(unicode.Cf, r) ||
+		(r >= 0xE0000 && r <= 0xE007F) ||
 		(r >= 0xFE00 && r <= 0xFE0F) || (r >= 0xE0100 && r <= 0xE01EF)
 }

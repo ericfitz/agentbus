@@ -101,6 +101,7 @@ func TestRulesFailsClosed(t *testing.T) { // security: containment, caps, hidden
 		"variation sel": {value: func(string) string { return "docs/r.md" }, setup: writeRules("a\uFE0Fb"), fragment: "invisible"},
 		"vs supplement": {value: func(string) string { return "docs/r.md" }, setup: writeRules("a\U000E0100b"), fragment: "invisible"},
 		"inner bom":     {value: func(string) string { return "docs/r.md" }, setup: writeRules("a\uFEFFb"), fragment: "invisible"},
+		"tag block":     {value: func(string) string { return "docs/r.md" }, setup: writeRules("a\U000E0002b"), fragment: "invisible"},
 		"git dir":       {value: func(string) string { return ".git/config" }, setup: writeAt(".git/config"), fragment: "must not be inside"},
 		"git dotdot":    {value: func(string) string { return "a/../.git/config" }, setup: writeAt(".git/config"), fragment: "must not be inside"},
 		"git dot":       {value: func(string) string { return "./.git/config" }, setup: writeAt(".git/config"), fragment: "must not be inside"},

@@ -1,0 +1,81 @@
+package mcpserver
+
+import (
+	"fmt"
+	"strings"
+
+	"github.com/ericfitz/agentbus/internal/config"
+)
+
+// matchedRules is one config entry that applies to a send; label is
+// "channel <key>" or "agent <key>".
+type matchedRules struct {
+	label string
+	config.SendRules
+}
+
+// matchRules returns the channel entry named channel, then the agent entry
+// named by the part of as before its first "/" (so Sam covers Sam/impl, never
+// Samantha).
+func matchRules(cfg config.Config, as, channel string) []matchedRules {
+	var out []matchedRules
+	if r, ok := cfg.Channels[channel]; ok {
+		out = append(out, matchedRules{"channel " + channel, r})
+	}
+	agent, _, _ := strings.Cut(as, "/")
+	if r, ok := cfg.Agents[agent]; ok {
+		out = append(out, matchedRules{"agent " + agent, r})
+	}
+	return out
+}
+
+// ruleTags returns every Tags and RequiredTags entry, in order.
+func ruleTags(rules []matchedRules) []string {
+	var out []string
+	for _, r := range rules {
+		out = append(out, r.Tags...)
+		out = append(out, r.RequiredTags...)
+	}
+	return out
+}
+
+// bodyLines counts lines after dropping trailing \n and \r; "" is 0.
+func bodyLines(content string) int {
+	content = strings.TrimRight(content, "\r\n")
+	if content == "" {
+		return 0
+	}
+	return strings.Count(content, "\n") + 1
+}
+
+// ruleViolations checks content and the normalized tags against each entry
+// (line cap, then required set). Every violation is a warning; reject is the
+// first one from an entry whose Enforcement is "reject".
+func ruleViolations(rules []matchedRules, content string, tags []string) (warnings []string, reject string) {
+	n := bodyLines(content)
+	for _, r := range rules {
+		var found []string
+		if r.BodyMaxLines > 0 && n > r.BodyMaxLines {
+			found = append(found, fmt.Sprintf("%s: body has %d lines, at most %d", r.label, n, r.BodyMaxLines))
+		}
+		if len(r.RequiredTags) > 0 && !hasAny(tags, r.RequiredTags) {
+			found = append(found, fmt.Sprintf("%s: needs one of the tags %s", r.label, strings.Join(r.RequiredTags, ", ")))
+		}
+		if r.Enforcement == "reject" && reject == "" && len(found) > 0 {
+			reject = found[0]
+		}
+		warnings = append(warnings, found...)
+	}
+	return warnings, reject
+}
+
+func hasAny(tags, want []string) bool {
+	for _, t := range tags {
+		for _, w := range want {
+			if t == w {
+				return true
+			}
+		}
+	}
+	return false
+}

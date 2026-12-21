@@ -566,6 +566,34 @@ writes both keys when they are absent and never overwrites an existing
 it reconnects. An agentbus older than the release that adds these keys
 refuses a config file that has them.
 
+`channels` and `agents` attach send rules to a channel (key `general/<repo>`,
+`general` or another channel name) or to an agent (key: its name; `Sam` also
+covers `Sam/impl`, never `Samantha`). Each entry may set `tags` (extra tags
+the entry allows, added to the user `tags` list and to `register`'s
+`allowed_tags` for an agent entry), `required_tags` (a chat send must carry
+at least one of them; they are allowed too), `body_max_lines` (0, no cap, to
+1000) and `enforcement` (`warn`, the default, or `reject`). Every entry that
+matches a send applies, the channel's before the agent's. The line cap and
+required tags check chat sends only; memories are exempt. A send that breaks
+a rule succeeds with a `warnings` list in its result, or, when the entry says
+`reject`, fails with a `validation` error and stores nothing. A process reads
+them once, at start, and an agentbus older than the release that adds these
+keys refuses a config file that has them. Send rules are a guardrail on
+well-behaved agents, not authorization: any agent can still send without the
+MCP tool.
+
+```json
+"channels": {
+  "general/agentmesh": {
+    "tags": ["request", "verdict", "decision", "merged"],
+    "required_tags": ["request", "verdict", "decision", "blocked", "merged"],
+    "body_max_lines": 15,
+    "enforcement": "warn"
+  }
+},
+"agents": { "agentmesh-codex": { "body_max_lines": 15 } }
+```
+
 `upgrade_drain_minutes` (default 30, range 1-1440) is how long `agentbus
 upgrade` waits for agents to reply before it sends the restart message on its
 own. The deadline is stored when the drain starts; see [Upgrading](#upgrading).

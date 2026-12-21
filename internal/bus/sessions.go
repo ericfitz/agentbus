@@ -1109,10 +1109,10 @@ func reservedName(s string) bool {
 // A future reserved name with m or w would need care: some look-alikes map
 // to two letters ("rn").
 func skeletonIs(s string, reserved ...string) bool {
-	toks := skeleton(s)
+	toks := skeleton(s, false)
 	for _, r := range reserved {
 		var want []rune
-		for _, t := range skeleton(r) {
+		for _, t := range skeleton(r, false) {
 			want = append(want, t.runes...)
 		}
 		if skeletonMatch(toks, want) {
@@ -1129,7 +1129,19 @@ type skelToken struct {
 	optional bool
 }
 
-func skeleton(s string) []skelToken {
+// lookalikeKey is the skeleton fold with punctuation kept, as one string:
+// two names with equal keys look alike (#116).
+func lookalikeKey(s string) string {
+	var b strings.Builder
+	for _, t := range skeleton(s, true) {
+		b.WriteString(string(t.runes))
+	}
+	return b.String()
+}
+
+// skeleton folds s; keepPunct keeps non-letter, non-digit runes (other than
+// ignorable ones) instead of dropping them.
+func skeleton(s string, keepPunct bool) []skelToken {
 	var out []skelToken
 	for _, r := range norm.NFKC.String(s) {
 		text, optional := string(r), false
@@ -1138,8 +1150,8 @@ func skeleton(s string) []skelToken {
 		}
 		var t skelToken
 		for _, c := range strings.ToLower(text) {
-			ignorable := unicode.Is(unicode.Other_Default_Ignorable_Code_Point, c) || unicode.Is(unicode.Variation_Selector, c)
-			if ignorable || !unicode.IsLetter(c) && !unicode.IsDigit(c) {
+			ignorable := unicode.Is(unicode.Other_Default_Ignorable_Code_Point, c) || unicode.Is(unicode.Variation_Selector, c) || unicode.Is(unicode.Cf, c)
+			if ignorable || !keepPunct && !unicode.IsLetter(c) && !unicode.IsDigit(c) {
 				continue
 			}
 			switch c {

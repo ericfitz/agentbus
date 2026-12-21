@@ -1,6 +1,7 @@
 package bus
 
 import (
+	"context"
 	"strings"
 	"testing"
 	"time"
@@ -136,5 +137,136 @@ func TestLeaseInputLimits(t *testing.T) {
 	wantCode(t, err, "validation")
 	if countRows(t, b, "SELECT count(*) FROM resource_leases") != 1 {
 		t.Fatal("second spelling became a lease")
+	}
+}
+
+func leaseMsgs(t *testing.T, b *Bus, typ, channel string) int {
+	t.Helper()
+	return countRows(t, b, "SELECT count(*) FROM messages WHERE sender=? AND type=? AND channel=?", LeaseSenderName, typ, channel)
+}
+
+func TestLapsedLeasePassesToNextLiveWaiter(t *testing.T) {
+	b, other, hc, t0 := leaseSetup(t)
+	L := testLease
+	must := func(r LeaseAcquireResult, err error) LeaseAcquireResult {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return r
+	}
+	must(b.LeaseAcquire("Sam", L, 5))
+	must(other.LeaseAcquire("Pat", L, 0))
+	must(b.LeaseAcquire("Kim", L, 0))
+	if _, err := b.db.Exec("DELETE FROM sessions WHERE sender='Pat'"); err != nil { // Pat's session ended while queued
+		t.Fatal(err)
+	}
+	hc.awake(6 * time.Second)
+	b.Tick(context.Background())
+	ls, err := b.LeaseList("Sam")
+	if err != nil || len(ls) != 1 || ls[0].Holder != "Kim" || ls[0].GrantedAt != t0+6000 || len(ls[0].Waiters) != 0 {
+		t.Fatalf("list: %+v %v", ls, err)
+	}
+	if countRows(t, b, "SELECT count(*) FROM resource_lease_waiters") != 0 {
+		t.Fatal("waiter rows left")
+	}
+	if leaseMsgs(t, b, LeaseGrantedType, "dm/Kim") != 1 || leaseMsgs(t, b, LeaseLostType, "dm/Sam") != 1 || leaseMsgs(t, b, LeaseGrantedType, "dm/Pat") != 0 {
+		t.Fatal("wrong notices after tick")
+	}
+	if n := countRows(t, b, "SELECT count(*) FROM messages WHERE type=? AND json_extract(metadata,'$.wait_ms')='6000'", LeaseGrantedType); n != 1 {
+		t.Fatal("wait_ms not 6000")
+	}
+	b.Tick(context.Background()) // a second settle changes nothing
+	if _, err := b.LeaseList("Sam"); err != nil {
+		t.Fatal(err)
+	}
+	if leaseMsgs(t, b, LeaseGrantedType, "dm/Kim") != 1 || leaseMsgs(t, b, LeaseLostType, "dm/Sam") != 1 {
+		t.Fatal("duplicate notices")
+	}
+	ns := leaseNotices(t, b, "Sam")
+	if len(ns) != 1 {
+		t.Fatalf("sam notices: %+v", ns)
+	}
+	if m := ns[0]; m.Subject != "Lease lost: "+L || len(m.Metadata) != 1 || m.Metadata["lease"] != L || !strings.Contains(m.Content, `now belongs to "Kim"`) {
+		t.Fatalf("lost notice: %+v", m)
+	}
+	// The old holder asks again: it queues, it is not given the lease back.
+	r := must(b.LeaseAcquire("Sam", L, 0))
+	if r.State != "queued" || r.Holder != "Kim" || r.Position != 1 || r.Renewed {
+		t.Fatalf("sam: %+v", r)
+	}
+	if rel, err := b.LeaseRelease("Sam", L); err != nil || rel.Was != "queued" {
+		t.Fatalf("release: %+v %v", rel, err)
+	}
+	if rel, err := b.LeaseRelease("Sam", L); err != nil || rel.Was != "none" {
+		t.Fatalf("release again: %+v %v", rel, err)
+	}
+	r = must(b.LeaseAcquire("Kim", L, 0))
+	if r.State != "held" || !r.Renewed || r.GrantedAt != t0+6000 || r.Waiters != 0 {
+		t.Fatalf("kim: %+v", r)
+	}
+}
+
+func TestLapseWithEmptyQueueTellsTheOldHolder(t *testing.T) {
+	b, other, hc, t0 := leaseSetup(t)
+	L := testLease
+	r, err := b.LeaseAcquire("Sam", L, 5)
+	if err != nil || r.State != "held" || r.Renewed || r.GrantedAt != t0 {
+		t.Fatalf("%+v %v", r, err)
+	}
+	hc.awake(6 * time.Second)
+	if r, err = other.LeaseAcquire("Pat", L, 0); err != nil || r.State != "held" || r.Renewed {
+		t.Fatalf("pat: %+v %v", r, err)
+	}
+	if rel, err := other.LeaseRelease("Pat", L); err != nil || rel.Was != "held" {
+		t.Fatalf("release: %+v %v", rel, err)
+	}
+	hc.awake(2 * time.Second)
+	if r, err = b.LeaseAcquire("Sam", L, 0); err != nil || r.State != "held" || r.Renewed || r.GrantedAt != t0+8000 {
+		t.Fatalf("sam: %+v %v", r, err)
+	}
+	ns := leaseNotices(t, b, "Sam")
+	if len(ns) != 1 || ns[0].Type != LeaseLostType || !strings.Contains(ns[0].Content, "is now free") {
+		t.Fatalf("notices: %+v", ns)
+	}
+	if n := countRows(t, b, "SELECT count(*) FROM messages WHERE sender=?", LeaseSenderName); n != 1 {
+		t.Fatalf("%d lease messages", n)
+	}
+}
+
+func TestLeaseKeptThroughWakeGrace(t *testing.T) {
+	b, other, hc, _ := leaseSetup(t)
+	ctx := context.Background()
+	beat := func() {
+		t.Helper()
+		if err := b.Heartbeat(); err != nil {
+			t.Fatal(err)
+		}
+		if err := other.Heartbeat(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	beat()
+	if _, err := b.LeaseAcquire("Sam", testLease, 60); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := other.LeaseAcquire("Pat", testLease, 0); err != nil {
+		t.Fatal(err)
+	}
+	hc.sleep(5 * time.Minute)
+	beat()
+	b.Tick(ctx)
+	ls, err := b.LeaseList("Sam")
+	if err != nil || len(ls) != 1 || ls[0].Holder != "Sam" {
+		t.Fatalf("in grace: %+v %v", ls, err)
+	}
+	if n := countRows(t, b, "SELECT count(*) FROM messages WHERE sender=?", LeaseSenderName); n != 0 {
+		t.Fatalf("%d notices in grace", n)
+	}
+	hc.awake(31 * time.Second)
+	beat()
+	b.Tick(ctx)
+	if ls, err = b.LeaseList("Sam"); err != nil || len(ls) != 1 || ls[0].Holder != "Pat" {
+		t.Fatalf("after grace: %+v %v", ls, err)
 	}
 }

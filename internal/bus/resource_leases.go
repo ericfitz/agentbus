@@ -122,6 +122,75 @@ func (b *Bus) passLease(tx *sql.Tx, lease string, now int64) (next string, err e
 	return next, err
 }
 
+// settleLeases drops waiters with no live session, then passes on or deletes every lapsed lease and tells its old holder.
+func (b *Bus) settleLeases(tx *sql.Tx, now int64) error {
+	cutoff, grace, err := b.livenessCutoff(tx, now)
+	if err != nil {
+		return err
+	}
+	const notLive = "NOT EXISTS (SELECT 1 FROM sessions WHERE sender=%s AND heartbeat>=?)"
+	if _, err := tx.Exec("DELETE FROM resource_lease_waiters WHERE "+fmt.Sprintf(notLive, "waiter"), cutoff); err != nil {
+		return internal(err)
+	}
+	// During a wake grace the expiry test matches nothing; a holder with no session still lapses.
+	expiry := now
+	if grace {
+		expiry = -1
+	}
+	rows, err := tx.Query("SELECT name, holder FROM resource_leases WHERE "+fmt.Sprintf(notLive, "holder")+" OR expires_at<=?", cutoff, expiry)
+	if err != nil {
+		return internal(err)
+	}
+	type lapsed struct{ name, holder string }
+	var ls []lapsed
+	for rows.Next() {
+		var l lapsed
+		if err := rows.Scan(&l.name, &l.holder); err != nil {
+			_ = rows.Close()
+			return internal(err)
+		}
+		ls = append(ls, l)
+	}
+	if err := rows.Err(); err != nil {
+		return internal(err)
+	}
+	_ = rows.Close()
+	for _, l := range ls {
+		next, err := b.passLease(tx, l.name, now)
+		if err != nil {
+			return err
+		}
+		content := fmt.Sprintf("Your lease %q lapsed (it ran out, or your session ended) and is now free. Another agent may take it at any time: stop using the resource, or call lease_acquire again first. No reply is needed.", l.name)
+		if next != "" {
+			content = fmt.Sprintf("Your lease %q lapsed (it ran out, or your session ended) and now belongs to %q. Stop using the resource. If you still need it, call lease_acquire to join the queue. No reply is needed.", l.name, next)
+		}
+		if err := b.leaseNotice(tx, l.holder, LeaseLostType, "Lease lost: "+l.name, content, map[string]string{"lease": l.name}); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// settleLeasesIfAny runs settleLeases in its own transaction when at least one lease row exists.
+func (b *Bus) settleLeasesIfAny() error {
+	var any bool
+	if err := b.db.QueryRow("SELECT EXISTS(SELECT 1 FROM resource_leases)").Scan(&any); err != nil {
+		return internal(err)
+	}
+	if !any {
+		return nil
+	}
+	tx, err := b.db.Begin()
+	if err != nil {
+		return internal(err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	if err := b.settleLeases(tx, b.nowMs()); err != nil {
+		return err
+	}
+	return internal(tx.Commit())
+}
+
 // LeaseAcquire takes the lease, renews it for its holder, or queues the caller.
 func (b *Bus) LeaseAcquire(as, lease string, ttlSeconds int) (LeaseAcquireResult, error) {
 	if err := b.auth(b.db, as); err != nil {
@@ -146,6 +215,13 @@ func (b *Bus) LeaseAcquire(as, lease string, ttlSeconds int) (LeaseAcquireResult
 		return LeaseAcquireResult{}, err
 	}
 	now := b.nowMs()
+	var heldBefore string
+	if err := tx.QueryRow("SELECT holder FROM resource_leases WHERE name=?", lease).Scan(&heldBefore); err != nil && err != sql.ErrNoRows {
+		return LeaseAcquireResult{}, internal(err)
+	}
+	if err := b.settleLeases(tx, now); err != nil {
+		return LeaseAcquireResult{}, err
+	}
 	res := LeaseAcquireResult{Lease: lease}
 	err = tx.QueryRow("SELECT holder, granted_at, expires_at FROM resource_leases WHERE name=?", lease).Scan(&res.Holder, &res.GrantedAt, &res.ExpiresAt)
 	switch {
@@ -155,7 +231,8 @@ func (b *Bus) LeaseAcquire(as, lease string, ttlSeconds int) (LeaseAcquireResult
 	case err != nil:
 		return LeaseAcquireResult{}, internal(err)
 	case res.Holder == as:
-		res.State, res.Renewed, res.ExpiresAt = "held", true, now+ttl
+		res.State, res.Renewed = "held", heldBefore == as
+		res.ExpiresAt = now + ttl
 		_, err = tx.Exec("UPDATE resource_leases SET expires_at=? WHERE name=?", res.ExpiresAt, lease)
 	default:
 		res.State = "queued"
@@ -195,6 +272,9 @@ func (b *Bus) LeaseRelease(as, lease string) (LeaseReleaseResult, error) {
 	if err := b.auth(tx, as); err != nil {
 		return LeaseReleaseResult{}, err
 	}
+	if err := b.settleLeases(tx, b.nowMs()); err != nil {
+		return LeaseReleaseResult{}, err
+	}
 	res := LeaseReleaseResult{Lease: lease, Was: "none"}
 	var holder string
 	err = tx.QueryRow("SELECT holder FROM resource_leases WHERE name=?", lease).Scan(&holder)
@@ -221,13 +301,21 @@ func (b *Bus) LeaseRelease(as, lease string) (LeaseReleaseResult, error) {
 	return res, nil
 }
 
-// LeaseList returns every lease with its queue, sorted by name.
+// LeaseList returns every lease with its queue, sorted by name, from one transaction.
 // shortcut: no cap on leases per identity, queue length or lease_list's result size, upgrade if a use case names a scale.
 func (b *Bus) LeaseList(as string) ([]ResourceLease, error) {
 	if err := b.auth(b.db, as); err != nil {
 		return nil, err
 	}
-	rows, err := b.db.Query("SELECT name, holder, granted_at, expires_at FROM resource_leases ORDER BY name")
+	if err := b.settleLeasesIfAny(); err != nil {
+		return nil, err
+	}
+	tx, err := b.db.Begin()
+	if err != nil {
+		return nil, internal(err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	rows, err := tx.Query("SELECT name, holder, granted_at, expires_at FROM resource_leases ORDER BY name")
 	if err != nil {
 		return nil, internal(err)
 	}
@@ -245,7 +333,7 @@ func (b *Bus) LeaseList(as string) ([]ResourceLease, error) {
 	}
 	_ = rows.Close()
 	for i := range out {
-		wr, err := b.db.Query("SELECT waiter, queued_at FROM resource_lease_waiters WHERE name=? ORDER BY id", out[i].Name)
+		wr, err := tx.Query("SELECT waiter, queued_at FROM resource_lease_waiters WHERE name=? ORDER BY id", out[i].Name)
 		if err != nil {
 			return nil, internal(err)
 		}

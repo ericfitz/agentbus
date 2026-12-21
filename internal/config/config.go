@@ -500,10 +500,14 @@ func SeedTags(path string, write bool) ([]string, error) {
 // editFile reads the config file at path as a JSON object (a missing or
 // empty file is {}), applies edit, which returns the keys it changed, and,
 // when write is true and edit changed any, writes the result atomically
-// through a temp file in the same directory, keeping the file's mode.
+// through a temp file in the same directory, keeping the file's mode (a new
+// file is 0600).
+//
+// shortcut: read-modify-write is last-writer-wins against a concurrent
+// agentbus TUI rail-width save; add a file lock if that loses a setting.
 func editFile(path string, write bool, edit func(map[string]json.RawMessage) []string) ([]string, error) {
 	raw := map[string]json.RawMessage{}
-	mode := os.FileMode(0o644)
+	mode := os.FileMode(0o600)
 	// A symlinked config (a dotfiles repo) is edited in place at its target:
 	// renaming over the link would replace it with a regular file.
 	if resolved, err := filepath.EvalSymlinks(path); err == nil {

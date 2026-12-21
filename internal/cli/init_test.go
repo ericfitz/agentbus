@@ -963,3 +963,20 @@ func harnessByName(t *testing.T, name string) harness {
 	t.Fatalf("no harness %q", name)
 	return harness{}
 }
+
+// An existing hook that has our command under a different matcher gets the
+// current matcher in place, once; a second install changes nothing.
+func TestInstallUpdatesChangedHookMatcher(t *testing.T) {
+	home := t.TempDir()
+	h := harnessByName(t, "claude")
+	path := writeHookBody(t, home, h, `{"hooks":{"Notification":[{"matcher":"old","hooks":[{"type":"command","command":"`+notifyHookCommand+`"}]}]}}`)
+	o := initOpts(t, home, &fakeHarness{home: home})
+	o.Harness = "claude"
+	if err := Install(o, &bytes.Buffer{}); err != nil {
+		t.Fatal(err)
+	}
+	notes, _ := readJSON(t, path)["hooks"].(map[string]any)["Notification"].([]any)
+	if len(notes) != 1 || notes[0].(map[string]any)["matcher"] != "permission_prompt|elicitation_dialog" {
+		t.Fatalf("Notification entries = %v, want one with the current matcher", notes)
+	}
+}

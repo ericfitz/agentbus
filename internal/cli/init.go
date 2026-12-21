@@ -553,7 +553,15 @@ func (in *initer) hooks(path string, specs []hookSpec) error {
 				in.say("  %s hook migrated to %q in %s", hk.event, hk.command, path)
 			}
 		}
-		if slices.ContainsFunc(entries, func(s any) bool { return hasHookCommand(s, hk.command) }) {
+		if i := slices.IndexFunc(entries, func(s any) bool { return hasHookCommand(s, hk.command) }); i >= 0 {
+			// A changed matcher reaches existing installs here.
+			if m, _ := entries[i].(map[string]any); hk.matcher != "" && m != nil && m["matcher"] != hk.matcher {
+				m["matcher"] = hk.matcher
+				hooks[hk.event] = entries
+				added = true
+				in.say("  %s hook matcher updated in %s", hk.event, path)
+				continue
+			}
 			in.say("  %s hook already present in %s", hk.event, path)
 			continue
 		}

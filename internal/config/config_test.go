@@ -398,6 +398,9 @@ func TestSaveTUIRailWidthCreatesFile(t *testing.T) {
 	if c, _, err := Load(p); err != nil || c.TUIRailWidth != 22 {
 		t.Fatalf("load: %v, %+v", err, c.TUIRailWidth)
 	}
+	if fi, err := os.Stat(p); runtime.GOOS != "windows" && (err != nil || fi.Mode().Perm() != 0o600) {
+		t.Fatalf("new file mode = %v %v, want 0600", fi, err)
+	}
 }
 
 func TestSaveTUIRailWidthRejectsNonObject(t *testing.T) {

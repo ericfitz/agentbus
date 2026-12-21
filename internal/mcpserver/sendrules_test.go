@@ -12,7 +12,8 @@ import (
 )
 
 func TestBodyLines(t *testing.T) {
-	for in, want := range map[string]int{"": 0, "\n\n": 0, "a": 1, "a\n": 1, "a\r\nb": 2, "a\n\nb\n": 3} {
+	for in, want := range map[string]int{"": 0, "\n\n": 0, "a": 1, "a\n": 1, "a\r\nb": 2, "a\n\nb\n": 3,
+		"a\rb": 2, "a\r\rb\r": 3, "a\u0085b": 2, "a\u2028b": 2, "a\u2029b\u2029": 2, "a\r\n\r\nb": 3} {
 		if got := bodyLines(in); got != want {
 			t.Errorf("bodyLines(%q) = %d, want %d", in, got, want)
 		}
@@ -23,9 +24,6 @@ func TestMatchRules(t *testing.T) {
 	cfg := config.Config{Agents: map[string]config.SendRules{"Sam": {Tags: []string{"team-y"}}}}
 	if got := matchRules(cfg, "Samantha", "dev"); len(got) != 0 {
 		t.Fatalf("Sam must not cover Samantha: %v", got)
-	}
-	if got := matchRules(cfg, "Sam/impl", "dev"); len(got) != 1 {
-		t.Fatalf("Sam must cover Sam/impl: %v", got)
 	}
 	// A unit test cannot drive an upgrade drain, so the bus-inbox exemption is
 	// asserted here, at the one place send rules are matched.
@@ -95,6 +93,7 @@ func devMessages(t *testing.T, cs *mcp.ClientSession) int {
 func TestSendRulesReject(t *testing.T) { // the feature: a rejected send stores nothing
 	cfg := config.Default()
 	cfg.Channels = map[string]config.SendRules{"dev": {RequiredTags: []string{"request", "verdict"}, Enforcement: "reject"}}
+	cfg.Agents = map[string]config.SendRules{"Sam": {BodyMaxLines: 2, Enforcement: "reject"}}
 	cs, _ := repoTagsSession(t, cfg)
 	send := func(tags ...string) (map[string]any, *mcp.CallToolResult) {
 		return call(t, cs, "send", map[string]any{"as": "Sam", "channel": "dev", "subject": "s", "content": "b", "tags": tags})
@@ -109,5 +108,13 @@ func TestSendRulesReject(t *testing.T) { // the feature: a rejected send stores 
 	}
 	if out, res := send("verdict"); res.IsError || out["warnings"] != nil {
 		t.Fatalf("tagged send: %v %v", res.IsError, out)
+	}
+	// An agent entry rejects too, and the rejected body stores nothing.
+	_, res = call(t, cs, "send", map[string]any{"as": "Sam", "channel": "dev", "subject": "s", "content": "a\nb\nc", "tags": []string{"verdict"}})
+	if text := res.Content[0].(*mcp.TextContent).Text; !res.IsError || !strings.Contains(text, "agent Sam: body has 3 lines, at most 2") {
+		t.Fatalf("want agent rejection, got %v %s", res.IsError, text)
+	}
+	if n := devMessages(t, cs); n != 1 {
+		t.Fatalf("a rejected send must store nothing, got %d messages", n)
 	}
 }

@@ -377,3 +377,11 @@ func TestUnchangedEditDoesNotRewrite(t *testing.T) {
 		t.Fatal("a real change was not written")
 	}
 }
+
+func TestChannelsWrongShapeFailsClosed(t *testing.T) { // the user config's map form pasted here
+	f := &File{Raw: map[string]any{"channels": map[string]any{"general": map[string]any{}}}}
+	got, bad := f.Channels()
+	if len(got) != 0 || len(bad) != 1 || !strings.Contains(bad[0], "expected a list") {
+		t.Fatalf("Channels() = %v, %v", got, bad)
+	}
+}

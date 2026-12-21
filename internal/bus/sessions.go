@@ -47,6 +47,8 @@ type Registration struct {
 	// the bus never does. Each is omitted when empty.
 	Rules        string `json:"rules,omitempty"`
 	IgnoredRules string `json:"ignored_rules,omitempty"`
+	// RulesNote frames Rules for the agent; set only when Rules is non-empty.
+	RulesNote string `json:"rules_note,omitempty"`
 }
 
 type PendingChannel struct {

@@ -31,3 +31,12 @@ func TestSendRulesRejected(t *testing.T) { // a subagent key would load and sile
 		t.Fatalf("err = %v", err)
 	}
 }
+
+func TestSendRulesWrongShape(t *testing.T) { // the repo file's list form pasted into the config
+	t.Setenv("AGENTBUS_DATA_DIR", "")
+	path := write(t, t.TempDir(), `{"channels":["general"]}`)
+	_, _, err := Load(path)
+	if err == nil || !strings.Contains(err.Error(), path) || !strings.Contains(err.Error(), "must be an object") {
+		t.Fatalf("err = %v", err)
+	}
+}

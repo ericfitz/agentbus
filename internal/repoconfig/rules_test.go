@@ -9,7 +9,8 @@ import (
 )
 
 // rulesRoot builds a repository root (with .git) whose agentbus.json names
-// rulesFile. An "outside.md" file beside the root holds a secret.
+// rulesFile (a value, or a func(root string) any when it depends on the root).
+// An "outside.md" file beside the root holds a secret.
 func rulesRoot(t *testing.T, rulesFile any) (root string, f *File) {
 	t.Helper()
 	parent := t.TempDir()
@@ -21,6 +22,9 @@ func rulesRoot(t *testing.T, rulesFile any) (root string, f *File) {
 	}
 	if err := os.WriteFile(filepath.Join(parent, "outside.md"), []byte("SECRET-OUTSIDE"), 0o600); err != nil {
 		t.Fatal(err)
+	}
+	if fn, ok := rulesFile.(func(string) any); ok {
+		rulesFile = fn(root)
 	}
 	body, _ := json.Marshal(map[string]any{"identity": "Sam", "rules_file": rulesFile})
 	if err := os.WriteFile(filepath.Join(root, ".local", "agentbus.json"), body, 0o600); err != nil {
@@ -109,15 +113,9 @@ func TestRulesFailsClosed(t *testing.T) { // security: containment, caps, hidden
 		"local dir":     {value: func(string) string { return ".local/agentbus.json" }, fragment: "must not be inside"},
 	} {
 		t.Run(name, func(t *testing.T) {
-			root, _ := rulesRoot(t, "x")
+			root, f := rulesRoot(t, func(root string) any { return tc.value(root) })
 			if tc.setup != nil {
 				tc.setup(t, root)
-			}
-			body, _ := json.Marshal(map[string]any{"identity": "Sam", "rules_file": tc.value(root)})
-			put(t, filepath.Join(root, ".local", "agentbus.json"), body, 0o600)
-			f, err := Load(root)
-			if err != nil {
-				t.Fatal(err)
 			}
 			text, problem := f.Rules()
 			if text != "" || problem == "" || !strings.Contains(problem, tc.fragment) || strings.Contains(problem, "SECRET-OUTSIDE") {

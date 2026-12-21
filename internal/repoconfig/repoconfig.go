@@ -93,8 +93,11 @@ func (f *File) Channels() (channels []string, bad []string) {
 	if !ok {
 		return append([]string(nil), DefaultChannels...), nil
 	}
-	list, _ := v.([]any)
 	channels = []string{}
+	list, isList := v.([]any)
+	if !isList { // fail closed: no channels, and say what shape the file needs
+		return channels, []string{"channels: expected a list of channel names"}
+	}
 	seen := map[string]bool{}
 	for _, e := range list {
 		s, ok := e.(string)

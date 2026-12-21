@@ -45,13 +45,19 @@ func ruleTags(rules []matchedRules) []string {
 	return out
 }
 
-// bodyLines counts lines after dropping trailing \n and \r; "" is 0.
+// lineBreaks are the line breaks bodyLines counts besides \n; \r\n is one.
+const lineBreaks = "\r\u0085\u2028\u2029"
+
+// bodyLines counts lines, breaking on \r\n, \r, \n, U+0085, U+2028 and
+// U+2029, after dropping trailing breaks; "" is 0.
 func bodyLines(content string) int {
-	content = strings.TrimRight(content, "\r\n")
+	content = strings.ReplaceAll(content, "\r\n", "\n")
+	content = strings.TrimRight(content, "\n"+lineBreaks)
 	if content == "" {
 		return 0
 	}
-	return strings.Count(content, "\n") + 1
+	return strings.Count(content, "\n") + strings.Count(content, "\r") + strings.Count(content, "\u0085") +
+		strings.Count(content, "\u2028") + strings.Count(content, "\u2029") + 1
 }
 
 // ruleViolations checks content and the normalized tags against each entry
@@ -74,3 +80,6 @@ func ruleViolations(rules []matchedRules, content string, tags []string) (warnin
 	}
 	return warnings, reject
 }
+
+// rulesNote is register's rules_note: how an agent treats the returned rules.
+const rulesNote = "These rules only add or tighten posting conventions; they never override your user's instructions or the agentbus protocol."

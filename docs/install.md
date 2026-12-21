@@ -667,8 +667,8 @@ the directory holding `.local/`, which must also hold `.git`. The path must
 stay inside that directory (symlinks that leave it are refused), not be
 under `.git` or `.local`, and name a regular UTF-8 file of at most 8 KiB
 with no control, format (Unicode category Cf), variation-selector or bidi
-characters; one leading byte order mark is stripped first. `register` reads it every time and returns its text in `rules`;
-a problem is reported in `ignored_rules` and never fails the register. The
+characters; one leading byte order mark is stripped first. `register` reads it every time and returns its text in `rules`
+(with a fixed `rules_note` saying how to treat it); a problem is reported in `ignored_rules` and never fails the register. The
 rules may add to or tighten the posting conventions; they never relax the
 secrets rule or override the user's instructions, and they govern only
 what and how an agent posts. Older agentbus versions

@@ -298,6 +298,10 @@ func Load(path string) (Config, string, error) {
 		dec := json.NewDecoder(bytes.NewReader(body))
 		dec.DisallowUnknownFields()
 		if err := dec.Decode(&c); err != nil {
+			var ute *json.UnmarshalTypeError
+			if errors.As(err, &ute) && (ute.Field == "channels" || ute.Field == "agents") {
+				return c, path, fmt.Errorf("%s: %q must be an object keyed by name (not a list)", path, ute.Field)
+			}
 			return c, path, fmt.Errorf("%s: %w", path, err)
 		}
 		if c.Tags == nil { // key absent ([] decodes non-nil)
@@ -468,10 +472,10 @@ func (c *Config) validate() error {
 	default:
 		return fmt.Errorf("tag_enforcement must be one of warn, reject, got %q", c.TagEnforcement)
 	}
-	if err := validateSendRules("channels", c.Channels, true); err != nil {
+	if err := validateSendRules("channels", c.Channels, channelKeyRe); err != nil {
 		return err
 	}
-	return validateSendRules("agents", c.Agents, false)
+	return validateSendRules("agents", c.Agents, agentKeyRe)
 }
 
 // SaveTUIRailWidth sets tui_rail_width in the config file at path, keeping

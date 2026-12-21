@@ -25,11 +25,7 @@ var (
 )
 
 // validateSendRules checks one map; it never writes an entry back.
-func validateSendRules(name string, m map[string]SendRules, channel bool) error {
-	re := agentKeyRe
-	if channel {
-		re = channelKeyRe
-	}
+func validateSendRules(name string, m map[string]SendRules, re *regexp.Regexp) error {
 	keys := make([]string, 0, len(m))
 	for k := range m {
 		keys = append(keys, k)

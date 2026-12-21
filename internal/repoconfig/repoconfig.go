@@ -8,10 +8,14 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/ericfitz/agentbus/internal/bus"
 )
@@ -286,4 +290,86 @@ func (f *File) write() error {
 		return err
 	}
 	return os.Rename(tmp.Name(), f.Path)
+}
+
+// MaxRulesBytes is the largest rules_file Rules returns; a larger file is
+// refused, never truncated.
+const MaxRulesBytes = 8192
+
+// Rules is the one reader of "rules_file" (#106, ADR 0042): the project's
+// working-agreement rules, returned by register. It returns the file's text,
+// or a problem line (never both); an absent key gives ("", ""). The file must
+// be a regular, UTF-8 file of at most MaxRulesBytes inside the directory that
+// holds .local and .git; a symlink leaving that directory is refused by
+// os.Root. Reasons never carry an absolute path, an underlying error or file
+// content.
+//
+// shortcut: the Stat then Open pair can race a swap to a FIFO (the open then
+// blocks) or to another regular file, and a hardlink to an outside file is
+// not detected; the file is the user's own repository content, so upgrade
+// only if an untrusted party can write to it.
+func (f *File) Rules() (text, problem string) {
+	raw, ok := f.Raw["rules_file"]
+	if !ok {
+		return "", ""
+	}
+	v, ok := raw.(string)
+	if !ok {
+		return "", "rules_file must be a string"
+	}
+	fail := func(reason string) (string, string) {
+		return "", fmt.Sprintf("rules_file %q: %s", v[:min(len(v), 256)], reason)
+	}
+	root := filepath.Dir(filepath.Dir(f.Path))
+	if _, err := os.Stat(filepath.Join(root, ".git")); err != nil {
+		return fail("the directory holding .local has no .git")
+	}
+	if !filepath.IsLocal(v) {
+		return fail("must be a relative path inside the repository")
+	}
+	r, err := os.OpenRoot(root)
+	if err != nil {
+		return fail("must be a regular file inside the repository")
+	}
+	defer func() { _ = r.Close() }()
+	st, err := r.Stat(v)
+	if errors.Is(err, fs.ErrNotExist) {
+		return fail("not found")
+	}
+	if err != nil || !st.Mode().IsRegular() {
+		return fail("must be a regular file inside the repository")
+	}
+	file, err := r.Open(v)
+	if err != nil {
+		return fail("must be a regular file inside the repository")
+	}
+	defer func() { _ = file.Close() }()
+	data, err := io.ReadAll(io.LimitReader(file, MaxRulesBytes+1))
+	if err != nil {
+		return fail("could not be read")
+	}
+	if len(data) > MaxRulesBytes {
+		return fail("larger than 8192 bytes")
+	}
+	if !utf8.Valid(data) {
+		return fail("must be UTF-8")
+	}
+	if strings.ContainsFunc(string(data), hiddenRune) {
+		return fail("contains invisible or control characters")
+	}
+	return string(data), ""
+}
+
+// hiddenRune reports controls other than tab, newline and carriage return,
+// and bidi or tag-block formatting characters that hide text from a reader.
+func hiddenRune(r rune) bool {
+	switch {
+	case r == '\t' || r == '\n' || r == '\r':
+		return false
+	case unicode.IsControl(r):
+		return true
+	}
+	return r == 0x200E || r == 0x200F || r == 0x061C ||
+		(r >= 0x202A && r <= 0x202E) || (r >= 0x2066 && r <= 0x2069) ||
+		(r >= 0xE0000 && r <= 0xE007F)
 }

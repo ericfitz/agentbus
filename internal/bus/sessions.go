@@ -42,6 +42,11 @@ type Registration struct {
 	AllowedTags []string `json:"allowed_tags,omitempty"`
 	// IgnoredTags lists "tags" entries that are not valid tags. Omitted when empty.
 	IgnoredTags []string `json:"ignored_tags,omitempty"`
+	// Rules is the text of the repository's rules_file, and IgnoredRules why
+	// it could not be read (.local/agentbus.json). The MCP server sets both;
+	// the bus never does. Each is omitted when empty.
+	Rules        string `json:"rules,omitempty"`
+	IgnoredRules string `json:"ignored_rules,omitempty"`
 }
 
 type PendingChannel struct {

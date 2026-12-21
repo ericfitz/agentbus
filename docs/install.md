@@ -659,6 +659,16 @@ names. Rerunning `config` recreates them for whatever identity the file
 names; a project channel from before v1.5.0 (`<identity>`,
 `<identity>-memory`) is renamed to its prefixed name with its history.
 
+`rules_file` names the project's working-agreement rules, a path relative to
+the directory holding `.local/`, which must also hold `.git`. The path must
+stay inside that directory (symlinks that leave it are refused) and name a
+regular UTF-8 file of at most 8 KiB with no control or invisible formatting
+characters. `register` reads it every time and returns its text in `rules`;
+a problem is reported in `ignored_rules` and never fails the register. The
+rules may add to or tighten the posting conventions; they never relax the
+secrets rule or override the user's instructions. Older agentbus versions
+ignore the key.
+
 Task lists are separate and per effort, not per repository: create
 `tasks/<effort>` with `create_channel` when you start one, or subscribe to
 one you find with `list_channels`. It is removed, with all its tasks,

@@ -17,6 +17,7 @@ import (
 	"sync/atomic"
 	"syscall"
 	"time"
+	"unicode"
 
 	"github.com/ericfitz/agentbus/internal/bus"
 	"github.com/ericfitz/agentbus/internal/cli"
@@ -671,7 +672,7 @@ func newServer(exit context.Context, b *bus.Bus, cfg config.Config, log *slog.Lo
 			if err := b.WithContext(ctx).Authorize(in.As); err != nil {
 				return nil, nil, err
 			}
-			if strings.TrimSpace(in.Subject) == "" {
+			if strings.TrimFunc(in.Subject, func(r rune) bool { return unicode.IsSpace(r) || unicode.Is(unicode.Cf, r) }) == "" {
 				return nil, nil, &bus.Error{Code: "validation", Message: "subject is required"}
 			}
 			tags, err := bus.NormalizeTags(in.Tags)

@@ -590,8 +590,10 @@ func (b *Bus) TaskCreate(as string, in TaskCreateInput) (Task, error) {
 	if err := validateTaskLinks(ts, t); err != nil {
 		return Task{}, err
 	}
-	if open := openBlockers(ts, t.BlockedBy); in.Claim && len(open) > 0 {
-		return Task{}, errf("validation", false, "claim: task is blocked by %v", open)
+	if in.Claim {
+		if open := openBlockers(ts, t.BlockedBy); len(open) > 0 {
+			return Task{}, errf("validation", false, "claim: task is blocked by %v", open)
+		}
 	}
 	rank, err := placeRank(ts, 0, in.Parent, in.Before, in.After)
 	var rc *rankCollision

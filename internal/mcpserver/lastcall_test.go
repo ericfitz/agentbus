@@ -40,10 +40,6 @@ func TestToolCallsStampLastCall(t *testing.T) {
 	if subName == "" {
 		t.Fatalf("subagent register: %v", sub)
 	}
-	call(t, cs, "list_channels", map[string]any{"as": subName})
-	if lastCall(subName) <= 0 {
-		t.Fatalf("a call as %s must stamp its last_call", subName)
-	}
 	dsn, err := bus.SQLiteDSN(cfg.DataDirectory)
 	if err != nil {
 		t.Fatal(err)
@@ -53,6 +49,13 @@ func TestToolCallsStampLastCall(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = raw.Close() })
+	if _, err := raw.Exec("UPDATE sessions SET last_call=1 WHERE sender=?", subName); err != nil {
+		t.Fatal(err)
+	}
+	call(t, cs, "list_channels", map[string]any{"as": subName})
+	if lastCall(subName) <= 1 {
+		t.Fatalf("a call as %s must stamp its last_call", subName)
+	}
 	if _, err := raw.Exec("UPDATE sessions SET last_call=1 WHERE sender='Sam'"); err != nil {
 		t.Fatal(err)
 	}

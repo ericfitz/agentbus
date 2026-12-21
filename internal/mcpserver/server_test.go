@@ -41,6 +41,17 @@ func testPair(t *testing.T) (cs, peer *mcp.ClientSession) {
 
 func sessionOn(t *testing.T, cfg config.Config) *mcp.ClientSession {
 	t.Helper()
+	cs, _ := sessionWithBus(t, cfg)
+	return cs
+}
+
+// sessionWithBus is sessionOn that also returns the bus the server runs on.
+// A cfg without a data directory gets a fresh temp one.
+func sessionWithBus(t *testing.T, cfg config.Config) (*mcp.ClientSession, *bus.Bus) {
+	t.Helper()
+	if cfg.DataDirectory == "" {
+		cfg.DataDirectory = t.TempDir()
+	}
 	b, err := bus.Open(cfg, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	if err != nil {
 		t.Fatal(err)
@@ -57,7 +68,7 @@ func sessionOn(t *testing.T, cfg config.Config) *mcp.ClientSession {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = cs.Close() })
-	return cs
+	return cs, b
 }
 
 func call(t *testing.T, cs *mcp.ClientSession, name string, args map[string]any) (map[string]any, *mcp.CallToolResult) {
@@ -1572,8 +1583,8 @@ func TestSearchToolKinds(t *testing.T) {
 	call(t, cs, "create_channel", map[string]any{"as": as, "name": "talk"})
 	created, _ := call(t, cs, "task_create", map[string]any{"as": as, "channel": "tasks/work", "subject": "ship the widget"})
 	taskID := int64(created["id"].(float64))
-	call(t, cs, "send", map[string]any{"subject": "s", "as": as, "channel": "notes", "body": "widget memory"})
-	call(t, cs, "send", map[string]any{"subject": "s", "as": as, "channel": "talk", "body": "widget chat"})
+	call(t, cs, "send", map[string]any{"subject": "s", "as": as, "channel": "notes", "content": "widget memory"})
+	call(t, cs, "send", map[string]any{"subject": "s", "as": as, "channel": "talk", "content": "widget chat"})
 
 	out, res := call(t, cs, "search", map[string]any{"as": as, "query": "widget", "kinds": []string{"tasks"}})
 	if res.IsError {
@@ -2033,23 +2044,7 @@ func TestTaskCreateClaimTool(t *testing.T) {
 }
 
 func TestTaskUpdateToolRequiresResult(t *testing.T) {
-	cfg := config.Default()
-	cfg.DataDirectory = t.TempDir()
-	b, err := bus.Open(cfg, slog.New(slog.NewTextHandler(io.Discard, nil)))
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = b.Close() })
-	st, ct := mcp.NewInMemoryTransports()
-	ctx := context.Background()
-	if _, err := NewServer(b, cfg).Connect(ctx, st, nil); err != nil {
-		t.Fatal(err)
-	}
-	cs, err := mcp.NewClient(&mcp.Implementation{Name: "test", Version: "0"}, nil).Connect(ctx, ct, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = cs.Close() })
+	cs, b := sessionWithBus(t, config.Default())
 
 	call(t, cs, "register", map[string]any{"name": "Sam"})
 	call(t, cs, "create_channel", map[string]any{"as": "Sam", "name": "tasks/work", "kind": "memory"})
@@ -2083,9 +2078,11 @@ func TestSendRequiresSubject(t *testing.T) {
 	cs := testSession(t)
 	call(t, cs, "register", map[string]any{"name": "Sam"})
 	call(t, cs, "create_channel", map[string]any{"as": "Sam", "name": "general", "kind": "ordinary"})
-	out, res := call(t, cs, "send", map[string]any{"as": "Sam", "channel": "general", "subject": "   ", "content": "x"})
-	if !res.IsError || out["code"] != "validation" || out["message"] != "subject is required" {
-		t.Fatalf("want subject-required error, got %v", out)
+	for _, subject := range []string{"   ", "\u200b\ufeff \u200b"} {
+		out, res := call(t, cs, "send", map[string]any{"as": "Sam", "channel": "general", "subject": subject, "content": "x"})
+		if !res.IsError || out["code"] != "validation" || out["message"] != "subject is required" {
+			t.Fatalf("subject %q: want subject-required error, got %v", subject, out)
+		}
 	}
 	if out, res := call(t, cs, "send", map[string]any{"as": "Sam", "channel": "general", "subject": "Title", "content": "x"}); res.IsError {
 		t.Fatalf("send with subject: %v", out)

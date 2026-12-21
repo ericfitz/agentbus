@@ -62,8 +62,9 @@ Data:
   in the same process (`newClient` registers it), so `auth` passes. LeaseList settles lapsed
   leases in a write transaction when any lease row exists; that is the same transaction every
   `lease_list` call and the maintenance tick already take, it runs only while the overlay is open
-  and at most every status refresh (5 s), and it shows the queue as it is now rather than a
-  lapsed holder until the next tick. A read-only copy of the lease query would be a second
+  and at most every status refresh (5 s). LeaseList commits its settle, so opening the overlay
+  can hand a lapsed lease on (handoff, grant or lost notice, dead waiters dropped), exactly as
+  `lease_list` does, and it shows the queue as it is now rather than a lapsed holder until the next tick. A read-only copy of the lease query would be a second
   mechanism that can disagree with `lease_list`.
 - The traffic read (`bus.Traffic`) needs no `as`: it is an admin read like `StatusReport`,
   reachable only in-process; no MCP tool or CLI command calls it. It returns counts and tag names

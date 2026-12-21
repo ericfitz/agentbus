@@ -60,7 +60,7 @@ func (b *Bus) Traffic() (Traffic, error) {
 		return r
 	}
 
-	rows, err := b.db.Query(`SELECT channel, sender, COALESCE(SUM(created_at >= ?),0), COALESCE(SUM(created_at >= ? AND created_at < ?),0), COUNT(*)
+	rows, err := b.db.Query(`SELECT channel, sender, SUM(created_at >= ?), SUM(created_at >= ? AND created_at < ?), COUNT(*)
 		FROM messages WHERE memory_id IS NULL AND created_at >= ? GROUP BY channel, sender`,
 		today.UnixMilli(), yesterday.UnixMilli(), today.UnixMilli(), start)
 	if err != nil {
@@ -96,11 +96,13 @@ func (b *Bus) Traffic() (Traffic, error) {
 		if err := trows.Scan(&ch, &sender, &tag, &n); err != nil {
 			return Traffic{}, internal(err)
 		}
-		row(chans, chanTags, chanKey(ch))
-		chanTags[chanKey(ch)][tag] += n
+		if t := chanTags[chanKey(ch)]; t != nil {
+			t[tag] += n
+		}
 		if !reservedName(sender) {
-			row(ids, idTags, foldIdentity(sender))
-			idTags[foldIdentity(sender)][tag] += n
+			if t := idTags[foldIdentity(sender)]; t != nil {
+				t[tag] += n
+			}
 		}
 	}
 	if err := trows.Err(); err != nil {

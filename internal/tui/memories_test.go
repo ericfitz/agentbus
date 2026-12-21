@@ -103,9 +103,8 @@ func TestMemoryVersionResetsOnOtherKeys(t *testing.T) {
 	}
 }
 
-// The version keys do nothing on an ordinary message, and m no longer opens
-// a memory browser.
-func TestVersionKeysIgnoreOrdinaryRowsAndMIsGone(t *testing.T) {
+// The version keys do nothing on an ordinary message.
+func TestVersionKeysIgnoreOrdinaryRows(t *testing.T) {
 	f := newFixture(t)
 	a := f.agentSend(t, "dev", "hello")
 	f.key("esc")
@@ -119,10 +118,6 @@ func TestVersionKeysIgnoreOrdinaryRowsAndMIsGone(t *testing.T) {
 	f.key(".")
 	if f.m.mem.seq != 0 {
 		t.Fatal(". on an ordinary message must not start a version view")
-	}
-	f.key("m")
-	if f.m.mode != modeNormal {
-		t.Fatalf("m must not open an overlay, mode=%v", f.m.mode)
 	}
 }
 

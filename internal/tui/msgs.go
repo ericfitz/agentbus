@@ -13,6 +13,12 @@ type (
 	batchMsg      struct{ res bus.ReceiveResult }
 	receiveErrMsg struct{ err error }
 	statusTickMsg struct{}
+	// metricsMsg is the traffic and lease queue read for the m overlay.
+	metricsMsg struct {
+		traffic bus.Traffic
+		leases  []bus.ResourceLease
+		err     error
+	}
 	// binaryTickMsg is the 1 s poll for a new binary in the final phase.
 	binaryTickMsg struct{}
 	// versionMsg is the result of running `<path> version` off the update loop.

@@ -1467,7 +1467,9 @@ the Codex app-server daemon, after installing the build and restarting Codex.
   searches (`tag:<tag>` words filter by tag, `in:memories|chat|tasks` by kind,
   `channel:<name>` to one channel, or `channel:dm/<name>` to a session inbox;
   `in:` repeats and ignores case, and a task hit opens in the task tree; `tab`
-  cycles text, semantic and both), `h` opens health and config, `U` starts or
+  cycles text, semantic and both), `h` opens health and config, `m` opens traffic metrics (messages today,
+  yesterday and per day for each channel and identity, their top tags, lease
+  waits and the live lease queue), `U` starts or
   watches a coordinated upgrade (see [Upgrading](#upgrading)), `q` quits. Arrow
   keys never change pane: `↑`/`↓` move within the focused one, `→` opens the
   selected message's body if it's closed and has one, else shows its direct

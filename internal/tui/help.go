@@ -60,6 +60,7 @@ func (m Model) helpLines() []string {
 		{"enter (board)", "history; pgup/pgdn g/G scroll, esc back"},
 		{"U", "upgrade: start or watch the coordinated-upgrade drain (y starts; F then y forces; C then y cancels; j/k pgup/pgdn scroll a long participant list)"},
 		{"h", "health and config"},
+		{"m", "traffic: messages per channel and identity, top tags, lease waits and the lease queue"},
 		{"?", "this help"},
 		{"q", "quit"},
 		{"", ""},

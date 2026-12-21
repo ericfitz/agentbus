@@ -28,6 +28,7 @@ const (
 	modeNormal             // letter keymap active
 	modeSearch
 	modeHealth
+	modeMetrics // m: traffic per channel and identity, lease waits and the live lease queue
 	modeHelp
 	modeConfirmChannel // d on the channel list; y deletes, anything else cancels
 	modeAssign         // a in a task list: pick who the cursor task goes to
@@ -146,6 +147,7 @@ type Model struct {
 		action    memAction
 	}
 	health        healthState
+	metrics       metricsState
 	helpScroll    int
 	upgrade       upgradeState
 	upgradeGen    int                      // bumped by each start, force or cancel result; a status requested before it must not override it
@@ -289,6 +291,11 @@ func (m Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		// re-arms it, so opening Health (which also calls statusCmd) never
 		// doubles the tick rate.
 		cmds = append(cmds, m.statusCmd(), statusTick(), m.loadMemStats(m.selName()))
+		if m.mode == modeMetrics {
+			cmds = append(cmds, m.metricsCmd())
+		}
+	case metricsMsg:
+		m.onMetrics(msg)
 	case statusMsg:
 		cmds = append(cmds, m.onStatus(msg))
 	case upgradeMsg:
@@ -456,6 +463,8 @@ func (m Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		cmds = append(cmds, m.updateConfirmChannel(msg))
 	case modeHealth:
 		cmds = append(cmds, m.updateHealth(msg))
+	case modeMetrics:
+		cmds = append(cmds, m.updateMetrics(msg))
 	case modeHelp:
 		cmds = append(cmds, m.updateHelp(msg))
 	case modeAssign:
@@ -752,6 +761,8 @@ func (m *Model) updateNormal(msg tea.Msg) tea.Cmd {
 		return m.openUpgrade()
 	case "h":
 		return m.openHealth()
+	case "m":
+		return m.openMetrics()
 	case "?":
 		return m.openHelp()
 	}

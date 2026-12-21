@@ -576,7 +576,14 @@ func newServer(exit context.Context, b *bus.Bus, cfg config.Config, log *slog.Lo
 				dirs.setKey(in.SessionKey, dir)
 			}
 			applyPersistent(b, dir, &reg)
-			reg.AllowedTags = slices.Compact(slices.Concat(cfg.Tags, ruleTags(matchRules(cfg, reg.Sender, ""))))
+			seenTag := map[string]bool{}
+			reg.AllowedTags = nil
+			for _, t := range slices.Concat(cfg.Tags, ruleTags(matchRules(cfg, reg.Sender, ""))) {
+				if !seenTag[t] {
+					seenTag[t] = true
+					reg.AllowedTags = append(reg.AllowedTags, t)
+				}
+			}
 			dirs.setTags(reg.Sender, reg.RepoTags)
 			if ci := req.ClientInfo(); ci != nil {
 				wake.registered(reg.Sender, in.Parent, in.SessionKey, ci.Name)

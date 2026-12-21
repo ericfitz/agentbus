@@ -71,9 +71,8 @@ func TestSendUnknownTagRejects(t *testing.T) {
 	if !res.IsError || !strings.Contains(text, `\"gotcha\"`) || !strings.Contains(text, `\"kind:gotcha\"`) || !strings.Contains(text, "validation") {
 		t.Fatalf("want validation error naming gotcha and kind:gotcha, got %v %s", res.IsError, text)
 	}
-	h, _ := call(t, cs, "history", map[string]any{"as": "Sam", "channel": "dev"})
-	if msgs, _ := h["messages"].([]any); len(msgs) != 0 {
-		t.Fatalf("a rejected send must store nothing: %v", h)
+	if n := devMessages(t, cs); n != 0 {
+		t.Fatalf("a rejected send must store nothing, got %d", n)
 	}
 }
 

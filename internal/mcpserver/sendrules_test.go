@@ -31,7 +31,7 @@ func TestMatchRules(t *testing.T) {
 func TestSendRulesWarn(t *testing.T) {
 	cfg := config.Default()
 	cfg.Channels = map[string]config.SendRules{"dev": {RequiredTags: []string{"request"}, BodyMaxLines: 2, Enforcement: "warn"}}
-	cfg.Agents = map[string]config.SendRules{"Sam": {Tags: []string{"team-y"}, BodyMaxLines: 1, Enforcement: "warn"}}
+	cfg.Agents = map[string]config.SendRules{"Sam": {Tags: []string{"team-y", "failed"}, BodyMaxLines: 1, Enforcement: "warn"}}
 	cs, sub := repoTagsSession(t, cfg)
 	send := func(as, channel, content string, tags ...string) map[string]any {
 		out, res := call(t, cs, "send", map[string]any{"as": as, "channel": channel, "subject": "s", "content": content, "tags": tags})
@@ -61,6 +61,13 @@ func TestSendRulesWarn(t *testing.T) {
 	reg, _ := call(t, cs, "register", map[string]any{"name": "Sam"})
 	if at, _ := reg["allowed_tags"].([]any); !containsAny(at, "team-y") {
 		t.Fatalf("allowed_tags = %v", reg["allowed_tags"])
+	} else if seen := map[any]bool{}; true {
+		for _, v := range at {
+			if seen[v] {
+				t.Fatalf("allowed_tags repeats %v: %v", v, at)
+			}
+			seen[v] = true
+		}
 	}
 }
 

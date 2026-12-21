@@ -653,6 +653,13 @@ func TestCoordinatorNameReserved(t *testing.T) {
 		{Name: "agentbus-\u2502ease", Context: "c"}, // box drawings light vertical
 		{Name: "agentbus-\u05C0ease", Context: "c"}, // Hebrew paseq
 		{Name: "agentbus-l\u212Ease", Context: "c"}, // estimated symbol
+		// Separator look-alikes stay separators, not an extra l (#115).
+		{Name: "agentbus-lease\u2502", Context: "c"},
+		{Name: "\u2502agentbus-lease", Context: "c"},
+		{Name: "agentbus\u2502lease", Context: "c"},
+		{Name: "agentbus\u0964lease", Context: "c"},
+		{Name: "agentbus\uFFE8upgrade", Context: "c"},
+		{Name: "agentbus\u2502\u2223ease", Context: "c"}, // one separator, one l
 	} {
 		_, err := b.RegisterSession(o)
 		if err == nil || !strings.Contains(err.Error(), "reserved") {

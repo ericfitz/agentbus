@@ -1096,56 +1096,103 @@ func reservedName(s string) bool {
 
 //go:generate go run confusables_gen.go
 
-// skeletonIs reports whether s looks like one of reserved. Both reduce to a
-// skeleton: NFKC, each code point Unicode lists as confusable with ASCII
+// skeletonIs reports whether s looks like one of reserved. Each reduces to
+// a skeleton: NFKC, code points Unicode lists as confusable with ASCII
 // replaced by that ASCII (confusableASCII, #115), default-ignorable code
-// points and variation selectors dropped, only letters and digits kept (so marks, fillers, dashes, spaces
-// and punctuation vanish), lowercased. They match when the rune counts are
-// equal and every ASCII rune equals the reserved one at its position, with
-// at least one such rune; a non-ASCII rune matches anything (a homoglyph
-// wildcard). i and 1 count as l, 0 as o; "|" is punctuation and is dropped.
+// points and variation selectors dropped, only letters and digits kept (so
+// marks, fillers, dashes, spaces and punctuation vanish), lowercased, i and 1
+// read as l and 0 as o. They match when the rune counts are equal and every
+// ASCII rune equals the reserved one at its position, with at least one such
+// rune; a non-ASCII rune matches anything (a homoglyph wildcard). A
+// confusable that is not itself a letter or digit ("│", "∣") may stand for
+// its letter or for a dropped separator, so s matches if any choice does.
+// A future reserved name with m or w would need care: some look-alikes map
+// to two letters ("rn").
 func skeletonIs(s string, reserved ...string) bool {
-	got := skeleton(s)
+	toks := skeleton(s)
 	for _, r := range reserved {
-		want := skeleton(r)
-		if len(got) != len(want) {
-			continue
+		var want []rune
+		for _, t := range skeleton(r) {
+			want = append(want, t.runes...)
 		}
-		ok, anchored := true, false
-		for i := range want {
-			if got[i] < 0x80 {
-				ok = ok && got[i] == want[i]
-				anchored = true
-			}
-		}
-		if ok && anchored {
+		if skeletonMatch(toks, want) {
 			return true
 		}
 	}
 	return false
 }
 
-func skeleton(s string) []rune {
-	var mapped strings.Builder
+// skelToken is one input code point's share of a skeleton; an optional one
+// (a symbol confusable) may also be dropped.
+type skelToken struct {
+	runes    []rune
+	optional bool
+}
+
+func skeleton(s string) []skelToken {
+	var out []skelToken
 	for _, r := range norm.NFKC.String(s) {
+		text, optional := string(r), false
 		if a, ok := confusableASCII[r]; ok {
-			mapped.WriteString(a)
-		} else {
-			mapped.WriteRune(r)
+			text, optional = a, !unicode.IsLetter(r) && !unicode.IsDigit(r)
 		}
-	}
-	var out []rune
-	for _, r := range strings.ToLower(mapped.String()) {
-		ignorable := unicode.Is(unicode.Other_Default_Ignorable_Code_Point, r) || unicode.Is(unicode.Variation_Selector, r)
-		if !ignorable && (unicode.IsLetter(r) || unicode.IsDigit(r)) {
-			switch r {
-			case 'i', '1':
-				r = 'l'
-			case '0':
-				r = 'o'
+		var t skelToken
+		for _, c := range strings.ToLower(text) {
+			ignorable := unicode.Is(unicode.Other_Default_Ignorable_Code_Point, c) || unicode.Is(unicode.Variation_Selector, c)
+			if ignorable || !unicode.IsLetter(c) && !unicode.IsDigit(c) {
+				continue
 			}
-			out = append(out, r)
+			switch c {
+			case 'i', '1':
+				c = 'l'
+			case '0':
+				c = 'o'
+			}
+			t.runes = append(t.runes, c)
+		}
+		if len(t.runes) > 0 {
+			t.optional = optional
+			out = append(out, t)
 		}
 	}
 	return out
+}
+
+// skeletonMatch walks the tokens once, keeping every reachable (position in
+// want, anchored) state; at most 2*(len(want)+1) states, so any input
+// length is linear.
+func skeletonMatch(toks []skelToken, want []rune) bool {
+	type state struct {
+		j        int
+		anchored bool
+	}
+	cur := map[state]bool{{}: true}
+	for _, t := range toks {
+		next := map[state]bool{}
+		for st := range cur {
+			if t.optional {
+				next[st] = true
+			}
+			j, anchored, ok := st.j, st.anchored, true
+			for _, c := range t.runes {
+				if j >= len(want) {
+					ok = false
+					break
+				}
+				if c < 0x80 {
+					ok = ok && c == want[j]
+					anchored = true
+				}
+				j++
+			}
+			if ok {
+				next[state{j, anchored}] = true
+			}
+		}
+		if len(next) == 0 {
+			return false
+		}
+		cur = next
+	}
+	return cur[state{len(want), true}]
 }

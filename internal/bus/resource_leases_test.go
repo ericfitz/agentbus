@@ -10,7 +10,8 @@ import (
 // Trust boundary: only the bus writes the lease notice types.
 func TestSendRefusesLeaseNoticeTypes(t *testing.T) {
 	b, _ := twoAgents(t)
-	for _, typ := range []string{LeaseGrantedType, LeaseLostType, "lease\u200b_l\u043est"} {
+	for _, typ := range []string{LeaseGrantedType, LeaseLostType, "lease\u200b_l\u043est",
+		"lease_granted\u2502", "lease_lost\u2223", "lease\u2502lost", "lease_lost\u05C0"} { // separator look-alikes (#115)
 		_, err := b.Send("Sam", SendInput{Channel: "dm/Pat", Subject: "s", Content: "x", Type: typ})
 		wantCode(t, err, "validation")
 	}

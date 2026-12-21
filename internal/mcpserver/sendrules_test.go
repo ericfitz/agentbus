@@ -3,6 +3,7 @@ package mcpserver
 import (
 	"encoding/json"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -25,6 +26,14 @@ func TestMatchRules(t *testing.T) {
 	}
 	if got := matchRules(cfg, "Sam/impl", "dev"); len(got) != 1 {
 		t.Fatalf("Sam must cover Sam/impl: %v", got)
+	}
+	// A unit test cannot drive an upgrade drain, so the bus-inbox exemption is
+	// asserted here, at the one place send rules are matched.
+	cfg.Agents["Sam"] = config.SendRules{RequiredTags: []string{"request"}, Enforcement: "reject"}
+	for _, ch := range []string{"dm/agentbus-upgrade", "dm/agentbus-lease"} {
+		if got := matchRules(cfg, "Sam", ch); len(got) != 0 {
+			t.Fatalf("%s must match no rules: %v", ch, got)
+		}
 	}
 }
 
@@ -59,15 +68,16 @@ func TestSendRulesWarn(t *testing.T) {
 		t.Fatal("memories are exempt")
 	}
 	reg, _ := call(t, cs, "register", map[string]any{"name": "Sam"})
-	if at, _ := reg["allowed_tags"].([]any); !containsAny(at, "team-y") {
+	at, _ := reg["allowed_tags"].([]any)
+	if !slices.Contains(at, any("team-y")) {
 		t.Fatalf("allowed_tags = %v", reg["allowed_tags"])
-	} else if seen := map[any]bool{}; true {
-		for _, v := range at {
-			if seen[v] {
-				t.Fatalf("allowed_tags repeats %v: %v", v, at)
-			}
-			seen[v] = true
+	}
+	seen := map[any]bool{}
+	for _, v := range at {
+		if seen[v] {
+			t.Fatalf("allowed_tags repeats %v: %v", v, at)
 		}
+		seen[v] = true
 	}
 }
 
@@ -80,15 +90,6 @@ func devMessages(t *testing.T, cs *mcp.ClientSession) int {
 		t.Fatal(err)
 	}
 	return len(msgs)
-}
-
-func containsAny(a []any, s string) bool {
-	for _, v := range a {
-		if v == s {
-			return true
-		}
-	}
-	return false
 }
 
 func TestSendRulesReject(t *testing.T) { // the feature: a rejected send stores nothing

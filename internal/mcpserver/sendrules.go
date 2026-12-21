@@ -2,8 +2,10 @@ package mcpserver
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 
+	"github.com/ericfitz/agentbus/internal/bus"
 	"github.com/ericfitz/agentbus/internal/config"
 )
 
@@ -16,8 +18,12 @@ type matchedRules struct {
 
 // matchRules returns the channel entry named channel, then the agent entry
 // named by the part of as before its first "/" (so Sam covers Sam/impl, never
-// Samantha).
+// Samantha). The bus's own inboxes (dm/agentbus-upgrade, dm/agentbus-lease)
+// match nothing: a reply to a bus sender must never be blocked by a rule.
 func matchRules(cfg config.Config, as, channel string) []matchedRules {
+	if channel == "dm/"+bus.CoordinatorName || channel == "dm/"+bus.LeaseSenderName {
+		return nil
+	}
 	var out []matchedRules
 	if r, ok := cfg.Channels[channel]; ok {
 		out = append(out, matchedRules{"channel " + channel, r})
@@ -58,7 +64,7 @@ func ruleViolations(rules []matchedRules, content string, tags []string) (warnin
 		if r.BodyMaxLines > 0 && n > r.BodyMaxLines {
 			found = append(found, fmt.Sprintf("%s: body has %d lines, at most %d", r.label, n, r.BodyMaxLines))
 		}
-		if len(r.RequiredTags) > 0 && !hasAny(tags, r.RequiredTags) {
+		if len(r.RequiredTags) > 0 && !slices.ContainsFunc(tags, func(t string) bool { return slices.Contains(r.RequiredTags, t) }) {
 			found = append(found, fmt.Sprintf("%s: needs one of the tags %s", r.label, strings.Join(r.RequiredTags, ", ")))
 		}
 		if r.Enforcement == "reject" && reject == "" && len(found) > 0 {
@@ -67,15 +73,4 @@ func ruleViolations(rules []matchedRules, content string, tags []string) (warnin
 		warnings = append(warnings, found...)
 	}
 	return warnings, reject
-}
-
-func hasAny(tags, want []string) bool {
-	for _, t := range tags {
-		for _, w := range want {
-			if t == w {
-				return true
-			}
-		}
-	}
-	return false
 }

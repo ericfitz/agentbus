@@ -319,3 +319,21 @@ func TestQueuedPollUsesItsNewTTLWhenItSettlesTheGrant(t *testing.T) {
 		t.Fatalf("notices: %+v", ns)
 	}
 }
+
+func TestLeaseListCommitsItsSettle(t *testing.T) {
+	b, _, hc, _ := leaseSetup(t)
+	if _, err := b.LeaseAcquire("Sam", testLease, 5); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := b.LeaseAcquire("Kim", testLease, 0); err != nil {
+		t.Fatal(err)
+	}
+	hc.awake(6 * time.Second)
+	ls, err := b.LeaseList("Sam") // no Tick: lease_list itself must settle and keep it
+	if err != nil || len(ls) != 1 || ls[0].Holder != "Kim" || len(ls[0].Waiters) != 0 {
+		t.Fatalf("list: %+v %v", ls, err)
+	}
+	if n := len(leaseNotices(t, b, "Kim")); n != 1 {
+		t.Fatalf("kim grant notices = %d, want 1", n)
+	}
+}

@@ -365,5 +365,8 @@ func (b *Bus) LeaseList(as string) ([]ResourceLease, error) {
 		}
 		_ = wr.Close()
 	}
+	if err := tx.Commit(); err != nil {
+		return nil, internal(err)
+	}
 	return out, nil
 }

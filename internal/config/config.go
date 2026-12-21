@@ -90,6 +90,10 @@ type Config struct {
 	// reads both once, at start.
 	Tags           []string `json:"tags"`
 	TagEnforcement string   `json:"tag_enforcement"`
+	// Channels and Agents hold per-channel and per-agent send rules for the
+	// MCP send tool (#106, ADR 0042); a process reads them once, at start.
+	Channels map[string]SendRules `json:"channels"`
+	Agents   map[string]SendRules `json:"agents"`
 
 	// Path is the config file that was loaded (or would have been). Not a setting.
 	Path string `json:"-"`
@@ -464,7 +468,10 @@ func (c *Config) validate() error {
 	default:
 		return fmt.Errorf("tag_enforcement must be one of warn, reject, got %q", c.TagEnforcement)
 	}
-	return nil
+	if err := validateSendRules("channels", c.Channels, true); err != nil {
+		return err
+	}
+	return validateSendRules("agents", c.Agents, false)
 }
 
 // SaveTUIRailWidth sets tui_rail_width in the config file at path, keeping

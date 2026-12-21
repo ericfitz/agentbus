@@ -648,6 +648,11 @@ func TestCoordinatorNameReserved(t *testing.T) {
 		{Name: "agentbus\u2212upgrade", Context: "c"}, // minus sign
 		{Name: "x", Parent: "agentbus\u200d-upgrade", Context: "c"},
 		{Name: "x", Parent: "agentbus\u2010lease/x", Context: "c"},
+		// Symbol look-alikes from Unicode confusables (#115).
+		{Name: "agentbus-\u2223ease", Context: "c"}, // divides
+		{Name: "agentbus-\u2502ease", Context: "c"}, // box drawings light vertical
+		{Name: "agentbus-\u05C0ease", Context: "c"}, // Hebrew paseq
+		{Name: "agentbus-l\u212Ease", Context: "c"}, // estimated symbol
 	} {
 		_, err := b.RegisterSession(o)
 		if err == nil || !strings.Contains(err.Error(), "reserved") {

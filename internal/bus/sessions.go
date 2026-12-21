@@ -1094,9 +1094,12 @@ func reservedName(s string) bool {
 	return skeletonIs(head, CoordinatorName, LeaseSenderName)
 }
 
+//go:generate go run confusables_gen.go
+
 // skeletonIs reports whether s looks like one of reserved. Both reduce to a
-// skeleton: NFKC, default-ignorable code points and variation selectors
-// dropped, only letters and digits kept (so marks, fillers, dashes, spaces
+// skeleton: NFKC, each code point Unicode lists as confusable with ASCII
+// replaced by that ASCII (confusableASCII, #115), default-ignorable code
+// points and variation selectors dropped, only letters and digits kept (so marks, fillers, dashes, spaces
 // and punctuation vanish), lowercased. They match when the rune counts are
 // equal and every ASCII rune equals the reserved one at its position, with
 // at least one such rune; a non-ASCII rune matches anything (a homoglyph
@@ -1123,8 +1126,16 @@ func skeletonIs(s string, reserved ...string) bool {
 }
 
 func skeleton(s string) []rune {
+	var mapped strings.Builder
+	for _, r := range norm.NFKC.String(s) {
+		if a, ok := confusableASCII[r]; ok {
+			mapped.WriteString(a)
+		} else {
+			mapped.WriteRune(r)
+		}
+	}
 	var out []rune
-	for _, r := range strings.ToLower(norm.NFKC.String(s)) {
+	for _, r := range strings.ToLower(mapped.String()) {
 		ignorable := unicode.Is(unicode.Other_Default_Ignorable_Code_Point, r) || unicode.Is(unicode.Variation_Selector, r)
 		if !ignorable && (unicode.IsLetter(r) || unicode.IsDigit(r)) {
 			switch r {

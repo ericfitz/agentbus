@@ -4,10 +4,12 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"strconv"
 	"strings"
 	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/x/ansi"
 	"github.com/ericfitz/agentbus/internal/bus"
 )
 
@@ -73,17 +75,21 @@ func (m Model) metricsLines() []string {
 	}
 	add(dim.Render("traffic · last " + bus.ShortAge(time.Duration(hours)*time.Hour)))
 	table := func(rows []bus.TrafficRow, head string) {
-		nw := len(head)
+		nw := ansi.StringWidth(head)
 		for _, r := range rows {
-			nw = max(nw, len(r.Name))
+			nw = max(nw, ansi.StringWidth(r.Name))
 		}
-		add(dim.Render(fmt.Sprintf("%-*s %6s %6s %8s  %s", nw, head, "today", "yest", "avg/day", "top tags")))
+		add(dim.Render(fmt.Sprintf("%s %6s %6s %8s  %s", padW(head, nw), "today", "yest", "avg/day", "top tags")))
 		for _, r := range rows {
 			var tags []string
 			for _, tc := range r.Tags {
 				tags = append(tags, fmt.Sprintf("%s %d%%", tc.Tag, int(math.Round(100*float64(tc.Count)/float64(r.Window)))))
 			}
-			add(fmt.Sprintf("%-*s %6d %6d %8d  %s", nw, r.Name, r.Today, r.Yesterday, int(math.Round(float64(r.Window)/days)), strings.Join(tags, ", ")))
+			yest := strconv.Itoa(r.Yesterday)
+			if hours < 48 { // the window does not cover all of yesterday
+				yest = "-"
+			}
+			add(fmt.Sprintf("%s %6d %6s %8d  %s", padW(r.Name, nw), r.Today, yest, int(math.Round(float64(r.Window)/days)), strings.Join(tags, ", ")))
 		}
 	}
 	table(m.metrics.traffic.Channels, "channel")
@@ -94,9 +100,9 @@ func (m Model) metricsLines() []string {
 	if len(m.metrics.traffic.LeaseWaits) == 0 {
 		add("none")
 	} else {
-		add(dim.Render(fmt.Sprintf("%-14s %6s %8s", "identity", "grants", "longest")))
+		add(dim.Render(fmt.Sprintf("%s %6s %8s", padW("identity", 14), "grants", "longest")))
 		for _, lw := range m.metrics.traffic.LeaseWaits {
-			add(fmt.Sprintf("%-14s %6d %8s", lw.Identity, lw.Grants, bus.ShortAge(time.Duration(lw.LongestMs)*time.Millisecond)))
+			add(fmt.Sprintf("%s %6d %8s", padW(lw.Identity, 14), lw.Grants, bus.ShortAge(time.Duration(lw.LongestMs)*time.Millisecond)))
 		}
 	}
 	add("")
@@ -117,6 +123,11 @@ func (m Model) metricsLines() []string {
 		add(s)
 	}
 	return out
+}
+
+// padW pads s with spaces to w display columns (fmt pads by bytes).
+func padW(s string, w int) string {
+	return s + strings.Repeat(" ", max(w-ansi.StringWidth(s), 0))
 }
 
 func (m Model) viewMetrics() string {

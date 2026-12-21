@@ -31,14 +31,22 @@ Cyrillic і next to `tmi`, `Sam` next to `sam`) and be mistaken for it by other 
 - **Strict skeleton** (`lookalikeKey`): NFKC; drop default-ignorable code points and variation
   selectors; replace each code point in the #115 `confusableASCII` table with its ASCII;
   lowercase; read `i` and `1` as `l` and `0` as `o`. Punctuation is kept. Two names collide when
-  their keys are equal and the names are not.
-- **Agents**: register (any new top-level name, a subagent's full display name, and a rename's
-  new name) is refused with `validation` when the name is not already held (no session row and
-  no subscription under that exact name) and its key equals the key of a name that is. A name
-  that already exists always re-registers as itself.
-- **Channels**: `create_channel` and `EnsureChannel` (CLI) refuse a name that does not exist
-  whose key equals an existing channel's. `ensureOrdinaryChannel` writes only the bus's own
-  fixed names and is not checked.
+  their keys are equal and the names are not. The per-rune fold is one helper shared with the
+  #115 `skeleton`, whose only difference is that it drops punctuation, so a later confusables fix
+  lands in both. The table has no ASCII sources, so `foo-bar` and `foo.bar` stay distinct.
+- **Agents**: one helper runs where register inserts a new session row (the keyless and keyed
+  inserts, which cover new top-level names, subagent display names and a rename's new name). It
+  refuses with `validation` a name that is not already held (no session row and no subscription
+  under that exact name) whose key equals the key of a name that is. A name that already exists
+  always re-registers as itself; `restore` (putting back a row the process already held) is not
+  checked. A rename to a case or lookalike variant of the same name (`tmi` to `Tmi`) is refused,
+  because the old name's subscriptions keep it existing; this fails closed.
+- **Channels**: `create_channel` and the caller-named uses of `EnsureChannel` (the CLI in
+  init.go and the MCP recreate path) refuse a name that does not exist whose key equals an
+  existing channel's. `EnsureChannel` gains a transaction so the check and insert share it.
+  Not checked, because they write only the bus's own fixed or derived names: `ensureDefaults`
+  (`general`, `memory`; a failure there would stop the bus opening), `ensureOrdinaryChannel`,
+  and `RenameChannel` (only the init migration to `general/<identity>` calls it).
 - **Error**: `name %q looks like existing %q`, naming one existing match.
 - **Existing data**: colliding pairs already in the database stay; only new names are checked.
 - The check runs inside the same transaction as the insert, so two concurrent creates cannot
@@ -54,5 +62,6 @@ Cyrillic і next to `tmi`, `Sam` next to `sam`) and be mistaken for it by other 
 
 - Where `lookalikeKey` lives (next to `skeleton` in sessions.go is fine) and how the
   existing-name query unions sessions and subscriptions.
-- Tests: one register and one channel case per path above, a re-register of an existing name,
-  and a non-Latin name that collides with nothing.
+- Tests: one case per session insert site (keyless, keyed), one for `create_channel` and one
+  for `EnsureChannel`, a re-register of an existing name, and a non-Latin name that collides
+  with nothing.

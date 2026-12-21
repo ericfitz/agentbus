@@ -72,12 +72,12 @@ type Session struct {
 }
 
 // cleanClientField makes a clientInfo string safe to store and show:
-// invalid UTF-8 and every unsafeLineRune are dropped and the result is cut to 128 bytes on a rune
+// invalid UTF-8 and every UnsafeLineRune are dropped and the result is cut to 128 bytes on a rune
 // boundary. clientInfo is advisory display text, so it is cleaned, never
 // rejected (an odd client must still register).
 func cleanClientField(s string) string {
 	s = strings.Map(func(r rune) rune {
-		if unsafeLineRune(r) {
+		if UnsafeLineRune(r) {
 			return -1
 		}
 		return r

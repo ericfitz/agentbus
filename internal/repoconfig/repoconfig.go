@@ -301,8 +301,8 @@ const MaxRulesBytes = 8192
 // or a problem line (never both); an absent key gives ("", ""). The file must
 // be a regular, UTF-8 file of at most MaxRulesBytes inside the directory that
 // holds .local and .git; a symlink leaving that directory is refused by
-// os.Root. Reasons never carry an absolute path, an underlying error or file
-// content.
+// os.Root. Reasons never carry a resolved path, an underlying error or file
+// content (only the configured value, cut to 256 bytes, is echoed).
 //
 // shortcut: the Stat then Open pair can race a swap to a FIFO (the open then
 // blocks) or to another regular file, and a hardlink to an outside file is
@@ -327,6 +327,11 @@ func (f *File) Rules() (text, problem string) {
 	if !filepath.IsLocal(v) {
 		return fail("must be a relative path inside the repository")
 	}
+	// shortcut: Windows aliases (".git." and 8.3 short names such as GIT~1)
+	// are not matched; upgrade if Windows users keep untrusted rules paths.
+	if first, _, _ := strings.Cut(filepath.ToSlash(filepath.Clean(v)), "/"); strings.EqualFold(first, ".git") || strings.EqualFold(first, ".local") {
+		return fail("must not be inside .git or .local")
+	}
 	r, err := os.OpenRoot(root)
 	if err != nil {
 		return fail("must be a regular file inside the repository")
@@ -348,6 +353,7 @@ func (f *File) Rules() (text, problem string) {
 	if err != nil {
 		return fail("could not be read")
 	}
+	data = bytes.TrimPrefix(data, []byte("\uFEFF"))
 	if len(data) > MaxRulesBytes {
 		return fail("larger than 8192 bytes")
 	}
@@ -360,16 +366,15 @@ func (f *File) Rules() (text, problem string) {
 	return string(data), ""
 }
 
-// hiddenRune reports controls other than tab, newline and carriage return,
-// and bidi or tag-block formatting characters that hide text from a reader.
+// hiddenRune reports what bus.UnsafeLineRune refuses (controls, bidi
+// formatting, line separators) except tab, newline and carriage return, plus
+// the other format characters (unicode.Cf, which covers the tag block and
+// zero-width characters) and the variation selectors, which hide text from a
+// reader.
 func hiddenRune(r rune) bool {
-	switch {
-	case r == '\t' || r == '\n' || r == '\r':
+	if r == '\t' || r == '\n' || r == '\r' {
 		return false
-	case unicode.IsControl(r):
-		return true
 	}
-	return r == 0x200E || r == 0x200F || r == 0x061C ||
-		(r >= 0x202A && r <= 0x202E) || (r >= 0x2066 && r <= 0x2069) ||
-		(r >= 0xE0000 && r <= 0xE007F)
+	return bus.UnsafeLineRune(r) || unicode.Is(unicode.Cf, r) ||
+		(r >= 0xFE00 && r <= 0xFE0F) || (r >= 0xE0100 && r <= 0xE01EF)
 }

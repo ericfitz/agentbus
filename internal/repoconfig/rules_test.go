@@ -51,6 +51,22 @@ func TestRulesReadsFileInsideRoot(t *testing.T) {
 	}
 }
 
+func writeRules(body string) func(t *testing.T, root string) {
+	return func(t *testing.T, root string) { put(t, filepath.Join(root, "docs", "r.md"), []byte(body), 0o600) }
+}
+
+func writeAt(rel string) func(t *testing.T, root string) {
+	return func(t *testing.T, root string) { put(t, filepath.Join(root, rel), []byte("x"), 0o600) }
+}
+
+func TestRulesStripsLeadingBOM(t *testing.T) {
+	root, f := rulesRoot(t, "docs/rules.md")
+	put(t, filepath.Join(root, "docs", "rules.md"), []byte("\uFEFFPost less.\n"), 0o600)
+	if text, problem := f.Rules(); text != "Post less.\n" || problem != "" {
+		t.Fatalf("Rules() = %q, %q", text, problem)
+	}
+}
+
 func TestRulesFailsClosed(t *testing.T) { // security: containment, caps, hidden text
 	for name, tc := range map[string]struct {
 		value    func(root string) string
@@ -81,6 +97,15 @@ func TestRulesFailsClosed(t *testing.T) { // security: containment, caps, hidden
 			},
 			fragment: "invisible",
 		},
+		"format char":   {value: func(string) string { return "docs/r.md" }, setup: writeRules("a\u200Bb"), fragment: "invisible"},
+		"variation sel": {value: func(string) string { return "docs/r.md" }, setup: writeRules("a\uFE0Fb"), fragment: "invisible"},
+		"vs supplement": {value: func(string) string { return "docs/r.md" }, setup: writeRules("a\U000E0100b"), fragment: "invisible"},
+		"inner bom":     {value: func(string) string { return "docs/r.md" }, setup: writeRules("a\uFEFFb"), fragment: "invisible"},
+		"git dir":       {value: func(string) string { return ".git/config" }, setup: writeAt(".git/config"), fragment: "must not be inside"},
+		"git dotdot":    {value: func(string) string { return "a/../.git/config" }, setup: writeAt(".git/config"), fragment: "must not be inside"},
+		"git dot":       {value: func(string) string { return "./.git/config" }, setup: writeAt(".git/config"), fragment: "must not be inside"},
+		"git case":      {value: func(string) string { return ".GIT/config" }, setup: writeAt(".git/config"), fragment: "must not be inside"},
+		"local dir":     {value: func(string) string { return ".local/agentbus.json" }, fragment: "must not be inside"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			root, _ := rulesRoot(t, "x")

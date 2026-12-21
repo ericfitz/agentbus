@@ -833,7 +833,7 @@ func replyLine(s string) string {
 	s = strings.TrimSpace(strings.ToValidUTF8(s, ""))
 	line, _, _ := strings.Cut(s, "\n")
 	line = strings.Map(func(r rune) rune {
-		if unsafeLineRune(r) {
+		if UnsafeLineRune(r) {
 			return -1
 		}
 		return r

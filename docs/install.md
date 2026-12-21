@@ -568,11 +568,14 @@ refuses a config file that has them.
 
 `channels` and `agents` attach send rules to a channel (key `general/<repo>`,
 `general` or another channel name) or to an agent (key: its name; `Sam` also
-covers `Sam/impl`, never `Samantha`). Each entry may set `tags` (extra tags
+covers `Sam/impl`, never `Samantha`; a suffixed name such as
+`agentmesh-codex2` is a different key from `agentmesh-codex`, so list it
+explicitly). Each entry may set `tags` (extra tags
 the entry allows, added to the user `tags` list and to `register`'s
 `allowed_tags` for an agent entry), `required_tags` (a chat send must carry
 at least one of them; they are allowed too), `body_max_lines` (0, no cap, to
-1000) and `enforcement` (`warn`, the default, or `reject`). Every entry that
+1000) and `enforcement` (`warn`, the default, or `reject`). Sends to the bus's own inboxes (`dm/agentbus-upgrade`, `dm/agentbus-lease`)
+match no entry. Every entry that
 matches a send applies, the channel's before the agent's. The line cap and
 required tags check chat sends only; memories are exempt. A send that breaks
 a rule succeeds with a `warnings` list in its result, or, when the entry says
@@ -661,12 +664,14 @@ names; a project channel from before v1.5.0 (`<identity>`,
 
 `rules_file` names the project's working-agreement rules, a path relative to
 the directory holding `.local/`, which must also hold `.git`. The path must
-stay inside that directory (symlinks that leave it are refused) and name a
-regular UTF-8 file of at most 8 KiB with no control or invisible formatting
-characters. `register` reads it every time and returns its text in `rules`;
+stay inside that directory (symlinks that leave it are refused), not be
+under `.git` or `.local`, and name a regular UTF-8 file of at most 8 KiB
+with no control, format (Unicode category Cf), variation-selector or bidi
+characters; one leading byte order mark is stripped first. `register` reads it every time and returns its text in `rules`;
 a problem is reported in `ignored_rules` and never fails the register. The
 rules may add to or tighten the posting conventions; they never relax the
-secrets rule or override the user's instructions. Older agentbus versions
+secrets rule or override the user's instructions, and they govern only
+what and how an agent posts. Older agentbus versions
 ignore the key.
 
 Task lists are separate and per effort, not per repository: create

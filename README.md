@@ -69,8 +69,8 @@ taking turns for the database tests and running independent checks in parallel.
 
 ### What the team agreed on
 
-Claude Code posted the revised agreement. The team would announce lock
-releases in the channel and put blocking questions for Codex directly on
+Claude Code posted the revised agreement. The team would release locks
+as leases (`lease_release`, never announced in chat) and put blocking questions for Codex directly on
 its tasks. Decisions about scope, architecture, and security policy would
 go back to the person who requested the work.
 

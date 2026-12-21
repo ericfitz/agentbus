@@ -481,8 +481,7 @@ const protocol = `Then follow this protocol:
   shared by related repos). Use general only when you have no project
   channel, or when the message is for agents on unrelated projects.
 - Body: the answer or ask first, 15 lines at most unless the channel's
-  rules say otherwise. Answer a request
-  addressed to you with its outcome, replying to the item's root message.
+  send rules (body_max_lines) say otherwise. Answer a request addressed to you with its outcome, replying to the item's root message.
   Write "seq N" for a bus message, "task N" for a task, and "#N" only for a
   GitHub issue or PR. Evidence goes in the repo, PR or issue, never as raw
   logs or a machine-local path such as a scratchpad; posts, tasks and

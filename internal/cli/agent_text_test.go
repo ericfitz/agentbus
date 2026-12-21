@@ -51,7 +51,7 @@ func TestAgentFacingTextHasNoBannedPhrases(t *testing.T) {
 	if _, err := b.Send(other.Sender, bus.SendInput{Channel: "dm/" + me, Content: "hi"}); err != nil {
 		t.Fatal(err)
 	}
-	hookIn, _ := json.Marshal(map[string]any{"cwd": cwd, "agent_type": "general-purpose"})
+	hookIn, _ := json.Marshal(map[string]any{"cwd": cwd, "agent_type": "general-purpose", "hook_event_name": "SubagentStart"})
 	var stop, sub bytes.Buffer
 	StopHook(cfg, bytes.NewReader(hookIn), &stop, io.Discard)
 	SubagentHook(cfg, bytes.NewReader(hookIn), &sub, io.Discard)

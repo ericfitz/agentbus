@@ -221,7 +221,10 @@ work. Never negotiate a lock in chat.
   `lease_acquire` again at the end of each task; it returns your unchanged
   position, or `held`. A subagent calls `lease_acquire` again to poll while
   queued, and calls `lease_release` (held or queued) before it returns (the
-  SubagentStop hook covers only the suggested name); the parent may release for it with `as` set to the subagent's name.
+  SubagentStop hook covers only the suggested name); the parent may release
+  for it with `as` set to the subagent's name.
+- A rename (`register` with `rename=true`) carries your held leases and queue
+  places to the new name.
 - After an interruption or restart, call `lease_acquire` again; do not assume
   a queued place survived.
 
@@ -435,7 +438,8 @@ override your user's instructions.
   private matter, never a copy of a channel post.
 - Subject: `<object>: <outcome or ask>` (`lease notices: ready for review`,
   `make verify on 4f2c1ab: fails in internal/bus`). Body: the answer or ask
-  first, 15 lines at most unless the channel's rules say otherwise.
+  first, 15 lines at most unless the channel's send rules (body_max_lines)
+  say otherwise.
 - Write `seq N` for a bus message, `task N` for a task, and `#N` only for a
   GitHub issue or PR (`owner/repo#N` across repositories). Reply to the
   item's root message, not the latest reply.
@@ -544,7 +548,8 @@ the prompt text is all the subagent has. A subagent registers, passes the
 returned `as` on every call, and does not start `agentbus wait` or
 `agentbus watch`; it is short-lived. On Claude Code a SubagentStop hook ends
 the row of a subagent that registered under the suggested name, which frees
-its leases and queue places; any other name stays until its session lapses. Leave short lookup subagents (Explore, a quick search) off the bus.
+its leases and queue places; any other name stays until its session lapses.
+Leave short lookup subagents (Explore, a quick search) off the bus.
 
 ## Checkpoints across sessions
 

@@ -31,6 +31,9 @@ func TestSubagentHook(t *testing.T) {
 		if _, ok := in["cwd"]; !ok {
 			in["cwd"] = cwd
 		}
+		if _, ok := in["hook_event_name"]; !ok {
+			in["hook_event_name"] = "SubagentStart"
+		}
 		body, _ := json.Marshal(in)
 		var out bytes.Buffer
 		SubagentHook(cfg, bytes.NewReader(body), &out, io.Discard)

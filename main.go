@@ -538,8 +538,9 @@ func run(cmd string, args []string) int {
 		}
 		return 0
 	case "subagent-hook", "notify-hook":
-		// Installed as Claude Code SubagentStart (ADR 0016) and Notification
-		// (#109) hooks by agentbus install. Always exits 0 and prints nothing
+		// subagent-hook is installed as the Claude Code SubagentStart and
+		// SubagentStop hook (ADR 0016); notify-hook as its Notification hook
+		// (#109). Always exits 0 and prints nothing
 		// on stdout on any failure.
 		cfg, err := loadConfig(cmd, args)
 		if errors.Is(err, flag.ErrHelp) {

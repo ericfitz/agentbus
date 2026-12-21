@@ -71,11 +71,15 @@ func SubagentHook(cfg config.Config, in io.Reader, out, warn io.Writer) {
 	if parent == "" {
 		return
 	}
-	if hi.HookEvent == "SubagentStop" {
+	switch hi.HookEvent {
+	case "SubagentStart":
+	case "SubagentStop":
 		if err := b.EndSubagent(parent, subagentName(hi.AgentType, hi.AgentID)); err != nil {
 			_, _ = fmt.Fprintln(warn, "agentbus subagent-hook:", err)
 		}
 		return
+	default:
+		return // fail open: an unknown or missing event does nothing
 	}
 	if live, err := subagentSessionLive(b, parent); err != nil || !live {
 		return

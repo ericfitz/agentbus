@@ -85,7 +85,7 @@ func TestSubagentHookGivesUpOnHeldLock(t *testing.T) {
 	cfg, cwd, me := stopHookDirs(t)
 	registeredWithMessage(t, cfg, me)
 	heldLock(t, cfg)
-	body, _ := json.Marshal(map[string]any{"cwd": cwd, "agent_type": "Explore"})
+	body, _ := json.Marshal(map[string]any{"cwd": cwd, "agent_type": "Explore", "hook_event_name": "SubagentStart"})
 	var out, warn bytes.Buffer
 	start := time.Now()
 	SubagentHook(cfg, bytes.NewReader(body), &out, &warn)
@@ -251,7 +251,7 @@ func TestHooksGiveUpAfterOpen(t *testing.T) {
 		cfg, cwd, me := stopHookDirs(t)
 		registeredWithMessage(t, cfg, me)
 		spentHookDeadline(t)
-		body, _ := json.Marshal(map[string]any{"cwd": cwd, "agent_type": "Explore"})
+		body, _ := json.Marshal(map[string]any{"cwd": cwd, "agent_type": "Explore", "hook_event_name": "SubagentStart"})
 		noOut(t, func(out, warn io.Writer) { SubagentHook(cfg, bytes.NewReader(body), out, warn) })
 	})
 	// The identity read and the liveness read each give up on their own: with

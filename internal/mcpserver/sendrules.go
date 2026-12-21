@@ -45,19 +45,16 @@ func ruleTags(rules []matchedRules) []string {
 	return out
 }
 
-// lineBreaks are the line breaks bodyLines counts besides \n; \r\n is one.
-const lineBreaks = "\r\u0085\u2028\u2029"
+var lineBreaks = strings.NewReplacer("\r\n", "\n", "\r", "\n", "\u0085", "\n", "\u2028", "\n", "\u2029", "\n")
 
 // bodyLines counts lines, breaking on \r\n, \r, \n, U+0085, U+2028 and
 // U+2029, after dropping trailing breaks; "" is 0.
 func bodyLines(content string) int {
-	content = strings.ReplaceAll(content, "\r\n", "\n")
-	content = strings.TrimRight(content, "\n"+lineBreaks)
+	content = strings.TrimRight(lineBreaks.Replace(content), "\n")
 	if content == "" {
 		return 0
 	}
-	return strings.Count(content, "\n") + strings.Count(content, "\r") + strings.Count(content, "\u0085") +
-		strings.Count(content, "\u2028") + strings.Count(content, "\u2029") + 1
+	return strings.Count(content, "\n") + 1
 }
 
 // ruleViolations checks content and the normalized tags against each entry

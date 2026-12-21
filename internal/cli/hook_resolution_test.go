@@ -78,7 +78,7 @@ func TestHookFallbackOnlyBorrowsKeylessRows(t *testing.T) {
 	t.Run("subagent", func(t *testing.T) {
 		cfg, cwd, first := fallbackEnv(t)
 		run := func(key string) string {
-			body, _ := json.Marshal(map[string]any{"cwd": cwd, "agent_type": "x", "session_id": key})
+			body, _ := json.Marshal(map[string]any{"cwd": cwd, "agent_type": "x", "session_id": key, "hook_event_name": "SubagentStart"})
 			var out bytes.Buffer
 			SubagentHook(cfg, bytes.NewReader(body), &out, io.Discard)
 			return out.String()

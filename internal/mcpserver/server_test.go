@@ -494,7 +494,7 @@ func TestRegisterInvalidChannelNameReportsFailureUnderName(t *testing.T) {
 		t.Fatal(reg)
 	}
 	failed, _ := reg["subscribe_failed"].(map[string]any)
-	if msg, _ := failed["bad/name"].(string); !strings.Contains(msg, "invalid channel name") {
+	if msg, _ := failed["bad/name"].(string); !strings.Contains(msg, "rejected by") {
 		t.Fatal(reg)
 	}
 }

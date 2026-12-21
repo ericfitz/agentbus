@@ -668,8 +668,9 @@ the directory holding `.local/`, which must also hold `.git`. The path must
 stay inside that directory (symlinks that leave it are refused), not be
 under `.git` or `.local`, and name a regular UTF-8 file of at most 8 KiB
 with no control, format (Unicode category Cf), variation-selector or bidi
-characters; one leading byte order mark is stripped first. `register` reads it every time and returns its text in `rules`
-(with a fixed `rules_note` saying how to treat it); a problem is reported in `ignored_rules` and never fails the register. The
+characters; one leading byte order mark is stripped first. `register` reads it every time and returns its text in
+`rules` (with a fixed `rules_note` saying how to treat it); a problem is
+reported in `ignored_rules` and never fails the register. The
 rules may add to or tighten the posting conventions; they never relax the
 secrets rule or override the user's instructions, and they govern only
 what and how an agent posts. Older agentbus versions
@@ -1391,7 +1392,7 @@ the Codex app-server daemon, after installing the build and restarting Codex.
   retry or pass `-as`. So a second session in one repository, registered as
   `<name>2`, gets its own hooks and wait.
 - `agentbus subagent-hook` is the Claude Code SubagentStart hook. It reads
-  `cwd` and `agent_type` from stdin and, when its session is registered,
+  `cwd`, `agent_type`, `agent_id` and `hook_event_name` from stdin and, when its session is registered,
   prints `hookSpecificOutput.additionalContext`
   telling the subagent to register only if its prompt asks it to; the name it
   suggests ends in the first 8 letters and digits of `agent_id`. As the
@@ -1517,8 +1518,8 @@ the Codex app-server daemon, after installing the build and restarting Codex.
   `in:` repeats and ignores case, and a task hit opens in the task tree; `tab`
   cycles text, semantic and both), `h` opens health and config, `m` opens
   traffic metrics (messages today, yesterday and per day for each channel and
-  identity, their top tags, lease waits and the live lease queue; `yest` shows
-  `-` when `message_retention_hours` is under 48), `U` starts or watches a
+  identity, their top tags, lease waits and the live lease queue; `yest`
+  shows `-` when `message_retention_hours` is under 48), `U` starts or watches a
   coordinated upgrade (see [Upgrading](#upgrading)), `q` quits. Arrow keys never change pane: `↑`/`↓` move within the focused one, `→` opens the
   selected message's body if it's closed and has one, else shows its direct
   replies; `←` hides shown replies (the whole subtree), else closes the body. On

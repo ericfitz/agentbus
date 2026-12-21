@@ -26,9 +26,11 @@ Claude's and open to veto. Source: the follow-up checklists on #112 (leases, #10
 
 - Reserved names (`agentbus-lease`, `agentbus-upgrade`) are compared on a
   letters-only skeleton: NFKC, default-ignorable code points and variation selectors dropped,
-  only letters and digits kept, case-folded. A match needs the same rune count and equal ASCII
-  runes; a non-ASCII rune matches anything (homoglyph wildcard). One function serves register's
-  name and parent checks, `auth`, and the reserved message types (`lease_granted`, `lease_lost`).
+  only letters and digits kept (so `|` and other punctuation go), case-folded, then `i` and `1`
+  read as `l` and `0` as `o`. A match needs the same rune count, equal ASCII runes with at least
+  one ASCII rune, and a non-ASCII rune matches anything (homoglyph wildcard). One function serves
+  register's name and parent checks, `auth`, and the reserved message types (`lease_granted`,
+  `lease_lost`). Known limit: symbol look-alikes (U+2223, U+2502, U+05C0, U+212E) still pass.
 - `auth` refuses a session whose name (or parent head) is reserved, so a row registered before
   the reservation existed stops working at its next call.
 - One shared check refuses the message types `lease_granted` and `lease_lost`, used by `send`
@@ -42,8 +44,8 @@ Claude's and open to veto. Source: the follow-up checklists on #112 (leases, #10
 ### Rules (#114)
 
 - `bodyLines` counts `\r\n`, bare `\r`, `\n`, U+0085, U+2028 and U+2029 as line breaks.
-- The protocol's body guidance says "15 lines at most unless the channel's rules say
-  otherwise" (identity.go protocol text and SKILL.md).
+- The protocol's body guidance says "15 lines at most unless the channel's send rules
+  (body_max_lines) say otherwise" (identity.go protocol text and SKILL.md).
 - A `channels` value of the wrong shape (list in the user config, map in `.local/agentbus.json`)
   still fails closed; the error names the expected shape and the file.
 - Tests: an agent entry set to `reject`; `rulesRoot` takes the value instead of writing and

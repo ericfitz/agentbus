@@ -138,7 +138,7 @@ func TestIdentityLineIsPrescriptive(t *testing.T) {
 		"Never poll receive from model turns to wait.",
 		"- Post only a request, ready for review, landed (merged, pushed or deployed, with what is next), blocked, a verdict, a decision, or a change other agents depend on: one post per item, naming who must act.",
 		"Nothing else: no acks, pings, pointers to another post, progress narration, or task claims, starts and finishes (the task list carries those).",
-		"- Body: the answer or ask first, 15 lines at most unless the channel's rules say otherwise.",
+		"- Body: the answer or ask first, 15 lines at most unless the channel's send rules (body_max_lines) say otherwise.",
 		`Write "seq N" for a bus message, "task N" for a task, and "#N" only for a GitHub issue or PR.`,
 		"never as a copy of a channel post",
 		`- Give every send a subject, "<object>: <outcome or ask>"`,

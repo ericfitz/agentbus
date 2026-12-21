@@ -94,7 +94,7 @@ func TestSubagentHookParentIsSessionFromItsHarness(t *testing.T) {
 	cfg, cwd, _, second, _ := twoSessions(t)
 	setHarness(t, procs.Ref{Pid: 200, Start: 2}, nil)
 	var out bytes.Buffer
-	SubagentHook(cfg, strings.NewReader(`{"cwd":`+strconvQuote(cwd)+`,"agent_type":"general-purpose"}`), &out, io.Discard)
+	SubagentHook(cfg, strings.NewReader(`{"cwd":`+strconvQuote(cwd)+`,"agent_type":"general-purpose","hook_event_name":"SubagentStart"}`), &out, io.Discard)
 	var res struct {
 		HookSpecificOutput struct {
 			AdditionalContext string `json:"additionalContext"`

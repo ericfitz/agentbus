@@ -59,8 +59,11 @@ liveness rule, the maintenance tick and the direct-message wake path.
   `renewed: false` tells a caller that thought it was renewing that its
   earlier lease was lost.
 - `agentbus-lease` is reserved like `agentbus-upgrade` (ADR 0037): no session
-  may register it. Both reserved names are compared trimmed and case-folded,
-  and `send` refuses the message types `lease_granted` and `lease_lost`.
+  may register it. Both reserved names are compared on a letters-only skeleton
+  (see the #112 follow-up design, 2026-12-20), which also covers the message
+  types `lease_granted` and `lease_lost` that `send` and `edit_memory` refuse.
+  `auth` refuses a session whose name is reserved, so a row registered before
+  the reservation stops working.
 - The grant message has type `lease_granted` and metadata `lease` and
   `wait_ms`; the traffic metrics of #108 read them, matching sender and type
   together.

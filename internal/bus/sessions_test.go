@@ -330,3 +330,41 @@ func TestBusRegisterAcceptsTUIName(t *testing.T) {
 		t.Fatalf("bus.Register must keep working for the TUI: %v", err)
 	}
 }
+
+func TestEndSubagentSettlesItsLeases(t *testing.T) {
+	b, other, _, _ := leaseSetup(t)
+	if _, err := b.Register("impl", "Sam", "repo", true); err != nil {
+		t.Fatal(err)
+	}
+	if r, err := b.LeaseAcquire("Sam/impl", testLease, 0); err != nil || r.State != "held" {
+		t.Fatalf("%+v %v", r, err)
+	}
+	if r, err := other.LeaseAcquire("Pat", testLease, 0); err != nil || r.State != "queued" {
+		t.Fatalf("%+v %v", r, err)
+	}
+	// Another process ends it, as the SubagentStop hook does. Sam and a name
+	// that is not a subagent row are untouched.
+	if err := other.EndSubagent("Sam", "nobody"); err != nil {
+		t.Fatal(err)
+	}
+	if err := other.EndSubagent("Sam", "impl"); err != nil {
+		t.Fatal(err)
+	}
+	if n := countRows(t, b, "SELECT count(*) FROM resource_leases WHERE holder='Pat'"); n != 1 {
+		t.Fatal("lease did not pass on")
+	}
+	if leaseMsgs(t, b, LeaseGrantedType, "dm/Pat") != 1 || leaseMsgs(t, b, LeaseLostType, "dm/Sam/impl") != 1 {
+		t.Fatal("wrong notices")
+	}
+	// The owner does not bring the row back.
+	if err := b.Heartbeat(); err != nil {
+		t.Fatal(err)
+	}
+	if countRows(t, b, "SELECT count(*) FROM sessions WHERE sender='Sam/impl' AND heartbeat>0") != 0 {
+		t.Fatal("ended row came back")
+	}
+	wantCode(t, b.auth(b.db, "Sam/impl"), "not_registered")
+	if err := b.auth(b.db, "Sam"); err != nil {
+		t.Fatal(err)
+	}
+}

@@ -122,6 +122,30 @@ func (b *Bus) passLease(tx *sql.Tx, lease string, now int64) (next string, err e
 	return next, err
 }
 
+// moveLeases hands the leases and queue places of from, a name a rename just
+// ended, to its new name (#112), keeping times and queue order. Where to is
+// already queued on the same lease the earlier place stays; a lease to now
+// holds needs no place of its own. No notice is sent.
+func moveLeases(tx *sql.Tx, from, to string) error {
+	for _, st := range []struct {
+		query string
+		args  []any
+	}{
+		{"UPDATE resource_leases SET holder=? WHERE holder=?", []any{to, from}},
+		// to queued behind from on a lease: to's place goes.
+		{"DELETE FROM resource_lease_waiters WHERE waiter=? AND id > (SELECT min(w.id) FROM resource_lease_waiters w WHERE w.name=resource_lease_waiters.name AND w.waiter=?)", []any{to, from}},
+		// to queued ahead of from: from's place goes.
+		{"DELETE FROM resource_lease_waiters WHERE waiter=? AND EXISTS (SELECT 1 FROM resource_lease_waiters w WHERE w.name=resource_lease_waiters.name AND w.waiter=?)", []any{from, to}},
+		{"UPDATE resource_lease_waiters SET waiter=? WHERE waiter=?", []any{to, from}},
+		{"DELETE FROM resource_lease_waiters WHERE waiter=? AND EXISTS (SELECT 1 FROM resource_leases l WHERE l.name=resource_lease_waiters.name AND l.holder=?)", []any{to, to}},
+	} {
+		if _, err := tx.Exec(st.query, st.args...); err != nil {
+			return internal(err)
+		}
+	}
+	return nil
+}
+
 // settleLeases drops waiters with no live session, then passes on or deletes every lapsed lease and tells its old holder.
 func (b *Bus) settleLeases(tx *sql.Tx, now int64) error {
 	cutoff, grace, err := b.livenessCutoff(tx, now)

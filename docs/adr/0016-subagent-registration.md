@@ -76,9 +76,16 @@ prompt did not ignored the note and made no agentbus calls.
   harness process, falling back to that directory identity). The hook injects only when that parent has a live session
   (`Bus.SessionLive`). A `parent=<name>` in the prompt overrides it, but the
   hook cannot check that name.
-- **Name.** A slug of `agent_type` plus a 4-hex suffix, unless the prompt
+- **Name.** A slug of `agent_type` plus the first 8 letters and digits of
+  `agent_id` (a random 4-hex suffix when it has none), unless the prompt
   names one with `name=<name>`. Two subagents using the same name and parent
   in one process would share one session row, so names must be distinct.
+- **SubagentStop (#112, human decision).** The same command, installed as a
+  SubagentStop hook, computes the same name from the stop payload's
+  `agent_type` and `agent_id` and ends the row `<parent>/<name>` if it
+  exists: its queue places drop and a lease it holds passes on, as for any
+  session that ends. A subagent that registered under another name is not
+  covered; the skill still tells it to release before returning.
 - **Injected text** tells the subagent to `register` with that parent and
   name, pass the returned `as` on every call, follow the protocol, and not
   arm a background `agentbus wait` (it is short-lived; `receive` suffices).

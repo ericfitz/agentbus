@@ -124,8 +124,14 @@ func validateSendShape(as string, in SendInput) error {
 	if owner, ok := dmOwner(in.Channel); ok && owner == as {
 		return errf("validation", false, "cannot send a direct message to yourself; %s is your own inbox", in.Channel)
 	}
-	if in.Type == LeaseGrantedType || in.Type == LeaseLostType {
-		return errf("validation", false, "type %q is reserved for agentbus", in.Type)
+	return refuseReservedType(in.Type)
+}
+
+// refuseReservedType refuses the message types only the bus writes. Every
+// path that takes a caller's type (send, edit_memory) calls it.
+func refuseReservedType(typ string) error {
+	if typ == LeaseGrantedType || typ == LeaseLostType {
+		return errf("validation", false, "type %q is reserved for agentbus", typ)
 	}
 	return nil
 }

@@ -6,8 +6,10 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"unicode"
 
 	"github.com/ericfitz/agentbus/internal/procs"
+	"golang.org/x/text/unicode/norm"
 )
 
 type Registration struct {
@@ -328,6 +330,9 @@ func (b *Bus) RegisterSession(o RegisterOptions) (Registration, error) {
 		for _, d := range dropped {
 			if _, err := tx.Exec("DELETE FROM codex_wake_targets WHERE sender=?", d); err != nil {
 				return Registration{}, internal(err)
+			}
+			if err := moveLeases(tx, d, display); err != nil {
+				return Registration{}, err
 			}
 		}
 		if _, err := tx.Exec("DELETE FROM codex_wake_targets WHERE sender=? AND thread_id<>?", display, o.SessionKey); err != nil {
@@ -792,6 +797,10 @@ func (b *Bus) auth(q execQuerier, as string) error {
 	if as == "" {
 		return errf("validation", false, "as is required: pass the display name returned by register")
 	}
+	// A row registered before the reservation existed stops working here.
+	if reservedName(as) {
+		return errf("not_registered", false, "%q is reserved for agentbus; register under another name", as)
+	}
 	var n int
 	if err := q.QueryRow("SELECT count(*) FROM sessions WHERE sender=? AND owner=?", as, b.owner).Scan(&n); err != nil {
 		// A ctx already done maps like a wait that ended mid-call (ruling 6).
@@ -1026,6 +1035,39 @@ func (b *Bus) EndSessions() error {
 	return nil
 }
 
+// EndSubagent ends the session row "parent/name" if there is one, from any
+// process (the SubagentStop hook, #112). The row stays, owned by nobody and
+// stale, so the owning process's heartbeat finds a foreign owner and
+// forgets it instead of restoring it; the next sweep deletes it. Leases are
+// settled in the same transaction: its queue places drop and a lease it
+// holds passes on, with the usual lost notice.
+func (b *Bus) EndSubagent(parent, name string) error {
+	if err := b.errRestartRequired(); err != nil {
+		return err
+	}
+	sender := parent + "/" + name
+	tx, err := b.db.Begin()
+	if err != nil {
+		return internal(err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	res, err := tx.Exec("UPDATE sessions SET owner='', heartbeat=0 WHERE sender=?", sender)
+	if err != nil {
+		return internal(err)
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return nil
+	}
+	if err := b.settleLeases(tx, b.nowMs()); err != nil {
+		return err
+	}
+	if err := tx.Commit(); err != nil {
+		return internal(err)
+	}
+	b.forget(sender)
+	return nil
+}
+
 func (b *Bus) Discover(as string) ([]Session, error) {
 	if err := b.auth(b.db, as); err != nil {
 		return nil, err
@@ -1046,9 +1088,21 @@ func (b *Bus) Discover(as string) ([]Session, error) {
 }
 
 // reservedName reports whether the part of s before its first "/" is a name
-// agentbus keeps for itself, compared trimmed and case-folded.
+// agentbus keeps for itself, compared on its skeleton (#112): NFKC, with
+// format characters, variation selectors and whitespace removed, dashes
+// mapped to "-", then lowercased, so look-alike spellings do not slip by.
 func reservedName(s string) bool {
 	head, _, _ := strings.Cut(s, "/")
-	head = strings.TrimSpace(head)
-	return strings.EqualFold(head, CoordinatorName) || strings.EqualFold(head, LeaseSenderName)
+	head = strings.Map(func(r rune) rune {
+		switch {
+		case unicode.Is(unicode.Cf, r), unicode.IsSpace(r),
+			r >= 0xFE00 && r <= 0xFE0F, r >= 0xE0100 && r <= 0xE01EF:
+			return -1
+		case unicode.Is(unicode.Pd, r), r == 0x2212:
+			return '-'
+		}
+		return r
+	}, norm.NFKC.String(head))
+	head = strings.ToLower(head)
+	return head == CoordinatorName || head == LeaseSenderName
 }

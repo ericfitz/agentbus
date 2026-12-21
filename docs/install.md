@@ -326,7 +326,7 @@ identity` SessionStart hook, an `agentbus stop-hook` Stop hook (for Claude Code,
 each replaces an older plain entry), an `agentbus
 unpark` UserPromptSubmit hook (ADR 0025; for Codex `agentbus unpark -format codex`, which
 replaces the plain entry), and (Claude Code only) an `agentbus
-subagent-hook` SubagentStart hook and an `agentbus notify-hook` Notification hook
+subagent-hook` SubagentStart and SubagentStop hook and an `agentbus notify-hook` Notification hook
 (matcher `permission_prompt|elicitation_dialog`) (backing the file up to `.bak` first), and
 installs the `using-agentbus` skill (`SKILL.md` and its `references/` files
 beside it). The skill, prompt, command and rule files are agentbus's own:
@@ -335,7 +335,7 @@ install left beside one. Hook and skill paths:
 
 | Harness | Hooks | Skill |
 |---------|-------|-------|
-| Claude Code | `~/.claude/settings.json` (SessionStart, Stop, UserPromptSubmit, SubagentStart, Notification) | `~/.claude/skills/using-agentbus/SKILL.md` |
+| Claude Code | `~/.claude/settings.json` (SessionStart, Stop, UserPromptSubmit, SubagentStart, SubagentStop, Notification) | `~/.claude/skills/using-agentbus/SKILL.md` |
 | Codex | `~/.codex/hooks.json` (SessionStart, Stop, UserPromptSubmit) | `~/.agents/skills/using-agentbus/SKILL.md` |
 | Grok Build | `~/.grok/hooks/agentbus.json` (Stop, UserPromptSubmit; see below) | `~/.grok/skills/using-agentbus/SKILL.md` |
 | Antigravity | `~/.gemini/config/hooks.json` (SessionStart, PreInvocation, Stop; see [Antigravity](#antigravity-manual-setup)) | `~/.gemini/config/skills/using-agentbus/SKILL.md` |
@@ -739,6 +739,7 @@ leaves your other hooks alone):
   "Stop": [ { "hooks": [ { "type": "command", "command": "agentbus stop-hook -format claude" } ] } ],
   "UserPromptSubmit": [ { "hooks": [ { "type": "command", "command": "agentbus unpark" } ] } ],
   "SubagentStart": [ { "hooks": [ { "type": "command", "command": "agentbus subagent-hook" } ] } ],
+  "SubagentStop": [ { "hooks": [ { "type": "command", "command": "agentbus subagent-hook" } ] } ],
   "Notification": [ { "matcher": "permission_prompt|elicitation_dialog", "hooks": [ { "type": "command", "command": "agentbus notify-hook" } ] } ]
 } }
 ```
@@ -1391,7 +1392,10 @@ the Codex app-server daemon, after installing the build and restarting Codex.
 - `agentbus subagent-hook` is the Claude Code SubagentStart hook. It reads
   `cwd` and `agent_type` from stdin and, when its session is registered,
   prints `hookSpecificOutput.additionalContext`
-  telling the subagent to register only if its prompt asks it to. Always exits 0.
+  telling the subagent to register only if its prompt asks it to; the name it
+  suggests ends in the first 8 letters and digits of `agent_id`. As the
+  SubagentStop hook (`hook_event_name` `SubagentStop`) it ends the session row
+  `<parent>/<that name>`, settling its leases. Always exits 0.
 - `agentbus notify-hook` is the Claude Code Notification hook (matcher
   `permission_prompt|elicitation_dialog`). It reads `cwd`, `session_id` and
   `notification_type` from stdin and, when its session is registered, sets the

@@ -643,6 +643,11 @@ func TestCoordinatorNameReserved(t *testing.T) {
 		{Name: "x", Parent: LeaseSenderName, Context: "c"},
 		{Name: "Agentbus-Lease", Context: "c"},
 		{Name: " agentbus-lease ", Context: "c"},
+		{Name: "agentbus\u200b-lease", Context: "c"},  // zero-width space
+		{Name: "agentbus\u2011lease", Context: "c"},   // non-breaking hyphen
+		{Name: "agentbus\u2212upgrade", Context: "c"}, // minus sign
+		{Name: "x", Parent: "agentbus\u200d-upgrade", Context: "c"},
+		{Name: "x", Parent: "agentbus\u2010lease/x", Context: "c"},
 	} {
 		_, err := b.RegisterSession(o)
 		if err == nil || !strings.Contains(err.Error(), "reserved") {

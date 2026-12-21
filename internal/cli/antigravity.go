@@ -109,7 +109,7 @@ func IdentityAntigravity(cfg *config.Config, hi HookInput, ok bool, out, warn io
 		if err != nil || parent == "" {
 			return
 		}
-		agyInject(out, subagentNote(parent, subagentName("")))
+		agyInject(out, subagentNote(parent, subagentName("", "")))
 		return
 	}
 	if herr != nil {

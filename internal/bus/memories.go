@@ -190,6 +190,9 @@ func (b *Bus) EditMemory(as string, in EditInput) (EditResult, error) {
 	if err != nil {
 		return EditResult{}, err
 	}
+	if err := refuseReservedType(in.Type); err != nil {
+		return EditResult{}, err
+	}
 	send := SendInput{Channel: channel, Subject: subject, Content: in.Content, Type: in.Type, Metadata: in.Metadata, Tags: tags}
 
 	// Preflight envelope-size gate (C1): must run before inspect and

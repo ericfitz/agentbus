@@ -16,6 +16,8 @@ type HookInput struct {
 	SessionID          string `json:"session_id"`
 	Source             string `json:"source"`
 	AgentType          string `json:"agent_type"`
+	AgentID            string `json:"agent_id"`
+	HookEvent          string `json:"hook_event_name"` // Claude Code's event name
 	StopHookActive     bool   `json:"stop_hook_active"`
 	StopHookActiveGrok bool   `json:"stopHookActive"`
 

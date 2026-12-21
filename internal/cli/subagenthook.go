@@ -17,15 +17,19 @@ import (
 var slugRun = regexp.MustCompile(`[^a-z0-9]+`)
 
 // subagentName is the name the hook suggests for the subagent: a slug of its
-// agent type with a short random suffix so two subagents in one parent never
-// share a session row.
-func subagentName(agentType string) string {
+// agent type with a suffix from its agent_id (the same on SubagentStop, so
+// the stop hook finds the row), or a short random one when agent_id has no
+// letters or digits, so two subagents in one parent never share a session row.
+func subagentName(agentType, agentID string) string {
 	base := strings.Trim(slugRun.ReplaceAllString(strings.ToLower(agentType), "-"), "-")
 	if len(base) > 40 {
 		base = strings.Trim(base[:40], "-")
 	}
 	if base == "" {
 		base = "subagent"
+	}
+	if id := slugRun.ReplaceAllString(strings.ToLower(agentID), ""); id != "" {
+		return base + "-" + id[:min(len(id), 8)]
 	}
 	var b [2]byte
 	_, _ = rand.Read(b[:])
@@ -38,8 +42,9 @@ var (
 	subagentSessionLive = func(b *bus.Bus, name string) (bool, error) { return b.SessionLive(name) }
 )
 
-// SubagentHook is the SubagentStart hook `agentbus install` installs
-// in Claude Code (ADR 0016). Claude subagents share the parent's MCP
+// SubagentHook is the SubagentStart and SubagentStop hook `agentbus install`
+// installs in Claude Code (ADR 0016). A SubagentStop ends the subagent's
+// session row (#112); everything below describes SubagentStart. Claude subagents share the parent's MCP
 // process, so without a register of their own they act as the parent. The
 // hook cannot see the dispatch prompt, so when its session (resolved by
 // session_id first, through session_bindings for a lapsed row, then by the
@@ -66,10 +71,16 @@ func SubagentHook(cfg config.Config, in io.Reader, out, warn io.Writer) {
 	if parent == "" {
 		return
 	}
+	if hi.HookEvent == "SubagentStop" {
+		if err := b.EndSubagent(parent, subagentName(hi.AgentType, hi.AgentID)); err != nil {
+			_, _ = fmt.Fprintln(warn, "agentbus subagent-hook:", err)
+		}
+		return
+	}
 	if live, err := subagentSessionLive(b, parent); err != nil || !live {
 		return
 	}
-	ctx := subagentNote(parent, subagentName(hi.AgentType))
+	ctx := subagentNote(parent, subagentName(hi.AgentType, hi.AgentID))
 	_ = json.NewEncoder(out).Encode(map[string]any{"hookSpecificOutput": map[string]string{
 		"hookEventName":     "SubagentStart",
 		"additionalContext": ctx,

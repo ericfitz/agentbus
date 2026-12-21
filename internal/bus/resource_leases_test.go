@@ -337,3 +337,98 @@ func TestLeaseListCommitsItsSettle(t *testing.T) {
 		t.Fatalf("kim grant notices = %d, want 1", n)
 	}
 }
+
+// A row registered before the reservation existed stops working.
+func TestAuthRefusesReservedRow(t *testing.T) {
+	b := newTestBus(t)
+	for _, name := range []string{LeaseSenderName, CoordinatorName + "/x", "Agentbus\u200b-Lease"} {
+		if _, err := b.db.Exec("INSERT INTO sessions(sender,context,owner,heartbeat,registered_at) VALUES(?,?,?,?,?)", name, "c", b.owner, b.nowMs(), b.nowMs()); err != nil {
+			t.Fatal(err)
+		}
+		wantCode(t, b.auth(b.db, name), "not_registered")
+	}
+}
+
+func TestEditMemoryRefusesLeaseNoticeTypes(t *testing.T) {
+	b := newTestBus(t)
+	sam := reg(t, b, "Sam")
+	_, _ = b.CreateChannel(sam, "mem", "memory")
+	c, err := b.Send(sam, SendInput{Channel: "mem", Content: "v1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = b.EditMemory(sam, EditInput{ID: *c.MemoryID, Content: "v2", Type: LeaseLostType})
+	wantCode(t, err, "validation")
+}
+
+func TestRenameMovesLeasesAndQueuePlaces(t *testing.T) {
+	b, other := twoAgents(t)
+	hc := newHostClock(b, other)
+	t0 := b.nowMs()
+	_ = hc
+	held, queued := testLease, "agentmesh/q"
+	for _, c := range []struct {
+		b     *Bus
+		as, l string
+		want  string
+	}{
+		{b, "Sam", held, "held"}, {other, "Pat", held, "queued"},
+		{other, "Pat", queued, "held"}, {b, "Sam", queued, "queued"},
+	} {
+		if r, err := c.b.LeaseAcquire(c.as, c.l, 0); err != nil || r.State != c.want {
+			t.Fatalf("%s %s: %+v %v", c.as, c.l, r, err)
+		}
+	}
+	if _, err := b.RegisterWithClient("Sam2", "", "repo", true, true, "", ""); err != nil {
+		t.Fatal(err)
+	}
+	if n := countRows(t, b, "SELECT count(*) FROM resource_leases WHERE name=? AND holder='Sam2' AND granted_at=? AND expires_at=?", held, t0, t0+900_000); n != 1 {
+		t.Fatal("held lease did not move with its times")
+	}
+	if n := countRows(t, b, "SELECT count(*) FROM resource_lease_waiters WHERE waiter='Sam2' AND name=?", queued); n != 1 {
+		t.Fatal("queue place did not move")
+	}
+	if countRows(t, b, "SELECT count(*) FROM resource_lease_waiters WHERE waiter='Sam'") != 0 {
+		t.Fatal("old name still queued")
+	}
+	if leaseMsgs(t, b, LeaseLostType, "dm/Sam") != 0 || leaseMsgs(t, b, LeaseLostType, "dm/Sam2") != 0 {
+		t.Fatal("rename sent a lease notice")
+	}
+}
+
+// A name already queued on the same lease keeps its earlier place; a lease
+// the new name now holds leaves it no place of its own.
+func TestMoveLeasesWhenNewNameIsAlreadyQueued(t *testing.T) {
+	b := newTestBus(t)
+	seed := func(q string, args ...any) {
+		t.Helper()
+		if _, err := b.db.Exec(q, args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	seed("INSERT INTO resource_leases VALUES('x','Pat',1,2),('y','Old',1,2),('z','Pat',1,2)")
+	seed("INSERT INTO resource_lease_waiters(id,name,waiter,queued_at,ttl_ms) VALUES (1,'x','Old',1,1),(2,'x','New',1,1),(3,'z','New',1,1),(4,'z','Old',1,1),(5,'y','New',1,1)")
+	tx, err := b.db.Begin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := moveLeases(tx, "Old", "New"); err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct {
+		q    string
+		want int
+	}{
+		{"SELECT count(*) FROM resource_lease_waiters WHERE name='x' AND waiter='New' AND id=1", 1},
+		{"SELECT count(*) FROM resource_lease_waiters WHERE name='z' AND waiter='New' AND id=3", 1},
+		{"SELECT count(*) FROM resource_lease_waiters WHERE waiter='Old' OR name='y'", 0},
+		{"SELECT count(*) FROM resource_leases WHERE name='y' AND holder='New'", 1},
+	} {
+		if n := countRows(t, b, c.q); n != c.want {
+			t.Fatalf("%s: %d, want %d", c.q, n, c.want)
+		}
+	}
+}

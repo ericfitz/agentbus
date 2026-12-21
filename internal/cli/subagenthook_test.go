@@ -52,7 +52,7 @@ func TestSubagentHook(t *testing.T) {
 	// decides from its own prompt whether it applies.
 	c := context(t, run(map[string]any{"agent_type": "general-purpose", "agent_id": "afc4f28c9d818fff9"}))
 	for _, want := range []string{
-		`parent="` + me + `"`, `name="general-purpose-`,
+		`parent="` + me + `"`, `name="general-purpose-afc4f28c"`,
 		"If your prompt says to use agentbus",
 		"or those your prompt names",
 		"using-agentbus skill",
@@ -79,6 +79,19 @@ func TestSubagentHook(t *testing.T) {
 	// Two subagents of one type get distinct names.
 	if a, b := run(map[string]any{"agent_type": "x"}), run(map[string]any{"agent_type": "x"}); a == b {
 		t.Fatalf("names must differ: %s", a)
+	}
+	// SubagentStop ends the row the start hook's name points at, and only it.
+	if _, err := b.Register("general-purpose-afc4f28c", me, "", true); err != nil {
+		t.Fatal(err)
+	}
+	if out := run(map[string]any{"hook_event_name": "SubagentStop", "agent_type": "general-purpose", "agent_id": "afc4f28c9d818fff9"}); out != "" {
+		t.Fatalf("stop hook printed %q", out)
+	}
+	if live, err := b.SessionLive(me + "/general-purpose-afc4f28c"); err != nil || live {
+		t.Fatalf("subagent row still live: %v %v", live, err)
+	}
+	if !b.Owns(me) {
+		t.Fatal("the stop hook ended the parent")
 	}
 	// Parent not registered: silent.
 	if got := run(map[string]any{"agent_type": "general-purpose", "cwd": t.TempDir()}); got != "" {

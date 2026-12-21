@@ -366,7 +366,6 @@ func TestEditMemoryRefusesLeaseNoticeTypes(t *testing.T) {
 
 func TestRenameMovesLeasesAndQueuePlaces(t *testing.T) {
 	b, other := twoAgents(t)
-	t0 := b.nowMs()
 	held, queued := testLease, "agentmesh/q"
 	for _, c := range []struct {
 		b     *Bus
@@ -380,10 +379,16 @@ func TestRenameMovesLeasesAndQueuePlaces(t *testing.T) {
 			t.Fatalf("%s %s: %+v %v", c.as, c.l, r, err)
 		}
 	}
+	// Read the grant's times back rather than the clock: a slow runner
+	// grants a millisecond or more after any clock reading taken here.
+	var granted, expires int64
+	if err := b.db.QueryRow("SELECT granted_at, expires_at FROM resource_leases WHERE name=? AND holder='Sam'", held).Scan(&granted, &expires); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := b.RegisterWithClient("Sam2", "", "repo", true, true, "", ""); err != nil {
 		t.Fatal(err)
 	}
-	if n := countRows(t, b, "SELECT count(*) FROM resource_leases WHERE name=? AND holder='Sam2' AND granted_at=? AND expires_at=?", held, t0, t0+900_000); n != 1 {
+	if n := countRows(t, b, "SELECT count(*) FROM resource_leases WHERE name=? AND holder='Sam2' AND granted_at=? AND expires_at=?", held, granted, expires); n != 1 {
 		t.Fatal("held lease did not move with its times")
 	}
 	if n := countRows(t, b, "SELECT count(*) FROM resource_lease_waiters WHERE waiter='Sam2' AND name=?", queued); n != 1 {

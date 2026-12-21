@@ -300,7 +300,7 @@ func Load(path string) (Config, string, error) {
 		if err := dec.Decode(&c); err != nil {
 			var ute *json.UnmarshalTypeError
 			if errors.As(err, &ute) && (ute.Field == "channels" || ute.Field == "agents") {
-				return c, path, fmt.Errorf("%s: %q must be an object keyed by name (not a list)", path, ute.Field)
+				return c, path, fmt.Errorf("%s: %q must be an object keyed by name", path, ute.Field)
 			}
 			return c, path, fmt.Errorf("%s: %w", path, err)
 		}

@@ -234,7 +234,11 @@ func applyPersistent(b *bus.Bus, cwd string, reg *bus.Registration) {
 			if reg.SubscribeFailed == nil {
 				reg.SubscribeFailed = map[string]string{}
 			}
-			reg.SubscribeFailed[c] = "invalid channel name in " + f.Path
+			why := "invalid channel name in "
+			if strings.HasPrefix(c, "channels: ") { // the shape error from Channels
+				why = "wrong shape in "
+			}
+			reg.SubscribeFailed[c] = why + f.Path
 		}
 	}
 	for _, c := range channels {

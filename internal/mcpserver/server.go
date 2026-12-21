@@ -141,6 +141,15 @@ type taskClaimIn struct {
 	LeasedUntil    int64  `json:"leased_until,omitempty"`
 	IdempotencyKey string `json:"idempotency_key,omitempty"`
 }
+type leaseAcquireIn struct {
+	As         string `json:"as,omitempty"`
+	Lease      string `json:"lease" jsonschema:"the resource's name, <repo>/<resource>, in lowercase a-z, 0-9, ., _ and - only, for example agentmesh/test-db"`
+	TTLSeconds int    `json:"ttl_seconds,omitempty" jsonschema:"how long the lease lasts from its grant or renewal; default 900, at most 7200"`
+}
+type leaseReleaseIn struct {
+	As    string `json:"as,omitempty"`
+	Lease string `json:"lease"`
+}
 type taskReleaseIn struct {
 	As             string `json:"as,omitempty"`
 	TaskID         int64  `json:"task_id"`
@@ -812,6 +821,21 @@ func newServer(exit context.Context, b *bus.Bus, cfg config.Config, log *slog.Lo
 		func(ctx context.Context, req *mcp.CallToolRequest, in taskListIn) (*mcp.CallToolResult, any, error) {
 			bv := b.WithContext(ctx) // a canceled call stops waiting for the write lock (#79)
 			return result(bv.TaskList(in.As, in.TaskListInput))
+		})
+	mcp.AddTool(s, &mcp.Tool{Name: "lease_acquire", Description: "Agentbus: take an exclusive lease on a named shared resource, or renew one you hold; it never waits. lease is <repo>/<resource> in lowercase a-z, 0-9, ., _ and -. state held: yours until expires_at (unix ms); renewed is true when you already held it and this call extended it. held with renewed false is a new grant with a new granted_at: if you thought you were renewing, your earlier lease was lost and another agent may have used the resource. state queued: holder has it and position is your place (1 is next); agentbus-lease sends you a direct message when it is yours. ttl_seconds: default 900, at most 7200; a larger value is rejected."},
+		func(ctx context.Context, req *mcp.CallToolRequest, in leaseAcquireIn) (*mcp.CallToolResult, any, error) {
+			bv := b.WithContext(ctx) // a canceled call stops waiting for the write lock (#79)
+			return result(bv.LeaseAcquire(in.As, in.Lease, in.TTLSeconds))
+		})
+	mcp.AddTool(s, &mcp.Tool{Name: "lease_release", Description: "Agentbus: release a lease you hold, or leave its queue. The next live identity in the queue gets the lease and a direct message from agentbus-lease. was says what you had: held, queued, or none (you neither held it nor waited for it, for example because it ran out). Safe to repeat."},
+		func(ctx context.Context, req *mcp.CallToolRequest, in leaseReleaseIn) (*mcp.CallToolResult, any, error) {
+			bv := b.WithContext(ctx) // a canceled call stops waiting for the write lock (#79)
+			return result(bv.LeaseRelease(in.As, in.Lease))
+		})
+	mcp.AddTool(s, &mcp.Tool{Name: "lease_list", Description: "Agentbus: list every lease with its holder, granted_at, expires_at and its queue in order (waiters, each with queued_at); times are unix ms. A resource that is not listed is free."},
+		func(ctx context.Context, req *mcp.CallToolRequest, in asIn) (*mcp.CallToolResult, any, error) {
+			bv := b.WithContext(ctx) // a canceled call stops waiting for the write lock (#79)
+			return result(bv.LeaseList(in.As))
 		})
 	mcp.AddTool(s, &mcp.Tool{Name: "set_status", Description: "Agentbus: set your one-line status: what you are doing now. tag is one of idle, planning, implementing, reviewing, waiting, blocked, needs-human (offline is set by the bus when you have no live session). text: one line, 1-200 characters. problem: optional, one line, up to 200 characters; pass it with blocked or needs-human. Every call is a new revision; the bus keeps the last status_history_count. Subagents do not set a status."},
 		func(ctx context.Context, req *mcp.CallToolRequest, in setStatusIn) (*mcp.CallToolResult, any, error) {

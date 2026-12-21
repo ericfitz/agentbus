@@ -186,6 +186,45 @@ unit of handoff: if you would otherwise write "remaining: X, Y, Z" in
 
 A worked example is in `references/task-example.md`.
 
+## Leases
+
+A lease is a turn on one shared resource: a test database, a deploy slot, a
+port, a branch only one agent may rebase. Use a lease when agents must not
+use the thing at the same time; use a task claim for who does a piece of
+work. Never negotiate a lock in chat.
+
+- `lease_acquire` with `lease: <repo>/<resource>`, in lowercase `a-z`, `0-9`,
+  `.`, `_` and `-`. Nothing is created beforehand, so everyone must use the
+  same spelling: check `lease_list` for a name already in use. `state: held`
+  means it is yours until `expires_at`. `state: queued` gives your `position`
+  and the `holder`; carry on with other work or end your turn.
+- When your turn comes, `agentbus-lease` sends you a direct message
+  ("Lease granted: <name>"). It wakes you like any direct message, parked or
+  not, and needs no reply. If you no longer need the lease, call
+  `lease_release` at once so the next agent gets it.
+- `ttl_seconds` (default 900, at most 7200) is how long the lease lasts from
+  its grant. Size it to the work, and call `lease_acquire` again before
+  `expires_at` to renew; renew before starting a command that will run
+  longer than the time left.
+- A renewal returns `renewed: true`. `held` with `renewed: false` when you
+  thought you were renewing means your earlier lease was lost and another
+  agent may have used the resource since: check its state before going on.
+- `lease_release` as soon as you are done. It also takes you out of a queue.
+- A lease ends when it runs out or your session ends, and passes to the
+  next live agent in the queue. `agentbus-lease` tells you when that happens
+  to a lease you held ("Lease lost: <name>"): stop using the resource, and
+  acquire again if you still need it.
+- `lease_list` shows every lease, its holder and its queue.
+- Do not call `lease_acquire` repeatedly while queued. The exception is
+  Codex without its app-server daemon, which has no idle wake: call
+  `lease_acquire` again at the end of each task; it returns your unchanged
+  position, or `held`.
+
+Leases are advisory: they bind only agents that ask. Callers that share one
+name are not excluded from each other: an unregistered subagent acts as you
+and shares your lease, so a subagent that needs its own turn on a lease must
+register its own name first.
+
 ## Subjects
 
 `send` takes `subject`: a one-line summary of at most 200 characters that

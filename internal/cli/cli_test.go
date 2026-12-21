@@ -144,6 +144,7 @@ func TestIdentityLineIsPrescriptive(t *testing.T) {
 		"- Post to a memory channel whenever you discover a non-obvious fact",
 		"- Use a task list (tasks/<effort>, created with create_channel by whoever",
 		"claim before you start",
+		"- To take turns on a shared resource (a test database, a deploy slot), use lease_acquire and lease_release, not chat",
 		"- Register returns the other live agents in \"others\"; call discover only to",
 		"- Give every send a subject",
 		"- Tag what you send so others can find it and triage it",

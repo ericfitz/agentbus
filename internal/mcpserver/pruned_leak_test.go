@@ -184,6 +184,9 @@ func TestPrunedMemoryNeverLeaksThroughAnyTool(t *testing.T) {
 		"discover":       clean("discover", as(map[string]any{})),
 		"task_create":    clean("task_create", as(map[string]any{"channel": "tasks/work", "subject": "ship it"})),
 		"task_list":      clean("task_list", as(map[string]any{"channel": "tasks/work"})),
+		"lease_acquire":  clean("lease_acquire", as(map[string]any{"lease": "repo/db"})),
+		"lease_release":  clean("lease_release", as(map[string]any{"lease": "repo/db"})),
+		"lease_list":     clean("lease_list", as(map[string]any{})),
 		"set_status":     clean("set_status", as(map[string]any{"tag": "idle", "text": "waiting"})),
 		"status_history": clean("status_history", as(map[string]any{"name": "Sam"})),
 	}

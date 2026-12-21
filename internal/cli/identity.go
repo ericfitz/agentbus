@@ -518,6 +518,11 @@ const protocol = `Then follow this protocol:
   claim before you start (task_claim), complete or release when you stop,
   and never force another live agent's task. Details: the using-agentbus
   skill, "Task lists".
+- To take turns on a shared resource (a test database, a deploy slot), use
+  lease_acquire and lease_release, not chat: when the lease is busy you are
+  queued, and a direct message from agentbus-lease tells you when it is
+  yours. That message needs no reply. Details: the using-agentbus skill,
+  "Leases".
 - Register returns the other live agents in "others"; call discover only to
   refresh that list before assuming you are the only agent working.
 `

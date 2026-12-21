@@ -193,12 +193,8 @@ func (b *Bus) CreateChannel(as, name, kind string) (Channel, error) {
 		if err := refuseLookalikeChannel(tx, name); err != nil {
 			return Channel{}, err
 		}
-		var latest int64
-		if err := tx.QueryRow("SELECT coalesce(max(seq),0) FROM messages").Scan(&latest); err != nil {
-			return Channel{}, internal(err)
-		}
-		if _, err := tx.Exec("INSERT INTO channels(name,kind,created_seq,evicted_before_seq,created_at) VALUES(?,?,?,0,?)", name, kind, latest, b.nowMs()); err != nil {
-			return Channel{}, internal(err)
+		if err := b.insertChannelIfMissing(tx, name, kind); err != nil {
+			return Channel{}, err
 		}
 	default:
 		return Channel{}, internal(err)

@@ -1180,8 +1180,10 @@ func lookalikeKey(s string) string {
 	return b.String()
 }
 
-// skeleton folds s; keepPunct keeps non-letter, non-digit runes (other than
-// ignorable ones) instead of dropping them.
+// skeleton folds s; keepPunct keeps non-letter, non-digit runes instead of
+// dropping them, except ignorable ones (default-ignorable, variation
+// selectors, Cf) and whitespace, which never tell two names apart (a
+// trailing space or U+2800, which the table maps to a space, is invisible).
 func skeleton(s string, keepPunct bool) []skelToken {
 	var out []skelToken
 	for _, r := range norm.NFKC.String(s) {
@@ -1191,7 +1193,7 @@ func skeleton(s string, keepPunct bool) []skelToken {
 		}
 		var t skelToken
 		for _, c := range strings.ToLower(text) {
-			ignorable := unicode.Is(unicode.Other_Default_Ignorable_Code_Point, c) || unicode.Is(unicode.Variation_Selector, c) || unicode.Is(unicode.Cf, c)
+			ignorable := unicode.Is(unicode.Other_Default_Ignorable_Code_Point, c) || unicode.Is(unicode.Variation_Selector, c) || unicode.Is(unicode.Cf, c) || unicode.IsSpace(c)
 			if ignorable || !keepPunct && !unicode.IsLetter(c) && !unicode.IsDigit(c) {
 				continue
 			}

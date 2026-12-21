@@ -11,6 +11,9 @@ func TestLookalikeKey(t *testing.T) {
 	same := [][2]string{
 		{"tmi", "tm\u0456"}, {"Sam", "sam"}, {"agent1", "agentl"}, {"b0t", "bot"},
 		{"a\u200bb", "ab"}, {"a\u00adb", "ab"}, {"x\u2010y", "x-y"},
+		// Blank-looking runes vanish, so a space cannot tell two names apart.
+		{"tmi ", "tmi"}, {" tmi", "tmi"}, {"tmi\u00a0", "tmi"}, {"tmi\u3000", "tmi"}, {"tmi\u2800", "tmi"},
+		{"general ", "general"},
 	}
 	for _, p := range same {
 		if a, b := lookalikeKey(p[0]), lookalikeKey(p[1]); a != b {

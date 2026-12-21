@@ -30,7 +30,9 @@ Cyrillic і next to `tmi`, `Sam` next to `sam`) and be mistaken for it by other 
 
 - **Strict skeleton** (`lookalikeKey`): NFKC; drop default-ignorable code points and variation
   selectors; replace each code point in the #115 `confusableASCII` table with its ASCII;
-  lowercase; read `i` and `1` as `l` and `0` as `o`. Punctuation is kept. Two names collide when
+  lowercase; read `i` and `1` as `l` and `0` as `o`. Whitespace and format (Cf) characters are
+  dropped too (security review: `tmi ` and `tmi` + U+2800 looked like `tmi`). Other punctuation
+  is kept. Two names collide when
   their keys are equal and the names are not. The per-rune fold is one helper shared with the
   #115 `skeleton`, whose only difference is that it drops punctuation, so a later confusables fix
   lands in both. The table has no ASCII sources, so `foo-bar` and `foo.bar` stay distinct.

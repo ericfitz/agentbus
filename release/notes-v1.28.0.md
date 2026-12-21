@@ -85,15 +85,17 @@ as a new message instead of replayed.
 - `register rename=true` moves the old name's held leases (same grant and
   expiry times) and queue places to the new name, without a notice (#112).
 - Reserved names (`agentbus-lease`, `agentbus-upgrade`) and the reserved
-  message types are compared on a letters-only skeleton after NFKC, with
+  message types are compared on a letters-and-digits skeleton after NFKC, with
   code points that Unicode's confusables data (UTS #39, Unicode 18.0.0) maps
   to ASCII replaced, so look-alike spellings are refused too. A session
   whose name is reserved stops working at its next call (#112, #115).
 - A new agent or channel name is refused when it looks like an existing one:
   the names match after confusables are mapped, case is folded, `i` and `1`
-  count as `l`, and `0` counts as `o` (punctuation still differs). Agent names
-  count whether live or remembered. Names that already collide keep working,
-  and renaming `tmi` to `Tmi` is refused (#116).
+  count as `l`, `0` counts as `o`, and spaces and invisible characters are
+  ignored (other punctuation still differs). Agent names count whether live
+  or remembered (an agent's dm inbox keeps it remembered). Names that
+  already collide keep working while both are remembered, and renaming `tmi`
+  to `Tmi` is refused (#116).
 - `register` returns `rules_note` next to `rules`: the rules only add or
   tighten posting conventions and never override the user's instructions or
   the agentbus protocol (#114).

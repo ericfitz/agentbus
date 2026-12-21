@@ -19,7 +19,10 @@ import (
 	"strings"
 )
 
-const source = "https://www.unicode.org/Public/18.0.0/security/confusables.txt"
+const (
+	version = "18.0.0"
+	source  = "https://www.unicode.org/Public/" + version + "/security/confusables.txt"
+)
 
 func main() {
 	resp, err := http.Get(source)
@@ -31,12 +34,12 @@ func main() {
 		log.Fatalf("%s: %s", source, resp.Status)
 	}
 	table := map[rune]string{}
-	version := ""
+	got := ""
 	sc := bufio.NewScanner(resp.Body)
 	for sc.Scan() {
 		line := strings.TrimPrefix(sc.Text(), "\uFEFF")
 		if v, ok := strings.CutPrefix(line, "# Version: "); ok {
-			version = strings.TrimSpace(v)
+			got = strings.TrimSpace(v)
 		}
 		data, _, _ := strings.Cut(line, "#")
 		if strings.TrimSpace(data) == "" {
@@ -63,8 +66,8 @@ func main() {
 	if err := sc.Err(); err != nil {
 		log.Fatal(err)
 	}
-	if version != "18.0.0" || len(table) == 0 {
-		log.Fatalf("unexpected source: version %q, %d entries", version, len(table))
+	if got != version || len(table) == 0 {
+		log.Fatalf("unexpected source: version %q, %d entries", got, len(table))
 	}
 	keys := make([]rune, 0, len(table))
 	for r := range table {

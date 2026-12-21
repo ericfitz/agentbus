@@ -1,6 +1,11 @@
 package bus
 
-import "testing"
+import (
+	"errors"
+	"strconv"
+	"strings"
+	"testing"
+)
 
 func TestLookalikeKey(t *testing.T) {
 	same := [][2]string{
@@ -20,4 +25,62 @@ func TestLookalikeKey(t *testing.T) {
 			t.Errorf("lookalikeKey(%q) == lookalikeKey(%q) == %q", p[0], p[1], a)
 		}
 	}
+}
+
+func TestRegisterRefusesLookalikeName(t *testing.T) {
+	const want = "looks like existing"
+	reg := func(b *Bus, name string) error {
+		_, err := b.RegisterWithClient(name, "", "ctx", true, false, "claude-code", "2.0")
+		return err
+	}
+	refused := func(t *testing.T, err error, existing string) {
+		t.Helper()
+		var e *Error
+		if !errors.As(err, &e) || e.Code != "validation" || !strings.Contains(e.Message, want+" "+strconv.Quote(existing)) {
+			t.Fatalf("err = %v, want %s %q", err, want, existing)
+		}
+	}
+	t.Run("keyless", func(t *testing.T) {
+		b := newTestBus(t)
+		if err := reg(b, "tmi"); err != nil {
+			t.Fatal(err)
+		}
+		refused(t, reg(openOther(t, b), "tm\u0456"), "tmi")
+	})
+	t.Run("keyed", func(t *testing.T) {
+		b := newTestBus(t)
+		if _, err := b.RegisterSession(RegisterOptions{Name: "Sam", Context: "c", SessionKey: "K1"}); err != nil {
+			t.Fatal(err)
+		}
+		_, err := openOther(t, b).RegisterSession(RegisterOptions{Name: "sam", Context: "c", SessionKey: "K2"})
+		refused(t, err, "Sam")
+	})
+	t.Run("offline", func(t *testing.T) {
+		b := newTestBus(t)
+		mustExec(t, b.sqldb, "INSERT INTO subscriptions(sender,channel,cursor_seq,last_activity) VALUES('Pat','dm/Pat',0,1)")
+		refused(t, reg(b, "P\u0430t"), "Pat")
+	})
+	t.Run("subagent", func(t *testing.T) {
+		b := newTestBus(t)
+		if err := reg(b, "Sam"); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := b.RegisterSession(RegisterOptions{Name: "impl", Parent: "Sam", Context: "c"}); err != nil {
+			t.Fatal(err)
+		}
+		_, err := b.RegisterSession(RegisterOptions{Name: "lmpl", Parent: "Sam", Context: "c"})
+		refused(t, err, "Sam/impl")
+	})
+	t.Run("re-register", func(t *testing.T) {
+		b := newTestBus(t)
+		mustExec(t, b.sqldb, "INSERT INTO subscriptions(sender,channel,cursor_seq,last_activity) VALUES('Kim','dm/Kim',0,1),('kim','dm/kim',0,1)")
+		if err := reg(b, "Kim"); err != nil {
+			t.Fatal(err)
+		}
+	})
+	t.Run("non-Latin", func(t *testing.T) {
+		if err := reg(newTestBus(t), "Александрович"); err != nil {
+			t.Fatal(err)
+		}
+	})
 }

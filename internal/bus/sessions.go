@@ -605,6 +605,8 @@ func (b *Bus) registerKeyless(tx *sql.Tx, o RegisterOptions, now, regAt int64) (
 				return "", false, nil, internal(err)
 			}
 		}
+	} else if err := refuseLookalikeName(tx, display); err != nil {
+		return "", false, nil, err
 	} else if _, err := tx.Exec("INSERT INTO sessions(sender,context,owner,heartbeat,registered_at,harness,harness_version,harness_pid,harness_start) VALUES(?,?,?,?,?,?,?,?,?)",
 		display, context, b.owner, now, regAt, harness, harnessVersion, b.harness.Pid, b.harness.Start); err != nil {
 		return "", false, nil, internal(err)
@@ -749,6 +751,8 @@ func (b *Bus) registerKeyed(tx *sql.Tx, o RegisterOptions, now, regAt int64) (di
 			o.Context, b.owner, now, regAt, o.Harness, o.HarnessVersion, b.harness.Pid, b.harness.Start, key, epoch, display); err != nil {
 			return "", false, 0, nil, internal(err)
 		}
+	} else if err := refuseLookalikeName(tx, display); err != nil {
+		return "", false, 0, nil, err
 	} else if _, err := tx.Exec("INSERT INTO sessions(sender,context,owner,heartbeat,registered_at,harness,harness_version,harness_pid,harness_start,session_key,binding_epoch) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
 		display, o.Context, b.owner, now, regAt, o.Harness, o.HarnessVersion, b.harness.Pid, b.harness.Start, key, epoch); err != nil {
 		return "", false, 0, nil, internal(err)
@@ -852,7 +856,39 @@ func resetGeneration(q queryRower) (int64, error) {
 // execQuerier is what a restore needs of b.db or a *sql.Tx.
 type execQuerier interface {
 	queryRower
+	Query(query string, args ...any) (*sql.Rows, error)
 	Exec(query string, args ...any) (sql.Result, error)
+}
+
+// refuseLookalikeName refuses a new name whose lookalikeKey equals that of a
+// live or remembered one (#116). The exact name already existing is allowed:
+// that is a re-register.
+func refuseLookalikeName(q execQuerier, name string) error {
+	rows, err := q.Query("SELECT sender FROM sessions UNION SELECT sender FROM subscriptions")
+	if err != nil {
+		return internal(err)
+	}
+	defer func() { _ = rows.Close() }()
+	key, clash := lookalikeKey(name), ""
+	for rows.Next() {
+		var s string
+		if err := rows.Scan(&s); err != nil {
+			return internal(err)
+		}
+		if s == name {
+			return nil
+		}
+		if clash == "" && lookalikeKey(s) == key {
+			clash = s
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return internal(err)
+	}
+	if clash != "" {
+		return errf("validation", false, "name %q looks like existing %q", name, clash)
+	}
+	return nil
 }
 
 func (b *Bus) remember(r sessionRow) {

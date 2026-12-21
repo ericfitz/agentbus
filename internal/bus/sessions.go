@@ -1098,8 +1098,9 @@ func reservedName(s string) bool {
 // skeleton: NFKC, default-ignorable code points and variation selectors
 // dropped, only letters and digits kept (so marks, fillers, dashes, spaces
 // and punctuation vanish), lowercased. They match when the rune counts are
-// equal and every ASCII rune of the reserved skeleton equals the one at its
-// position; a non-ASCII rune matches anything (a homoglyph wildcard).
+// equal and every ASCII rune equals the reserved one at its position, with
+// at least one such rune; a non-ASCII rune matches anything (a homoglyph
+// wildcard). i and 1 count as l, 0 as o; "|" is punctuation and is dropped.
 func skeletonIs(s string, reserved ...string) bool {
 	got := skeleton(s)
 	for _, r := range reserved {
@@ -1107,14 +1108,14 @@ func skeletonIs(s string, reserved ...string) bool {
 		if len(got) != len(want) {
 			continue
 		}
-		ok := true
+		ok, anchored := true, false
 		for i := range want {
-			if want[i] < 0x80 && got[i] != want[i] && got[i] < 0x80 {
-				ok = false
-				break
+			if got[i] < 0x80 {
+				ok = ok && got[i] == want[i]
+				anchored = true
 			}
 		}
-		if ok {
+		if ok && anchored {
 			return true
 		}
 	}
@@ -1126,6 +1127,12 @@ func skeleton(s string) []rune {
 	for _, r := range strings.ToLower(norm.NFKC.String(s)) {
 		ignorable := unicode.Is(unicode.Other_Default_Ignorable_Code_Point, r) || unicode.Is(unicode.Variation_Selector, r)
 		if !ignorable && (unicode.IsLetter(r) || unicode.IsDigit(r)) {
+			switch r {
+			case 'i', '1':
+				r = 'l'
+			case '0':
+				r = 'o'
+			}
 			out = append(out, r)
 		}
 	}

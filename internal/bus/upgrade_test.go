@@ -665,7 +665,13 @@ func TestCoordinatorNameReserved(t *testing.T) {
 			}
 		}
 	}
-	for _, ok := range []string{"agentbus-upgrade2", "agentbus", "agentbus-dev", "lease"} {
+	for _, n := range []string{"agentbus-Iease", "agentbus-1ease"} {
+		if _, err := b.Register(n, "", "c", true); err == nil {
+			t.Errorf("%q registered", n)
+		}
+	}
+	// An all-non-ASCII name has no ASCII anchor, whatever its length.
+	for _, ok := range []string{"agentbus-upgrade2", "agentbus2-lease", "agentbus", "agentbus-dev", "lease", "Александрович", "Константинова"} {
 		if _, err := b.Register(ok, "", "c", true); err != nil {
 			t.Fatalf("%q is not reserved: %v", ok, err)
 		}

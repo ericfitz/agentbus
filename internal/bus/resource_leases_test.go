@@ -14,6 +14,9 @@ func TestSendRefusesLeaseNoticeTypes(t *testing.T) {
 		_, err := b.Send("Sam", SendInput{Channel: "dm/Pat", Subject: "s", Content: "x", Type: typ})
 		wantCode(t, err, "validation")
 	}
+	if _, err := b.Send("Sam", SendInput{Channel: "dm/Pat", Subject: "s", Content: "x", Type: "сообщение"}); err != nil {
+		t.Fatalf("an all-non-ASCII type has no anchor: %v", err)
+	}
 	if n := countRows(t, b, "SELECT count(*) FROM messages WHERE type IN ('"+LeaseGrantedType+"','"+LeaseLostType+"')"); n != 0 {
 		t.Fatalf("%d lease notices written", n)
 	}

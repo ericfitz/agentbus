@@ -10,7 +10,7 @@ import (
 // Trust boundary: only the bus writes the lease notice types.
 func TestSendRefusesLeaseNoticeTypes(t *testing.T) {
 	b, _ := twoAgents(t)
-	for _, typ := range []string{LeaseGrantedType, LeaseLostType} {
+	for _, typ := range []string{LeaseGrantedType, LeaseLostType, "lease\u200b_l\u043est"} {
 		_, err := b.Send("Sam", SendInput{Channel: "dm/Pat", Subject: "s", Content: "x", Type: typ})
 		wantCode(t, err, "validation")
 	}
@@ -363,9 +363,7 @@ func TestEditMemoryRefusesLeaseNoticeTypes(t *testing.T) {
 
 func TestRenameMovesLeasesAndQueuePlaces(t *testing.T) {
 	b, other := twoAgents(t)
-	hc := newHostClock(b, other)
 	t0 := b.nowMs()
-	_ = hc
 	held, queued := testLease, "agentmesh/q"
 	for _, c := range []struct {
 		b     *Bus

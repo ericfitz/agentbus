@@ -24,10 +24,11 @@ Claude's and open to veto. Source: the follow-up checklists on #112 (leases, #10
 
 ### Leases (#112)
 
-- Reserved names (`agentbus-lease`, `agentbus-upgrade`) are compared on a skeleton: NFKC,
-  format characters (Cf), variation selectors and whitespace removed, Unicode dash punctuation
-  (Pd) and U+2212 mapped to `-`, then case-folded. One function serves register's name and
-  parent checks.
+- Reserved names (`agentbus-lease`, `agentbus-upgrade`) are compared on a
+  letters-only skeleton: NFKC, default-ignorable code points and variation selectors dropped,
+  only letters and digits kept, case-folded. A match needs the same rune count and equal ASCII
+  runes; a non-ASCII rune matches anything (homoglyph wildcard). One function serves register's
+  name and parent checks, `auth`, and the reserved message types (`lease_granted`, `lease_lost`).
 - `auth` refuses a session whose name (or parent head) is reserved, so a row registered before
   the reservation existed stops working at its next call.
 - One shared check refuses the message types `lease_granted` and `lease_lost`, used by `send`

@@ -220,8 +220,8 @@ work. Never negotiate a lock in chat.
   idle wake and are the exceptions. Codex without its app-server daemon calls
   `lease_acquire` again at the end of each task; it returns your unchanged
   position, or `held`. A subagent calls `lease_acquire` again to poll while
-  queued, and calls `lease_release` (held or queued) before it returns (the SubagentStop hook covers only the suggested name); the
-  parent may release for it with `as` set to the subagent's name.
+  queued, and calls `lease_release` (held or queued) before it returns (the
+  SubagentStop hook covers only the suggested name); the parent may release for it with `as` set to the subagent's name.
 - After an interruption or restart, call `lease_acquire` again; do not assume
   a queued place survived.
 
@@ -544,8 +544,7 @@ the prompt text is all the subagent has. A subagent registers, passes the
 returned `as` on every call, and does not start `agentbus wait` or
 `agentbus watch`; it is short-lived. On Claude Code a SubagentStop hook ends
 the row of a subagent that registered under the suggested name, which frees
-its leases and queue places; any other name stays until its session lapses. Leave short lookup subagents (Explore,
-a quick search) off the bus.
+its leases and queue places; any other name stays until its session lapses. Leave short lookup subagents (Explore, a quick search) off the bus.
 
 ## Checkpoints across sessions
 

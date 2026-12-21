@@ -1088,21 +1088,46 @@ func (b *Bus) Discover(as string) ([]Session, error) {
 }
 
 // reservedName reports whether the part of s before its first "/" is a name
-// agentbus keeps for itself, compared on its skeleton (#112): NFKC, with
-// format characters, variation selectors and whitespace removed, dashes
-// mapped to "-", then lowercased, so look-alike spellings do not slip by.
+// agentbus keeps for itself (#112).
 func reservedName(s string) bool {
 	head, _, _ := strings.Cut(s, "/")
-	head = strings.Map(func(r rune) rune {
-		switch {
-		case unicode.Is(unicode.Cf, r), unicode.IsSpace(r),
-			r >= 0xFE00 && r <= 0xFE0F, r >= 0xE0100 && r <= 0xE01EF:
-			return -1
-		case unicode.Is(unicode.Pd, r), r == 0x2212:
-			return '-'
+	return skeletonIs(head, CoordinatorName, LeaseSenderName)
+}
+
+// skeletonIs reports whether s looks like one of reserved. Both reduce to a
+// skeleton: NFKC, default-ignorable code points and variation selectors
+// dropped, only letters and digits kept (so marks, fillers, dashes, spaces
+// and punctuation vanish), lowercased. They match when the rune counts are
+// equal and every ASCII rune of the reserved skeleton equals the one at its
+// position; a non-ASCII rune matches anything (a homoglyph wildcard).
+func skeletonIs(s string, reserved ...string) bool {
+	got := skeleton(s)
+	for _, r := range reserved {
+		want := skeleton(r)
+		if len(got) != len(want) {
+			continue
 		}
-		return r
-	}, norm.NFKC.String(head))
-	head = strings.ToLower(head)
-	return head == CoordinatorName || head == LeaseSenderName
+		ok := true
+		for i := range want {
+			if want[i] < 0x80 && got[i] != want[i] && got[i] < 0x80 {
+				ok = false
+				break
+			}
+		}
+		if ok {
+			return true
+		}
+	}
+	return false
+}
+
+func skeleton(s string) []rune {
+	var out []rune
+	for _, r := range strings.ToLower(norm.NFKC.String(s)) {
+		ignorable := unicode.Is(unicode.Other_Default_Ignorable_Code_Point, r) || unicode.Is(unicode.Variation_Selector, r)
+		if !ignorable && (unicode.IsLetter(r) || unicode.IsDigit(r)) {
+			out = append(out, r)
+		}
+	}
+	return out
 }

@@ -326,7 +326,8 @@ identity` SessionStart hook, an `agentbus stop-hook` Stop hook (for Claude Code,
 each replaces an older plain entry), an `agentbus
 unpark` UserPromptSubmit hook (ADR 0025; for Codex `agentbus unpark -format codex`, which
 replaces the plain entry), and (Claude Code only) an `agentbus
-subagent-hook` SubagentStart and SubagentStop hook and an `agentbus notify-hook` Notification hook
+subagent-hook` SubagentStart and SubagentStop hook and an
+`agentbus notify-hook` Notification hook
 (matcher `permission_prompt|elicitation_dialog`) (backing the file up to `.bak` first), and
 installs the `using-agentbus` skill (`SKILL.md` and its `references/` files
 beside it). The skill, prompt, command and rule files are agentbus's own:

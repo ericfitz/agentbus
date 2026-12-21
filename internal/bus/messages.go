@@ -130,7 +130,7 @@ func validateSendShape(as string, in SendInput) error {
 // refuseReservedType refuses the message types only the bus writes. Every
 // path that takes a caller's type (send, edit_memory) calls it.
 func refuseReservedType(typ string) error {
-	if typ == LeaseGrantedType || typ == LeaseLostType {
+	if skeletonIs(typ, LeaseGrantedType, LeaseLostType) {
 		return errf("validation", false, "type %q is reserved for agentbus", typ)
 	}
 	return nil

@@ -654,8 +654,21 @@ func TestCoordinatorNameReserved(t *testing.T) {
 			t.Errorf("%+v: %v", o, err)
 		}
 	}
-	if _, err := b.Register("agentbus-upgrade2", "", "c", true); err != nil {
-		t.Fatalf("a longer name is not reserved: %v", err)
+	for _, base := range []string{LeaseSenderName, CoordinatorName} {
+		for _, f := range []string{"agentbus\u034F-%s", "agentbus-%s\u180B", "agentbus\u3164-%s", "agentbus-%s\u115F",
+			"agentbus-%s\u17B4", "agentbus-%s\U000E0002", "\u0430gentbus-%s", "agentbus\u02D7%s"} {
+			n := strings.Replace(f, "%s", strings.TrimPrefix(base, "agentbus-"), 1)
+			for _, o := range []RegisterOptions{{Name: n, Context: "c"}, {Name: "x", Parent: n + "/y", Context: "c"}} {
+				if _, err := b.RegisterSession(o); err == nil || !strings.Contains(err.Error(), "reserved") {
+					t.Errorf("%+v: %v", o, err)
+				}
+			}
+		}
+	}
+	for _, ok := range []string{"agentbus-upgrade2", "agentbus", "agentbus-dev", "lease"} {
+		if _, err := b.Register(ok, "", "c", true); err != nil {
+			t.Fatalf("%q is not reserved: %v", ok, err)
+		}
 	}
 }
 

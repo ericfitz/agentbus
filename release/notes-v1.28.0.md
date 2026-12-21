@@ -15,8 +15,10 @@ still running never stamps `last_call`, enforces nothing new (subject,
 `result` and tags), and drops a task's `result` when it rewrites the task
 document.
 
-The database moves to schema 19, an additive column on `sessions`. The
-compatibility floor stays 18, so a 1.27.0 process keeps running against it.
+The database moves to schema 20: an additive column on `sessions` (19) and
+the two lease tables (20). The compatibility floor stays 18, so a 1.27.0
+process keeps running against it; it ignores the lease tables, and an older
+`agentbus reset` leaves their rows, which lapse at the next lease call.
 
 An idempotency key on a send with no subject now fingerprints differently
 than under 1.27.0, so a retry of such a send that spans the upgrade is stored
@@ -44,6 +46,18 @@ as a new message instead of replayed.
   `needs-human` status while an agent waits on a permission prompt or input
   dialog. The agent's next tool call, the end of its turn, or the user's next
   prompt restores the prior status (#109).
+- Resource leases with a queue: `lease_acquire`, `lease_release` and
+  `lease_list` give one agent at a time a named resource (a test database, a
+  deploy slot). A lease lasts `ttl_seconds` (default 900, at most 7200) and
+  is renewed by acquiring again; `renewed: false` means the earlier lease was
+  lost. A lease whose holder lapses or whose session ends passes to the next
+  live waiter, who gets a direct message from `agentbus-lease`; the old
+  holder is told too. The name `agentbus-lease` is reserved, and `send`
+  refuses the `lease_granted` and `lease_lost` types (#107).
+- The agentbus TUI shows traffic metrics on `m`: messages per channel and per
+  identity for today, yesterday and the daily average over the retention
+  window, with each row's top three tags, plus lease waits and the live lease
+  queue (#108).
 - `agentbus install` updates the matcher of a hook it already installed, so a
   later matcher change reaches existing installs, and a config file it
   creates is mode 0600 (#111).

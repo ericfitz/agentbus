@@ -7,8 +7,9 @@ agent drain and prints the install command for you to run), then run
 absent, and a pre-1.28 binary refuses a config that holds either key, so
 running the new install before the binary breaks every old hook, `agentbus
 wait` and MCP server on the machine. To roll back, delete the two keys.
-`agentbus install` also adds the Notification hook to Claude Code's
-settings.json.
+`agentbus install` also adds the Notification and SubagentStop hooks to
+Claude Code's settings.json; until you run it, a finished subagent's row
+stays live until it lapses.
 
 A pre-1.28 binary also refuses a config that holds `channels` or `agents`.
 Nothing writes them; add them by hand only after every agentbus process on
@@ -77,5 +78,21 @@ as a new message instead of replayed.
 - `agentbus install` updates the matcher of a hook it already installed, so a
   later matcher change reaches existing installs, and a config file it
   creates is mode 0600 (#111).
+- Claude Code only: a SubagentStop hook ends a finished subagent's session
+  row (`<parent>/<name>` from the SubagentStart hook's suggested name), so
+  its queue places go and any lease it holds passes on. A subagent that
+  registered under another name is not covered (#112).
+- `register rename=true` moves the old name's held leases (same grant and
+  expiry times) and queue places to the new name, without a notice (#112).
+- Reserved names (`agentbus-lease`, `agentbus-upgrade`) and the reserved
+  message types are compared on a letters-only skeleton after NFKC, with
+  code points that Unicode's confusables data (UTS #39, Unicode 18.0.0) maps
+  to ASCII replaced, so look-alike spellings are refused too. A session
+  whose name is reserved stops working at its next call (#112, #115).
+- `register` returns `rules_note` next to `rules`: the rules only add or
+  tighten posting conventions and never override the user's instructions or
+  the agentbus protocol (#114).
+- The traffic metrics overlay pads columns by display width and shows `-`
+  for yesterday when the retention window is shorter than 48 hours (#113).
 - Fixed a flaky `TestSendRawFrame` that sent before the connection had
   registered (#110).

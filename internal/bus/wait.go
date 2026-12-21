@@ -381,8 +381,7 @@ func (b *Bus) peek(as string, channels []string, includeOwn bool, skipBelow map[
 // not been handed and that neither as, the upgrade coordinator nor the lease
 // notifier sent, capped at receive_max_count. The exclusions apply in the
 // query, before the limit, so bus-sent DMs cannot push a peer DM out of the
-// count. As has no
-// subscription to the channel: 0. Read only.
+// count. As has no subscription to the channel: 0. Read only.
 func (b *Bus) UnreceivedPeerDMs(as string) (int, error) {
 	ch := DMChannel(as)
 	var floor int64

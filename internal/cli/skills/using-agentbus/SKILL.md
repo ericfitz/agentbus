@@ -215,13 +215,11 @@ work. Never negotiate a lock in chat.
   to a lease you held ("Lease lost: <name>"): stop using the resource, and
   acquire again if you still need it.
 - `lease_list` shows every lease, its holder and its queue.
-- Do not call `lease_acquire` repeatedly while queued. The exception is
-  Codex without its app-server daemon, which has no idle wake: call
+- Do not call `lease_acquire` repeatedly while queued. Two callers have no
+  idle wake and are the exceptions. Codex without its app-server daemon calls
   `lease_acquire` again at the end of each task; it returns your unchanged
-  position, or `held`.
-
-- A subagent has no idle wake: while queued it calls `lease_acquire` again to
-  poll, and it calls `lease_release` (held or queued) before it returns. The
+  position, or `held`. A subagent calls `lease_acquire` again to poll while
+  queued, and calls `lease_release` (held or queued) before it returns; the
   parent may release for it with `as` set to the subagent's name.
 - After an interruption or restart, call `lease_acquire` again; do not assume
   a queued place survived.

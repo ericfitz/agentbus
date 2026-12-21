@@ -1356,7 +1356,8 @@ the Codex app-server daemon, after installing the build and restarting Codex.
   `waiting on an input dialog`). Claude Code fires it only after a prompt has
   waited about six seconds, so it marks an agent stalled on its human, not
   one whose human is at the keyboard. The status clears on the agent's next
-  agentbus call or at the end of the turn. Prints nothing on stdout and always
+  agentbus call, at the end of the turn, or when the user's next prompt runs the
+  UserPromptSubmit hook (`agentbus unpark`). Prints nothing on stdout and always
   exits 0.
 - `agentbus wait` exits 0 when a message arrives or when its identity has no
   live session, 1 on `-timeout`, 2 on an error, 3 when a newer `agentbus wait`

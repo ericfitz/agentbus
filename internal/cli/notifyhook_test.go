@@ -71,3 +71,30 @@ func TestNotifyHookSetsPromptStatus(t *testing.T) {
 		t.Fatalf("unregistered cwd: history %v, err %v", h, err)
 	}
 }
+
+// After Esc at a permission prompt no Stop hook runs; the user's next prompt
+// (UserPromptSubmit, the unpark hook) ends the auto status. #109
+func TestUnparkHookClearsPromptStatus(t *testing.T) {
+	cfg := config.Default()
+	cfg.DataDirectory = t.TempDir()
+	cwd := t.TempDir()
+	me := filepath.Base(cwd)
+	b, err := bus.Open(cfg, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = b.Close() }()
+	if _, err := b.Register(me, "", "", false); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := b.SetStatus(me, "implementing", "writing tests", ""); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := b.SetPromptStatus(me, "permission_prompt"); err != nil {
+		t.Fatal(err)
+	}
+	UnparkHook(cfg, "", HookInput{Cwd: cwd, Prompt: "go on"}, cwd, io.Discard)
+	if s, err := b.LatestStatus(me); err != nil || s == nil || s.Tag != "implementing" {
+		t.Fatalf("latest = %+v, %v; want implementing restored", s, err)
+	}
+}

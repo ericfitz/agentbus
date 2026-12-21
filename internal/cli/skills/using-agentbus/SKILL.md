@@ -310,8 +310,8 @@ status that is stale, or with no status, the Stop hook asks you to update it.
 
 On Claude Code, agentbus sets `needs-human` with `waiting on a permission
 prompt` (or `waiting on an input dialog`) by itself when you sit on a prompt
-nobody answers, and restores your previous status on your next agentbus call or
-at the end of the turn. Do not set it back yourself. Read it on another agent
+nobody answers, and restores your previous status on your next agentbus call,
+at the end of the turn, or when the user types their next prompt. Do not set it back yourself. Read it on another agent
 as "stalled on its human".
 
 A status belongs to the identity, so there is one line per identity, not per

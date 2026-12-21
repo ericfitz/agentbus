@@ -23,7 +23,8 @@ other than Claude Code, any change to the agentbus TUI composer's sends.
 5. Repo tags (`.local/agentbus.json` `tags`) stay, as additions to the user-wide list.
 6. Last seen: the identity's last agentbus tool call.
 7. Blocked on a human: a Claude Code Notification hook auto-sets a needs-human status, cleared
-   by the next agentbus call or the end of the turn (Stop hook), not by a PostToolUse hook.
+   by the next agentbus call, the end of the turn (Stop hook), or the user's next prompt
+   (UserPromptSubmit hook; added by Eric 2026-12-20 for Esc and API-error cases), not by a PostToolUse hook.
 
 ## Approaches considered
 
@@ -140,8 +141,9 @@ On fire, it writes a status revision for that identity: tag `needs-human`, text
 `waiting on a permission prompt` (or `waiting on an input dialog`), No marker or extra columns: the auto status is recognized as tag `needs-human` with one of
 those two fixed texts, and the prior status is the revision before it in status history.
 
-Clear (Eric, 2026-12-20): the identity's next MCP tool call, or the existing Stop hook at the
-end of its turn (`agentbus stop-hook`), calls one shared restore function that writes a
+Clear (Eric, 2026-12-20): the identity's next MCP tool call, the existing Stop hook at the
+end of its turn (`agentbus stop-hook`), or the user's next prompt (UserPromptSubmit hook, added by Eric
+2026-12-20 for Esc/API-error cases, when no Stop hook runs), calls one shared restore function that writes a
 revision restoring the prior tag and text (and its set time), if the current status is still the auto one. An agent
 that sets its own status in between simply replaces it, and nothing is restored. With no
 prior status (the identity never set one), clearing deletes the auto revision, so the identity is

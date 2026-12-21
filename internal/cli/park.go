@@ -143,6 +143,9 @@ func unparkHook(cfg config.Config, as string, hi HookInput, cwd string, warn io.
 		_ = b.Unpark(name)
 		if humanPrompt(hi) {
 			_ = b.NoteHumanTurn(name) // the Codex wake bridge's headless cap restarts (#84)
+			// Esc at a permission prompt or an API error runs no Stop hook:
+			// the user's next prompt ends the auto needs-human status (#109).
+			_, _ = b.ClearPromptStatus(name)
 		}
 		if after != nil {
 			after(b, name)

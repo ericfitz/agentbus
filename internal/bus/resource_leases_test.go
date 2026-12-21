@@ -270,3 +270,26 @@ func TestLeaseKeptThroughWakeGrace(t *testing.T) {
 		t.Fatalf("after grace: %+v %v", ls, err)
 	}
 }
+
+func TestOwnLapsedLeaseSettlesOnOwnAcquire(t *testing.T) {
+	b, _, hc, t0 := leaseSetup(t)
+	L := testLease
+	if r, err := b.LeaseAcquire("Sam", L, 5); err != nil || r.State != "held" || r.GrantedAt != t0 {
+		t.Fatalf("%+v %v", r, err)
+	}
+	hc.awake(6 * time.Second)
+	r, err := b.LeaseAcquire("Sam", L, 0)
+	if err != nil || r.State != "held" || r.Renewed || r.GrantedAt != t0+6000 {
+		t.Fatalf("own settle: %+v %v", r, err)
+	}
+	ns := leaseNotices(t, b, "Sam")
+	if len(ns) != 1 || ns[0].Type != LeaseLostType {
+		t.Fatalf("notices: %+v", ns)
+	}
+	if r, err = b.LeaseAcquire("Sam", L, 0); err != nil || !r.Renewed || r.GrantedAt != t0+6000 {
+		t.Fatalf("renew: %+v %v", r, err)
+	}
+	if n := countRows(t, b, "SELECT count(*) FROM messages WHERE sender=?", LeaseSenderName); n != 1 {
+		t.Fatalf("%d lease messages", n)
+	}
+}

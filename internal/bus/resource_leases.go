@@ -171,14 +171,19 @@ func (b *Bus) settleLeases(tx *sql.Tx, now int64) error {
 	return nil
 }
 
+// leaseRowsExist reports whether any lease row exists, without a write transaction.
+func (b *Bus) leaseRowsExist() (bool, error) {
+	var some bool
+	if err := b.db.QueryRow("SELECT EXISTS(SELECT 1 FROM resource_leases)").Scan(&some); err != nil {
+		return false, internal(err)
+	}
+	return some, nil
+}
+
 // settleLeasesIfAny runs settleLeases in its own transaction when at least one lease row exists.
 func (b *Bus) settleLeasesIfAny() error {
-	var any bool
-	if err := b.db.QueryRow("SELECT EXISTS(SELECT 1 FROM resource_leases)").Scan(&any); err != nil {
-		return internal(err)
-	}
-	if !any {
-		return nil
+	if some, err := b.leaseRowsExist(); err != nil || !some {
+		return err
 	}
 	tx, err := b.db.Begin()
 	if err != nil {
@@ -306,6 +311,9 @@ func (b *Bus) LeaseRelease(as, lease string) (LeaseReleaseResult, error) {
 func (b *Bus) LeaseList(as string) ([]ResourceLease, error) {
 	if err := b.auth(b.db, as); err != nil {
 		return nil, err
+	}
+	if some, err := b.leaseRowsExist(); err != nil || !some {
+		return []ResourceLease{}, err
 	}
 	if err := b.settleLeasesIfAny(); err != nil {
 		return nil, err

@@ -259,8 +259,11 @@ func (b *Bus) RegisterSession(o RegisterOptions) (Registration, error) {
 	if err := validateContext(context); err != nil {
 		return Registration{}, err
 	}
-	if reservedName(name) || reservedName(parent) {
+	if reservedName(name) {
 		return Registration{}, errf("validation", false, "the name %q is reserved for agentbus", name)
+	}
+	if reservedName(parent) {
+		return Registration{}, errf("validation", false, "the parent %q is reserved for agentbus", parent)
 	}
 	keyed := parent == "" && o.SessionKey != ""
 	if keyed && !ValidSessionKey(o.SessionKey) {

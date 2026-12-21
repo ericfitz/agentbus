@@ -225,6 +225,9 @@ func TestLapseWithEmptyQueueTellsTheOldHolder(t *testing.T) {
 	if r, err = b.LeaseAcquire("Sam", L, 0); err != nil || r.State != "held" || r.Renewed || r.GrantedAt != t0+8000 {
 		t.Fatalf("sam: %+v %v", r, err)
 	}
+	if n, err := b.UnreceivedPeerDMs("Sam"); err != nil || n != 0 {
+		t.Fatalf("a lease_lost DM counted as a peer DM: %d %v", n, err)
+	}
 	ns := leaseNotices(t, b, "Sam")
 	if len(ns) != 1 || ns[0].Type != LeaseLostType || !strings.Contains(ns[0].Content, "is now free") {
 		t.Fatalf("notices: %+v", ns)
@@ -291,5 +294,28 @@ func TestOwnLapsedLeaseSettlesOnOwnAcquire(t *testing.T) {
 	}
 	if n := countRows(t, b, "SELECT count(*) FROM messages WHERE sender=?", LeaseSenderName); n != 1 {
 		t.Fatalf("%d lease messages", n)
+	}
+}
+
+func TestQueuedPollUsesItsNewTTLWhenItSettlesTheGrant(t *testing.T) {
+	b, other, hc, t0 := leaseSetup(t)
+	L := testLease
+	if _, err := b.LeaseAcquire("Sam", L, 5); err != nil {
+		t.Fatal(err)
+	}
+	if r, err := other.LeaseAcquire("Pat", L, 600); err != nil || r.State != "queued" {
+		t.Fatalf("%+v %v", r, err)
+	}
+	hc.awake(6 * time.Second)
+	r, err := other.LeaseAcquire("Pat", L, 30)
+	if err != nil || r.State != "held" || r.ExpiresAt != t0+6000+30000 {
+		t.Fatalf("poll: %+v %v", r, err)
+	}
+	if got := countRows(t, b, "SELECT expires_at-granted_at FROM resource_leases WHERE name=?", L); got != 30000 {
+		t.Fatalf("row ttl %d ms", got)
+	}
+	ns := leaseNotices(t, other, "Pat")
+	if len(ns) != 1 || !strings.Contains(ns[0].Content, "lasts 30 seconds") {
+		t.Fatalf("notices: %+v", ns)
 	}
 }

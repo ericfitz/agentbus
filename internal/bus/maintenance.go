@@ -199,7 +199,7 @@ func (b *Bus) Tick(ctx context.Context) {
 		// After "stale sessions" so an owner whose session just expired
 		// counts as dead in the same tick.
 		{"abandoned tasks", func() error { return b.reclaimAllAbandonedTasks(tickCtx) }},
-		{"resource leases", b.settleLeasesIfAny},
+		{"resource leases", b.WithContext(tickCtx).settleLeasesIfAny},
 		{"receipts", func() error {
 			return b.loopChunks(tickCtx, func() (int, error) {
 				return b.deleteChunk("receipts", "expires_at < ?", []any{now})

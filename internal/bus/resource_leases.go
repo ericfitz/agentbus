@@ -224,6 +224,10 @@ func (b *Bus) LeaseAcquire(as, lease string, ttlSeconds int) (LeaseAcquireResult
 	if err := tx.QueryRow("SELECT holder FROM resource_leases WHERE name=?", lease).Scan(&heldBefore); err != nil && err != sql.ErrNoRows {
 		return LeaseAcquireResult{}, internal(err)
 	}
+	// A queued caller's own poll may settle its grant, which must use the new TTL.
+	if _, err := tx.Exec("UPDATE resource_lease_waiters SET ttl_ms=? WHERE name=? AND waiter=?", ttl, lease, as); err != nil {
+		return LeaseAcquireResult{}, internal(err)
+	}
 	if err := b.settleLeases(tx, now); err != nil {
 		return LeaseAcquireResult{}, err
 	}
@@ -277,7 +281,8 @@ func (b *Bus) LeaseRelease(as, lease string) (LeaseReleaseResult, error) {
 	if err := b.auth(tx, as); err != nil {
 		return LeaseReleaseResult{}, err
 	}
-	if err := b.settleLeases(tx, b.nowMs()); err != nil {
+	now := b.nowMs()
+	if err := b.settleLeases(tx, now); err != nil {
 		return LeaseReleaseResult{}, err
 	}
 	res := LeaseReleaseResult{Lease: lease, Was: "none"}
@@ -287,7 +292,7 @@ func (b *Bus) LeaseRelease(as, lease string) (LeaseReleaseResult, error) {
 		return LeaseReleaseResult{}, internal(err)
 	}
 	if err == nil && holder == as {
-		if _, err = b.passLease(tx, lease, b.nowMs()); err != nil {
+		if _, err = b.passLease(tx, lease, now); err != nil {
 			return LeaseReleaseResult{}, err
 		}
 		res.Was = "held"
@@ -306,7 +311,8 @@ func (b *Bus) LeaseRelease(as, lease string) (LeaseReleaseResult, error) {
 	return res, nil
 }
 
-// LeaseList returns every lease with its queue, sorted by name, from one transaction.
+// LeaseList returns every lease with its queue, sorted by name. With no lease row it takes no write lock (an
+// unlocked check); otherwise one transaction settles the lapsed leases and reads both tables.
 // shortcut: no cap on leases per identity, queue length or lease_list's result size, upgrade if a use case names a scale.
 func (b *Bus) LeaseList(as string) ([]ResourceLease, error) {
 	if err := b.auth(b.db, as); err != nil {
@@ -315,14 +321,14 @@ func (b *Bus) LeaseList(as string) ([]ResourceLease, error) {
 	if some, err := b.leaseRowsExist(); err != nil || !some {
 		return []ResourceLease{}, err
 	}
-	if err := b.settleLeasesIfAny(); err != nil {
-		return nil, err
-	}
 	tx, err := b.db.Begin()
 	if err != nil {
 		return nil, internal(err)
 	}
 	defer func() { _ = tx.Rollback() }()
+	if err := b.settleLeases(tx, b.nowMs()); err != nil {
+		return nil, err
+	}
 	rows, err := tx.Query("SELECT name, holder, granted_at, expires_at FROM resource_leases ORDER BY name")
 	if err != nil {
 		return nil, internal(err)

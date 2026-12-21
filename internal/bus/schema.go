@@ -10,8 +10,9 @@ const schemaVersion = 20
 // codex_wake_targets table and the codex-wake lease row, ADR 0039) raised it
 // to 18 (#78): a schema 17 build has no drain cap on a floor-guard refusal, so
 // it is restarted with the upgrade. Schema 19 (sessions.last_call, #109) only
-// adds a column that schema 18 processes ignore, so the floor stays 18. Schema 20 (resource lease tables, #107) only adds
-// tables that schema 18 and 19 processes ignore, so the floor stays 18.
+// adds a column that schema 18 processes ignore, so the floor stays 18.
+// Schema 20 (resource lease tables, #107) only adds tables that schema 18 and
+// 19 processes ignore, so the floor stays 18.
 const minCompatibleSchema = 18
 
 // upgradeDDL holds the coordinated-upgrade drain state: one row for the drain

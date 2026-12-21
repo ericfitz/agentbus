@@ -66,6 +66,9 @@ liveness rule, the maintenance tick and the direct-message wake path.
   together.
 - `lease_acquire` is charged against the caller's send rate limit; release,
   list and the bus's notices are not.
+- Lease notices, like coordinator DMs, never wake a closed Codex thread: the
+  wake count excludes `agentbus-lease` (ADR 0039 rule 5), so a `lease_lost`
+  notice waits in the inbox until the thread resumes.
 - Schema 20 only adds the two tables, so `min_compatible_schema` stays 18.
 - Leases are advisory, as task ownership is: names are not credentials.
 - No cap on leases per identity or on queue length until a use case names a

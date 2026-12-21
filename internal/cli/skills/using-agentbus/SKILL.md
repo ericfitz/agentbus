@@ -220,6 +220,12 @@ work. Never negotiate a lock in chat.
   `lease_acquire` again at the end of each task; it returns your unchanged
   position, or `held`.
 
+- A subagent has no idle wake: while queued it calls `lease_acquire` again to
+  poll, and it calls `lease_release` (held or queued) before it returns. The
+  parent may release for it with `as` set to the subagent's name.
+- After an interruption or restart, call `lease_acquire` again; do not assume
+  a queued place survived.
+
 Leases are advisory: they bind only agents that ask. Callers that share one
 name are not excluded from each other: an unregistered subagent acts as you
 and shares your lease, so a subagent that needs its own turn on a lease must

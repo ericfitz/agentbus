@@ -490,6 +490,14 @@ func TestDropStopRestart(t *testing.T) {
 func TestSendRawFrame(t *testing.T) {
 	d := Start(t)
 	ws := dial(t, d)
+	// dial returns once the client has the 101; the daemon registers the
+	// connection a moment later, and Send only reaches registered ones.
+	for deadline := time.Now().Add(testTimeout); d.Open() != 1; {
+		if time.Now().After(deadline) {
+			t.Fatal("connection never registered")
+		}
+		time.Sleep(time.Millisecond)
+	}
 	d.Send(`{"method":"x/y","params":{}}`)
 	if m := recv(t, ws); m["method"] != "x/y" {
 		t.Errorf("got %v", m)

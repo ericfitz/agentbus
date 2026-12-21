@@ -99,7 +99,7 @@ var DefaultChannels = []Channel{{Name: "general", Kind: "ordinary"}, {Name: "mem
 // choice wins over the default.
 func (b *Bus) ensureDefaults() error {
 	for _, c := range DefaultChannels {
-		if err := b.EnsureChannel(c.Name, c.Kind); err != nil {
+		if err := b.insertChannelIfMissing(b.db, c.Name, c.Kind); err != nil {
 			return err
 		}
 	}
@@ -133,10 +133,34 @@ func (b *Bus) EnsureChannel(name, kind string) error {
 	if kind, err = resolveKind(name, kind); err != nil {
 		return err
 	}
-	if _, err := b.db.Exec("INSERT OR IGNORE INTO channels(name,kind,created_seq,evicted_before_seq,created_at) VALUES(?,?,(SELECT coalesce(max(seq),0) FROM messages),0,?)", name, kind, b.nowMs()); err != nil {
+	tx, err := b.db.Begin()
+	if err != nil {
+		return internal(err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	if err := refuseLookalikeChannel(tx, name); err != nil {
+		return err
+	}
+	if err := b.insertChannelIfMissing(tx, name, kind); err != nil {
+		return err
+	}
+	if err := tx.Commit(); err != nil {
 		return internal(err)
 	}
 	return nil
+}
+
+func (b *Bus) insertChannelIfMissing(q execQuerier, name, kind string) error {
+	if _, err := q.Exec("INSERT OR IGNORE INTO channels(name,kind,created_seq,evicted_before_seq,created_at) VALUES(?,?,(SELECT coalesce(max(seq),0) FROM messages),0,?)", name, kind, b.nowMs()); err != nil {
+		return internal(err)
+	}
+	return nil
+}
+
+// refuseLookalikeChannel refuses a new channel name that looks like an
+// existing one (#116); the exact name existing is allowed.
+func refuseLookalikeChannel(q execQuerier, name string) error {
+	return refuseLookalike(q, "SELECT name FROM channels", name)
 }
 
 func (b *Bus) CreateChannel(as, name, kind string) (Channel, error) {
@@ -166,6 +190,9 @@ func (b *Bus) CreateChannel(as, name, kind string) (Channel, error) {
 		return Channel{}, errf("conflict", false, "channel %q exists with kind %s", name, existing)
 	case err == nil:
 	case errors.Is(err, sql.ErrNoRows):
+		if err := refuseLookalikeChannel(tx, name); err != nil {
+			return Channel{}, err
+		}
 		var latest int64
 		if err := tx.QueryRow("SELECT coalesce(max(seq),0) FROM messages").Scan(&latest); err != nil {
 			return Channel{}, internal(err)

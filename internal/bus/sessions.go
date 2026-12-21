@@ -864,7 +864,12 @@ type execQuerier interface {
 // live or remembered one (#116). The exact name already existing is allowed:
 // that is a re-register.
 func refuseLookalikeName(q execQuerier, name string) error {
-	rows, err := q.Query("SELECT sender FROM sessions UNION SELECT sender FROM subscriptions")
+	return refuseLookalike(q, "SELECT sender FROM sessions UNION SELECT sender FROM subscriptions", name)
+}
+
+// refuseLookalike scans the single-column names the query returns.
+func refuseLookalike(q execQuerier, query, name string) error {
+	rows, err := q.Query(query)
 	if err != nil {
 		return internal(err)
 	}

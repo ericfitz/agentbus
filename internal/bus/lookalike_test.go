@@ -84,3 +84,37 @@ func TestRegisterRefusesLookalikeName(t *testing.T) {
 		}
 	})
 }
+
+func TestChannelRefusesLookalike(t *testing.T) {
+	b := newTestBus(t)
+	if _, err := b.RegisterWithClient("as", "", "ctx", true, false, "claude-code", "2.0"); err != nil {
+		t.Fatal(err)
+	}
+	refused := func(err error) {
+		t.Helper()
+		var e *Error
+		if !errors.As(err, &e) || e.Code != "validation" || !strings.Contains(e.Message, `looks like existing "general"`) {
+			t.Fatalf("err = %v, want looks like existing \"general\"", err)
+		}
+	}
+	_, err := b.CreateChannel("as", "gener\u0430l", "ordinary")
+	refused(err)
+	refused(b.EnsureChannel("General", "ordinary"))
+	for _, n := range []string{"proj-foo-bar", "proj-foo.bar"} {
+		if _, err := b.CreateChannel("as", n, "ordinary"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// A pre-existing colliding pair keeps working.
+	mustExec(t, b.sqldb, "INSERT INTO channels(name,kind,created_seq,evicted_before_seq,created_at) VALUES('General','ordinary',0,0,1)")
+	if err := b.EnsureChannel("General", "ordinary"); err != nil {
+		t.Fatal(err)
+	}
+	// ensureDefaults is not checked: general is recreated beside a lookalike.
+	mustExec(t, b.sqldb, "DELETE FROM channels WHERE name IN ('general','General')")
+	mustExec(t, b.sqldb, "INSERT INTO channels(name,kind,created_seq,evicted_before_seq,created_at) VALUES('Genera\u217c','ordinary',0,0,1)")
+	o := openOther(t, b)
+	if k, err := o.ChannelKind("general"); err != nil || k != "ordinary" {
+		t.Fatalf("general kind=%q err=%v", k, err)
+	}
+}

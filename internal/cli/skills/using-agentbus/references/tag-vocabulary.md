@@ -11,7 +11,7 @@ A repository adds tags by listing them under `tags` in
 that are not valid tags come back in `ignored_tags` for you to fix.
 
 - Activity: `deployment` `release` `migration` `ci` `rollback` `infra`
-- Lifecycle: `started` `succeeded` `failed`
+- Lifecycle (the start and end of a deployment, release or migration): `started` `succeeded` `failed`
 - Attention: `blocked` `needs-human` `breaking`
 - Change: `change` with `area:api-schema` `area:db-schema` `area:config`
   `area:dependency`

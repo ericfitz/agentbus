@@ -214,3 +214,26 @@ func TestDefaultTagsMatchVocabularyFile(t *testing.T) {
 		t.Fatalf("vocabulary file has %d tags, DefaultTags %d; they must match:\nfile: %v\ndefault: %v", len(want), len(got), want, got)
 	}
 }
+
+// TestPostingRulesText pins #106's posting rules and that the old guidance is gone.
+func TestPostingRulesText(t *testing.T) {
+	skill := normWS(skillText())
+	for _, want := range []string{
+		"## Posting rules", "### Project rules and channel settings",
+		"`<object>: <outcome or ask>`", "`rules_file`", "`ignored_rules`", "`warnings`", "`required_tags`",
+		"A lock is a lease, never a chat thread", "never relax the secrets rule",
+	} {
+		if !strings.Contains(skill, want) {
+			t.Errorf("skill missing %q", want)
+		}
+	}
+	for _, bad := range []string{
+		"Post once per state change", "win where they differ",
+		"Starting a task that touches shared surfaces", "Started/finished on trivial tasks",
+		"as well as `general/<repo>`",
+	} {
+		if strings.Contains(normWS(protocol), bad) || strings.Contains(skill, bad) {
+			t.Errorf("old guidance %q still present", bad)
+		}
+	}
+}

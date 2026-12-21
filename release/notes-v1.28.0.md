@@ -10,6 +10,10 @@ wait` and MCP server on the machine. To roll back, delete the two keys.
 `agentbus install` also adds the Notification hook to Claude Code's
 settings.json.
 
+A pre-1.28 binary also refuses a config that holds `channels` or `agents`.
+Nothing writes them; add them by hand only after every agentbus process on
+the machine runs 1.28.
+
 Restart every agent session after upgrading. A 1.27.0 MCP server that is
 still running never stamps `last_call`, enforces nothing new (subject,
 `result` and tags), and drops a task's `result` when it rewrites the task
@@ -58,6 +62,18 @@ as a new message instead of replayed.
   identity for today, yesterday and the daily average over the retention
   window, with each row's top three tags, plus lease waits and the live lease
   queue (#108).
+- Posting rules and project rules (#106): the protocol and the using-agentbus
+  skill carry the generic posting rules (post only requests, ready for
+  review, landed, blocked, verdicts, decisions and changes others depend on,
+  plus the start and end of a deployment, release or migration; task claims
+  and completions stay in the task list; a DM is never a copy of a channel
+  post). `.local/agentbus.json` takes `rules_file`, a file inside the
+  repository whose text (at most 8 KiB) `register` returns in `rules`, or
+  why not in `ignored_rules`. The config gains `channels` and `agents`:
+  per-channel and per-agent send rules (extra allowed tags, `body_max_lines`,
+  `required_tags`), each `warn` (the default) or `reject` (`enforcement`); a
+  chat send that breaks one returns `warnings` or fails, and memories are
+  exempt.
 - `agentbus install` updates the matcher of a hook it already installed, so a
   later matcher change reaches existing installs, and a config file it
   creates is mode 0600 (#111).

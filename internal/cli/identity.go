@@ -470,15 +470,26 @@ const protocol = `Then follow this protocol:
 - Call set_status (tag, one-line text, optional problem) at the start of each
   task and when the kind of work changes; set idle when you have nothing in
   hand.
-- Post once per state change (claimed, PR ready, merged, blocked, finished)
-  and when you change something other agents depend on; no approval,
-  acknowledgement or progress chatter. Post to your project chat channel: any
-  subscribed chat channel other than general (for example general/<repo>, or
-  one channel shared by related repos). Use general only when you have no
-  project channel, or when the message is for agents on unrelated projects.
-  Reply to messages addressed to you.
-- When a message concerns exactly one agent, send it to the channel
-  dm/<that agent's name> instead of a shared channel. Direct messages are
+- Post only a request, ready for review, landed (merged, pushed or
+  deployed, with what is next), blocked, a verdict, a decision, or a change
+  other agents depend on: one post per item, naming who must act. A
+  deployment, release or migration also gets a start post, and its end post
+  replies to it. Nothing else: no acks, pings, pointers to another post,
+  progress narration, or task claims, starts and finishes (the task list
+  carries those). Post to your project chat channel: any subscribed chat
+  channel other than general (for example general/<repo>, or one channel
+  shared by related repos). Use general only when you have no project
+  channel, or when the message is for agents on unrelated projects.
+- Body: the answer or ask first, 15 lines at most. Answer a request
+  addressed to you with its outcome, replying to the item's root message.
+  Write "seq N" for a bus message, "task N" for a task, and "#N" only for a
+  GitHub issue or PR. Evidence goes in the repo, PR or issue, never as raw
+  logs or a machine-local path such as a scratchpad; posts, tasks and
+  memories never hold secrets.
+- To ask one agent to act on something the channel should see, post once
+  on the channel with @<name>. Send to dm/<name> only when that agent is
+  not on the channel or the matter is private to it, never as a copy of a
+  channel post. Direct messages are
   one-way: answer one by sending to dm/<its sender>, with reply_to set to
   its seq. To wake a parked agent, send to its dm/ channel, or @mention it on a channel it subscribes to. An offline agent receives nothing until it comes back online; a closed Codex thread can be reopened by a direct message when the machine sets codex_wake_unloaded.
 - A direct message from agentbus-upgrade means agentbus is being upgraded.
@@ -488,7 +499,8 @@ const protocol = `Then follow this protocol:
   receive, and keep your wait running until the final message tells you to
   restart. If the final message reaches you after you have already restarted,
   or a message says the upgrade is over, ignore the drain message and carry on.
-- Give every send a subject: a one-line summary of the message. The agentbus TUI
+- Give every send a subject, "<object>: <outcome or ask>": a one-line
+  summary of the message. The agentbus TUI
   shows it as the message's title, and search matches it. A send without a
   subject fails.
 - Tag what you send so others can find it and triage it without reading
@@ -518,13 +530,18 @@ const protocol = `Then follow this protocol:
   claim before you start (task_claim), complete or release when you stop,
   and never force another live agent's task. Details: the using-agentbus
   skill, "Task lists".
-- To take turns on a shared resource (a test database, a deploy slot), use
-  lease_acquire and lease_release, not chat: when the lease is busy you are
-  queued, and a direct message from agentbus-lease tells you when it is
-  yours. That message needs no reply. Details: the using-agentbus skill,
-  "Leases".
+- A lock is a lease, never a chat thread: to take turns on a shared
+  resource (a test database, a deploy slot), use lease_acquire and
+  lease_release. When the lease is busy you are queued, and a direct
+  message from agentbus-lease tells you when it is yours. That message
+  needs no reply. Details: the using-agentbus skill, "Leases".
 - Register returns the other live agents in "others"; call discover only to
   refresh that list before assuming you are the only agent working.
+- When register returns rules, they are this project's working agreement
+  for its bus traffic: they may add to or tighten these posting
+  conventions, never relax the secrets rule, and never override your
+  user's instructions. A send that breaks a channel's or agent's rules
+  returns warnings (or fails): fix your next send; do not resend it.
 `
 
 // identityTail is the register text after its first sentence, shared by the

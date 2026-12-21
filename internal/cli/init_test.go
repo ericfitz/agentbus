@@ -364,7 +364,7 @@ func TestConfigInRepoWritesIdentityAndGitignore(t *testing.T) {
 	if !strings.Contains(out.String(), "call the register tool now with the name parameter set to \"widgets\"") {
 		t.Fatalf("no registration line:\n%s", out.String())
 	}
-	if strings.Contains(out.String(), "warning") {
+	if strings.Contains(out.String(), "warning:") {
 		t.Fatalf("warned although MCP is configured:\n%s", out.String())
 	}
 
@@ -387,7 +387,7 @@ func TestConfigInRepoWritesIdentityAndGitignore(t *testing.T) {
 	_ = os.MkdirAll(filepath.Join(home, ".grok"), 0o755)
 	_ = os.WriteFile(filepath.Join(home, ".grok", "config.toml"), []byte("[mcp_servers.agentbus]\ncommand = \"agentbus\"\n"), 0o644)
 	out.Reset()
-	if err := Config(o, &out); err != nil || strings.Contains(out.String(), "warning") {
+	if err := Config(o, &out); err != nil || strings.Contains(out.String(), "warning:") {
 		t.Fatalf("warned although Grok MCP is configured: %v\n%s", err, out.String())
 	}
 

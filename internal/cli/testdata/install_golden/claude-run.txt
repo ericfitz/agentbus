@@ -14,9 +14,9 @@ claude mcp add -s user agentbus -- agentbus mcp
 --- files
 .claude.json 695cad175cf0
 .claude/settings.json cad1fa6ec5b7
-.claude/skills/using-agentbus/SKILL.md e51d65dc8984
+.claude/skills/using-agentbus/SKILL.md 6858c693d4ef
 .claude/skills/using-agentbus/references/codex.md 3ad7ce114387
-.claude/skills/using-agentbus/references/tag-vocabulary.md 4d4825c45893
+.claude/skills/using-agentbus/references/tag-vocabulary.md 47df91c9e459
 .claude/skills/using-agentbus/references/task-example.md 350bd721cc0c
 .claude/skills/using-agentbus/references/upgrades.md 83adf11585d6
 .config/agentbus/config.json 4839efa75607

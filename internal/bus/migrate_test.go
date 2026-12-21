@@ -2159,14 +2159,59 @@ func TestMigrate18To19AddsLastCall(t *testing.T) {
 	for pass := 1; pass <= 2; pass++ {
 		b := reopenQuiet(t, cfg)
 		uv, floor := userVersionAndFloor(t, b.sqldb)
-		if uv != 19 || floor != 18 {
-			t.Fatalf("pass %d: user_version=%d floor=%d, want 19 and 18", pass, uv, floor)
+		if uv != schemaVersion || floor != 18 {
+			t.Fatalf("pass %d: user_version=%d floor=%d, want schemaVersion and 18", pass, uv, floor)
 		}
 		if n := countRows(t, b, "SELECT count(*) FROM sessions WHERE sender='Old' AND last_call=0"); n != 1 {
 			t.Fatalf("pass %d: Old row lacks last_call=0", pass)
 		}
 		mustExec(t, b.sqldb, "INSERT OR REPLACE INTO sessions(sender,context,owner,heartbeat,registered_at) VALUES('Old18','c','o',5,5)")
 		mustExec(t, b.sqldb, "UPDATE sessions SET heartbeat=6 WHERE owner='o'")
+		_ = b.Close()
+	}
+}
+
+// shapeV19 opens a fresh database, drops the lease tables schema 20 added,
+// applies stmts, stamps it 19 and closes (the floor stays 18).
+func shapeV19(t *testing.T, stmts ...string) config.Config {
+	t.Helper()
+	cfg := config.Default()
+	cfg.DataDirectory = t.TempDir()
+	cfg.Path = filepath.Join(cfg.DataDirectory, "config.json")
+	b, err := Open(cfg, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, s := range append(append([]string{"DROP TABLE resource_lease_waiters", "DROP TABLE resource_leases"}, stmts...), "PRAGMA user_version = 19") {
+		if _, err := b.db.Exec(s); err != nil {
+			t.Fatalf("%s: %v", s, err)
+		}
+	}
+	if err := b.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return cfg
+}
+
+// TestMigrate19To20AddsLeaseTables: the tables arrive, a second open is a
+// no-op that keeps rows, and the floor stays 18.
+func TestMigrate19To20AddsLeaseTables(t *testing.T) {
+	cfg := shapeV19(t)
+	for pass := 1; pass <= 2; pass++ {
+		b := reopenQuiet(t, cfg)
+		uv, floor := userVersionAndFloor(t, b.sqldb)
+		if uv != 20 || floor != 18 {
+			t.Fatalf("pass %d: user_version=%d floor=%d, want 20 and 18", pass, uv, floor)
+		}
+		if n := countRows(t, b, "SELECT count(*) FROM sqlite_master WHERE name IN ('resource_leases','resource_lease_waiters')"); n != 2 {
+			t.Fatalf("pass %d: %d lease tables, want 2", pass, n)
+		}
+		if pass == 1 {
+			mustExec(t, b.sqldb, "INSERT INTO resource_leases(name,holder,granted_at,expires_at) VALUES('r/db','Sam',1,2)")
+			mustExec(t, b.sqldb, "INSERT INTO resource_lease_waiters(name,waiter,queued_at,ttl_ms) VALUES('r/db','Kim',1,900000)")
+		} else if countRows(t, b, "SELECT count(*) FROM resource_leases") != 1 || countRows(t, b, "SELECT count(*) FROM resource_lease_waiters") != 1 {
+			t.Fatalf("pass %d: rows lost", pass)
+		}
 		_ = b.Close()
 	}
 }

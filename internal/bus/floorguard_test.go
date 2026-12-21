@@ -100,8 +100,8 @@ func TestFloorGuardAllowsFinalAndNone(t *testing.T) {
 			if err := openClose(t, cfg); err != nil {
 				t.Fatal(err)
 			}
-			if uv, floor := userVersionAndFloor(t, db); uv != 19 || floor != 18 {
-				t.Fatalf("user_version=%d floor=%d, want 19 and 18", uv, floor)
+			if uv, floor := userVersionAndFloor(t, db); uv != schemaVersion || floor != 18 {
+				t.Fatalf("user_version=%d floor=%d, want schemaVersion and 18", uv, floor)
 			}
 		})
 	}
@@ -114,8 +114,8 @@ func TestFloorGuardLiftsAtDeadline(t *testing.T) {
 	if err := openClose(t, cfg); err != nil {
 		t.Fatal(err)
 	}
-	if uv, floor := userVersionAndFloor(t, db); uv != 19 || floor != 18 {
-		t.Fatalf("user_version=%d floor=%d, want 19 and 18", uv, floor)
+	if uv, floor := userVersionAndFloor(t, db); uv != schemaVersion || floor != 18 {
+		t.Fatalf("user_version=%d floor=%d, want schemaVersion and 18", uv, floor)
 	}
 }
 
@@ -126,21 +126,21 @@ func TestFloorGuardIgnoresMigrationThatKeepsFloor(t *testing.T) {
 	if err := openClose(t, cfg); err != nil {
 		t.Fatal(err)
 	}
-	if uv, floor := userVersionAndFloor(t, db); uv != 19 || floor != 18 {
-		t.Fatalf("user_version=%d floor=%d, want 19 and 18", uv, floor)
+	if uv, floor := userVersionAndFloor(t, db); uv != schemaVersion || floor != 18 {
+		t.Fatalf("user_version=%d floor=%d, want schemaVersion and 18", uv, floor)
 	}
 }
 
 func TestFloorGuardCoversUpsertWithoutMigration(t *testing.T) {
 	cfg := drainingAtFloor17(t)
 	db := rawDB(t, cfg)
-	setFloorState(t, db, 19, 17)
+	setFloorState(t, db, schemaVersion, 17)
 	err := openClose(t, cfg)
 	if !errors.Is(err, ErrUpgradeDraining) {
 		t.Fatalf("Open = %v, want ErrUpgradeDraining", err)
 	}
-	if uv, floor := userVersionAndFloor(t, db); uv != 19 || floor != 17 {
-		t.Fatalf("user_version=%d floor=%d, want 19 and 17 (floor not raised)", uv, floor)
+	if uv, floor := userVersionAndFloor(t, db); uv != schemaVersion || floor != 17 {
+		t.Fatalf("user_version=%d floor=%d, want schemaVersion and 17 (floor not raised)", uv, floor)
 	}
 }
 
@@ -150,12 +150,12 @@ func TestOpenRaisesFloorOnSchema18Floor17(t *testing.T) {
 	cfg := drainingAtFloor17(t)
 	db := rawDB(t, cfg)
 	mustExec(t, db, "UPDATE upgrade_drain SET phase='none' WHERE id=1")
-	setFloorState(t, db, 19, 17)
+	setFloorState(t, db, schemaVersion, 17)
 	if err := openClose(t, cfg); err != nil {
 		t.Fatal(err)
 	}
-	if uv, floor := userVersionAndFloor(t, db); uv != 19 || floor != 18 {
-		t.Fatalf("user_version=%d floor=%d, want 19 and 18", uv, floor)
+	if uv, floor := userVersionAndFloor(t, db); uv != schemaVersion || floor != 18 {
+		t.Fatalf("user_version=%d floor=%d, want schemaVersion and 18", uv, floor)
 	}
 }
 
@@ -222,7 +222,7 @@ func TestFloorGuardNoDrainTable(t *testing.T) {
 	if err := openClose(t, cfg); err != nil {
 		t.Fatal(err)
 	}
-	if uv, floor := userVersionAndFloor(t, db); uv != 19 || floor != 18 {
-		t.Fatalf("user_version=%d floor=%d, want 19 and 18", uv, floor)
+	if uv, floor := userVersionAndFloor(t, db); uv != schemaVersion || floor != 18 {
+		t.Fatalf("user_version=%d floor=%d, want schemaVersion and 18", uv, floor)
 	}
 }

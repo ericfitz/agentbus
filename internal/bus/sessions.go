@@ -259,8 +259,8 @@ func (b *Bus) RegisterSession(o RegisterOptions) (Registration, error) {
 	if err := validateContext(context); err != nil {
 		return Registration{}, err
 	}
-	if name == CoordinatorName || parent == CoordinatorName || strings.HasPrefix(parent, CoordinatorName+"/") {
-		return Registration{}, errf("validation", false, "the name %q is reserved for the agentbus upgrade coordinator", CoordinatorName)
+	if reservedName(name) || reservedName(parent) {
+		return Registration{}, errf("validation", false, "the name %q is reserved for agentbus", name)
 	}
 	keyed := parent == "" && o.SessionKey != ""
 	if keyed && !ValidSessionKey(o.SessionKey) {
@@ -1033,4 +1033,12 @@ func (b *Bus) Discover(as string) ([]Session, error) {
 		return nil, err
 	}
 	return trimToBytes(sessions, sessionBytes, min(b.cfg.ResultDefaultKiB*1024, trimHardCeilingBytes)), nil
+}
+
+// reservedName reports whether the part of s before its first "/" is a name
+// agentbus keeps for itself, compared trimmed and case-folded.
+func reservedName(s string) bool {
+	head, _, _ := strings.Cut(s, "/")
+	head = strings.TrimSpace(head)
+	return strings.EqualFold(head, CoordinatorName) || strings.EqualFold(head, LeaseSenderName)
 }

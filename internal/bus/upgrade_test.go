@@ -639,6 +639,10 @@ func TestCoordinatorNameReserved(t *testing.T) {
 		{Name: CoordinatorName, Context: "c"},
 		{Name: "x", Parent: CoordinatorName, Context: "c"},
 		{Name: "x", Parent: CoordinatorName + "/x", Context: "c"},
+		{Name: LeaseSenderName, Context: "c"},
+		{Name: "x", Parent: LeaseSenderName, Context: "c"},
+		{Name: "Agentbus-Lease", Context: "c"},
+		{Name: " agentbus-lease ", Context: "c"},
 	} {
 		_, err := b.RegisterSession(o)
 		if err == nil || !strings.Contains(err.Error(), "reserved") {

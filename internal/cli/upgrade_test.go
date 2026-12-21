@@ -604,8 +604,8 @@ func TestUpgradeControlDrainMovedFallsBack(t *testing.T) {
 	if !strings.Contains(out.String(), "already final; nothing to force") {
 		t.Errorf("output %q", out.String())
 	}
-	if uv := scalarInt(t, cfg, "PRAGMA user_version"); uv != 19 {
-		t.Errorf("user_version = %d, want 19 (the ordinary path ran)", uv)
+	if uv := scalarInt(t, cfg, "PRAGMA user_version"); uv != 20 {
+		t.Errorf("user_version = %d, want 20 (the ordinary path ran)", uv)
 	}
 
 	cfg = drainingAtFloor16(t, nil)
@@ -622,8 +622,8 @@ func TestUpgradeControlDrainMovedFallsBack(t *testing.T) {
 		!strings.Contains(out.String(), "Sam") {
 		t.Errorf("status output %q: want the ordinary final view that lists Sam", out.String())
 	}
-	if uv := scalarInt(t, cfg, "PRAGMA user_version"); uv != 19 {
-		t.Errorf("user_version = %d, want 19", uv)
+	if uv := scalarInt(t, cfg, "PRAGMA user_version"); uv != 20 {
+		t.Errorf("user_version = %d, want 20", uv)
 	}
 }
 
@@ -644,8 +644,8 @@ func TestUpgradeForceTwiceUnderFloorGuard(t *testing.T) {
 		if err != nil || !strings.Contains(out, "already final; nothing to force") {
 			t.Fatalf("second force: out %q err %v", out, err)
 		}
-		if uv := scalarInt(t, cfg, "PRAGMA user_version"); uv != 19 {
-			t.Errorf("user_version after the second force = %d, want 19", uv)
+		if uv := scalarInt(t, cfg, "PRAGMA user_version"); uv != 20 {
+			t.Errorf("user_version after the second force = %d, want 20", uv)
 		}
 	})
 	t.Run("no live participant", func(t *testing.T) {
@@ -682,7 +682,7 @@ func TestUpgradeControlDrainMovesBetweenStatusAndForce(t *testing.T) {
 	if strings.Contains(out.String(), "brought forward") {
 		t.Errorf("Force wrote despite the move: %q", out.String())
 	}
-	if uv := scalarInt(t, cfg, "PRAGMA user_version"); uv != 19 {
-		t.Errorf("user_version = %d, want 19 (the ordinary path ran)", uv)
+	if uv := scalarInt(t, cfg, "PRAGMA user_version"); uv != 20 {
+		t.Errorf("user_version = %d, want 20 (the ordinary path ran)", uv)
 	}
 }

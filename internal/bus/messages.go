@@ -124,6 +124,9 @@ func validateSendShape(as string, in SendInput) error {
 	if owner, ok := dmOwner(in.Channel); ok && owner == as {
 		return errf("validation", false, "cannot send a direct message to yourself; %s is your own inbox", in.Channel)
 	}
+	if in.Type == LeaseGrantedType || in.Type == LeaseLostType {
+		return errf("validation", false, "type %q is reserved for agentbus", in.Type)
+	}
 	return nil
 }
 

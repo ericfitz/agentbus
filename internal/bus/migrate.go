@@ -51,6 +51,8 @@ var migrations = map[int]func(tx *sql.Tx) error{
 	17: raiseFloor,
 	// sessions.last_call (#109); additive, the floor stays 18
 	18: addSessionLastCall,
+	// resource_leases, resource_lease_waiters (#107, ADR 0041); additive, the floor stays 18
+	19: addTables,
 }
 
 // addTables is the step for a version that only adds tables: the schema DDL

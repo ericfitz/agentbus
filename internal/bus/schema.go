@@ -2,7 +2,7 @@ package bus
 
 import "strconv"
 
-const schemaVersion = 19
+const schemaVersion = 20
 
 // minCompatibleSchema is the lowest schema version whose binaries may keep
 // using the database. The drain tables raised it to 17: a schema 16 process
@@ -10,7 +10,8 @@ const schemaVersion = 19
 // codex_wake_targets table and the codex-wake lease row, ADR 0039) raised it
 // to 18 (#78): a schema 17 build has no drain cap on a floor-guard refusal, so
 // it is restarted with the upgrade. Schema 19 (sessions.last_call, #109) only
-// adds a column that schema 18 processes ignore, so the floor stays 18.
+// adds a column that schema 18 processes ignore, so the floor stays 18. Schema 20 (resource lease tables, #107) only adds
+// tables that schema 18 and 19 processes ignore, so the floor stays 18.
 const minCompatibleSchema = 18
 
 // upgradeDDL holds the coordinated-upgrade drain state: one row for the drain
@@ -261,7 +262,7 @@ CREATE TABLE IF NOT EXISTS leases (
   last_tick_at INTEGER NOT NULL DEFAULT 0
 );
 INSERT OR IGNORE INTO leases(name, owner, expires_at) VALUES ('maintenance', '', 0);
-` + codexWakeDDL + `
+` + codexWakeDDL + resourceLeaseDDL + `
 CREATE TABLE IF NOT EXISTS meta (
   key TEXT PRIMARY KEY,
   value INTEGER NOT NULL
@@ -283,6 +284,26 @@ CREATE TABLE IF NOT EXISTS statuses (
 );
 ` + memoryAccessDDL + `
 ` + sessionKeyDDL + upgradeDDL + `
+`
+
+// resourceLeaseDDL holds the schema 20 additions: the agent-facing resource
+// lease and its queue (#107, ADR 0041). Times are Unix ms. Shared by schema
+// and the 19 -> 20 migration; every statement is idempotent.
+const resourceLeaseDDL = `
+CREATE TABLE IF NOT EXISTS resource_leases (
+  name TEXT PRIMARY KEY,
+  holder TEXT NOT NULL,
+  granted_at INTEGER NOT NULL,
+  expires_at INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS resource_lease_waiters (
+  id INTEGER PRIMARY KEY,
+  name TEXT NOT NULL,
+  waiter TEXT NOT NULL,
+  queued_at INTEGER NOT NULL,
+  ttl_ms INTEGER NOT NULL,
+  UNIQUE (name, waiter)
+);
 `
 
 // codexWakeDDL holds the schema 18 additions: one row per Codex identity for

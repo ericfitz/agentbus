@@ -171,7 +171,7 @@ func (m *Model) cursorMemory() (bus.Message, bool) {
 func memTitle(x bus.Message) string {
 	t := x.Subject
 	if t == "" {
-		t = strings.SplitN(x.Content, "\n", 2)[0]
+		t = strings.SplitN(safeText(x.Content), "\n", 2)[0]
 	}
 	return cut(t, 40, "…")
 }

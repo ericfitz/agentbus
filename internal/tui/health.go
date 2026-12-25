@@ -144,7 +144,7 @@ func (m Model) healthLines() []string {
 		// URL) is one long word and must still be broken.
 		wrap := func(head, text string) {
 			p("  %s\n", warn.Render(head))
-			for _, l := range strings.Split(ansi.Wrap(text, max(m.width-12, 30), " "), "\n") {
+			for _, l := range strings.Split(ansi.Wrap(safeText(text), max(m.width-12, 30), " "), "\n") {
 				p("    %s\n", warn.Render(l))
 			}
 		}

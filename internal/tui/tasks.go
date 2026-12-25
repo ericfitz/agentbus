@@ -614,10 +614,10 @@ func (m *Model) renderTaskBlock(t bus.TaskSummary, byID map[int64]bus.TaskSummar
 	} else {
 		var lines []string
 		if detail.Description != "" {
-			lines = append(lines, detail.Description)
+			lines = append(lines, safeText(detail.Description))
 		}
 		if detail.Result != "" {
-			lines = append(lines, "result: "+detail.Result)
+			lines = append(lines, "result: "+safeText(detail.Result))
 		}
 		for _, bid := range detail.BlockedBy {
 			subj := "#" + itoa(bid)
@@ -638,7 +638,7 @@ func (m *Model) renderTaskBlock(t bus.TaskSummary, byID map[int64]bus.TaskSummar
 		}
 		sort.Strings(keys)
 		for _, k := range keys {
-			lines = append(lines, dim.Render(k+": "+detail.Metadata[k]))
+			lines = append(lines, dim.Render(safeText(k+": "+detail.Metadata[k])))
 		}
 		lines = append(lines, dim.Render("updated by "+senderName(detail.UpdatedBy)+" · "+stamp(detail.UpdatedAt)))
 		content = strings.Join(lines, "\n")

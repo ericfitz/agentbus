@@ -1640,16 +1640,17 @@ func (m *Model) showHint(s string) tea.Cmd {
 	return cmd
 }
 
-// errText renders a bus error as "code: message" and anything else as-is.
+// errText renders a bus error as "code: message" and anything else as-is,
+// made safe to draw: a message may quote agent text.
 func errText(err error) string {
 	var be *bus.Error
 	if errors.As(err, &be) {
 		if be.Retryable {
-			return fmt.Sprintf("%s: %s · retryable", be.Code, be.Message)
+			return fmt.Sprintf("%s: %s · retryable", be.Code, safeText(be.Message))
 		}
-		return be.Code + ": " + be.Message
+		return be.Code + ": " + safeText(be.Message)
 	}
-	return err.Error()
+	return safeText(err.Error())
 }
 
 // layout sizes the stream viewport and compose line against the rails

@@ -223,7 +223,7 @@ func (m Model) viewSearch() string {
 		}
 		first := hit.Subject
 		if first == "" {
-			first = strings.SplitN(hit.Content, "\n", 2)[0]
+			first = strings.SplitN(safeText(hit.Content), "\n", 2)[0]
 		}
 		marks := ""
 		if hit.Pruned {

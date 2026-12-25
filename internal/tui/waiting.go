@@ -131,7 +131,7 @@ func (m Model) waitingLines() (lines []string, lo, end int) {
 	s := m.waiting
 	switch {
 	case s.err != nil:
-		add(th.Style(th.Warn).Render("unavailable: " + strings.ReplaceAll(s.err.Error(), "\n", "; ")))
+		add(th.Style(th.Warn).Render("unavailable: " + strings.ReplaceAll(safeText(s.err.Error()), "\n", "; ")))
 	case !s.loaded:
 		add(dim.Render("loading…"))
 	case len(s.tasks) == 0:
@@ -154,7 +154,7 @@ func (m Model) waitingLines() (lines []string, lo, end int) {
 			continue
 		}
 		if s.open {
-			desc := t.Description
+			desc := safeText(t.Description)
 			if desc == "" {
 				desc = dim.Render("no description")
 			}

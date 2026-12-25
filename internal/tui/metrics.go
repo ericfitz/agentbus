@@ -71,7 +71,7 @@ func (m Model) metricsLines() []string {
 	var out []string
 	add := func(s string) { out = append(out, cut(s, w-4, "…")) }
 	if err := m.metrics.err; err != nil {
-		add(warn.Render("unavailable: " + strings.ReplaceAll(err.Error(), "\n", "; ")))
+		add(warn.Render("unavailable: " + strings.ReplaceAll(safeText(err.Error()), "\n", "; ")))
 	}
 	add(dim.Render("traffic · last " + bus.ShortAge(time.Duration(hours)*time.Hour)))
 	table := func(rows []bus.TrafficRow, head string) {

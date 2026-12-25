@@ -213,6 +213,19 @@ func cut(s string, w int, tail string) string {
 	return b.String()
 }
 
+// safeText makes agent-written multi-line text safe to draw: every rune
+// bus.UnsafeLineRune refuses is dropped but newline and tab (the zero-width
+// joiner of emoji sequences is not one of them), and invalid UTF-8 becomes
+// U+FFFD. Apply it before any styling; stored text is not changed.
+func safeText(s string) string {
+	return strings.Map(func(r rune) rune {
+		if r != '\n' && r != '\t' && bus.UnsafeLineRune(r) {
+			return -1
+		}
+		return r
+	}, s)
+}
+
 // rowLine is a collapsed row's one text line: the subject, else the
 // content's first line, cut to avail columns with an ellipsis. hasBody
 // reports whether the content holds anything that line doesn't show: any
@@ -221,7 +234,7 @@ func rowLine(x bus.Message, avail int) (line string, hasBody bool) {
 	if x.Subject != "" {
 		return ansi.Truncate(x.Subject, avail, "…"), x.Content != ""
 	}
-	first, rest, _ := strings.Cut(x.Content, "\n")
+	first, rest, _ := strings.Cut(safeText(x.Content), "\n")
 	line = ansi.Truncate(first, avail, "…")
 	return line, rest != "" || line != first
 }
@@ -930,9 +943,9 @@ func (m *Model) renderStream() string {
 		text, hasBody := rowLine(x, avail)
 		bodyOpen := hasBody && m.bodyOpen[x.Seq]
 		if bodyOpen {
-			text = x.Content
+			text = safeText(x.Content)
 			if x.Subject != "" {
-				text = x.Subject + "\n" + x.Content
+				text = x.Subject + "\n" + text
 			}
 		}
 		// The tree prefix (indent plus expand/collapse marker) is applied
@@ -995,7 +1008,7 @@ var (
 func (m Model) renderReplyBanner() string {
 	th := m.theme
 	r := m.replyTo
-	quote := strings.SplitN(r.Content, "\n", 2)[0]
+	quote := strings.SplitN(safeText(r.Content), "\n", 2)[0]
 	if rs := []rune(quote); len(rs) > 40 {
 		quote = string(rs[:40]) + "…"
 	}

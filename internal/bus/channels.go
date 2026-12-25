@@ -160,7 +160,11 @@ func (b *Bus) insertChannelIfMissing(q execQuerier, name, kind string) error {
 // refuseLookalikeChannel refuses a new channel name that looks like an
 // existing one (#116); the exact name existing is allowed.
 func refuseLookalikeChannel(q execQuerier, name string) error {
-	return refuseLookalike(q, "SELECT name FROM channels", name)
+	clash, err := lookalikeOf(q, name, "SELECT name FROM channels")
+	if err != nil || clash == "" {
+		return err
+	}
+	return lookalikeRefusal(name, clash)
 }
 
 func (b *Bus) CreateChannel(as, name, kind string) (Channel, error) {

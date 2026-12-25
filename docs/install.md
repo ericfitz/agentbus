@@ -626,8 +626,13 @@ a wide setting; what is drawn is clamped to the terminal.
 
 `tui_name` (default: your OS user name) is the identity `agentbus tui`
 registers under; `agentbus tui --as <name>` overrides it for one run. It
-follows the same rule as agent names: 1-128 bytes, no `/`, no control
-characters.
+follows the same rules as agent names: 1-128 bytes, no `/`, no control
+characters, not one that looks like the reserved `agentbus-upgrade` or
+`agentbus-lease`, and, when it is new, not one that looks like an existing
+name. Lookalikes differ only in letter case, in characters that read alike
+(`l`, `i` and `1`; a Cyrillic letter for a Latin one) or in blanks. An offline
+name keeps its lookalikes out for 14 days after it was last active. A new
+channel name that looks like an existing channel's is refused too.
 
 Keep `receive_max_wait_seconds` below your harness's MCP tool call timeout:
 Claude Code's default is 300 seconds (the `MCP_TOOL_TIMEOUT` environment

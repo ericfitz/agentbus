@@ -237,6 +237,17 @@ func applyPersistent(b *bus.Bus, cwd string, reg *bus.Registration) {
 			reg.SubscribeFailed[c] = "rejected by " + f.Path
 		}
 	}
+	subscribeFailed := func(c string, err error) {
+		if reg.SubscribeFailed == nil {
+			reg.SubscribeFailed = map[string]string{}
+		}
+		var be *bus.Error
+		if errors.As(err, &be) {
+			reg.SubscribeFailed[c] = be.Message
+		} else {
+			reg.SubscribeFailed[c] = err.Error()
+		}
+	}
 	for _, c := range channels {
 		// Task lists are no longer subscribed by default (ADR 0013): a
 		// leftover "tasks" or "tasks/..." entry, left by an older version or a
@@ -251,7 +262,10 @@ func applyPersistent(b *bus.Bus, cwd string, reg *bus.Registration) {
 		// tick reaped while empty and unsubscribed comes back here rather
 		// than failing until someone reruns agentbus config.
 		if _, ok := bus.PrefixKind(c); ok {
-			_ = b.EnsureChannel(c, "")
+			if err := b.EnsureChannel(c, ""); err != nil {
+				subscribeFailed(c, err)
+				continue
+			}
 		}
 		// Memory channels are searched, not pushed (ADR 0008, 0025): report
 		// them. Subscriptions an earlier version left behind were dropped
@@ -261,15 +275,7 @@ func applyPersistent(b *bus.Bus, cwd string, reg *bus.Registration) {
 			continue
 		}
 		if err := b.Subscribe(reg.Sender, c, "now"); err != nil {
-			if reg.SubscribeFailed == nil {
-				reg.SubscribeFailed = map[string]string{}
-			}
-			var be *bus.Error
-			if errors.As(err, &be) {
-				reg.SubscribeFailed[c] = be.Message
-			} else {
-				reg.SubscribeFailed[c] = err.Error()
-			}
+			subscribeFailed(c, err)
 			continue
 		}
 		reg.Subscribed = append(reg.Subscribed, c)

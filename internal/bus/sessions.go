@@ -559,6 +559,16 @@ func (b *Bus) registerKeyless(tx *sql.Tx, o RegisterOptions, now, regAt int64) (
 		var owner string
 		err := tx.QueryRow("SELECT owner FROM sessions WHERE sender=?", display).Scan(&owner)
 		if errors.Is(err, sql.ErrNoRows) {
+			if n > 2 { // a suffixed name that looks like another's is taken too
+				clash, err := lookalikeName(tx, display, now)
+				if err != nil {
+					return "", false, nil, err
+				}
+				if clash != "" {
+					display = fmt.Sprintf("%s%s%d", base, sep, n)
+					continue
+				}
+			}
 			break
 		}
 		if err != nil {
@@ -605,7 +615,7 @@ func (b *Bus) registerKeyless(tx *sql.Tx, o RegisterOptions, now, regAt int64) (
 				return "", false, nil, internal(err)
 			}
 		}
-	} else if err := refuseLookalikeName(tx, display); err != nil {
+	} else if err := b.refuseLookalikeName(tx, display, now); err != nil {
 		return "", false, nil, err
 	} else if _, err := tx.Exec("INSERT INTO sessions(sender,context,owner,heartbeat,registered_at,harness,harness_version,harness_pid,harness_start) VALUES(?,?,?,?,?,?,?,?,?)",
 		display, context, b.owner, now, regAt, harness, harnessVersion, b.harness.Pid, b.harness.Start); err != nil {
@@ -733,6 +743,16 @@ func (b *Bus) registerKeyed(tx *sql.Tx, o RegisterOptions, now, regAt int64) (di
 			var owner, k, ctx string
 			err := tx.QueryRow("SELECT owner, session_key, context FROM sessions WHERE sender=?", display).Scan(&owner, &k, &ctx)
 			if errors.Is(err, sql.ErrNoRows) {
+				if n > 2 { // as in registerKeyless
+					clash, err := lookalikeName(tx, display, now)
+					if err != nil {
+						return "", false, 0, nil, err
+					}
+					if clash != "" {
+						display = fmt.Sprintf("%s%d", o.Name, n)
+						continue
+					}
+				}
 				break
 			}
 			if err != nil {
@@ -751,7 +771,7 @@ func (b *Bus) registerKeyed(tx *sql.Tx, o RegisterOptions, now, regAt int64) (di
 			o.Context, b.owner, now, regAt, o.Harness, o.HarnessVersion, b.harness.Pid, b.harness.Start, key, epoch, display); err != nil {
 			return "", false, 0, nil, internal(err)
 		}
-	} else if err := refuseLookalikeName(tx, display); err != nil {
+	} else if err := b.refuseLookalikeName(tx, display, now); err != nil {
 		return "", false, 0, nil, err
 	} else if _, err := tx.Exec("INSERT INTO sessions(sender,context,owner,heartbeat,registered_at,harness,harness_version,harness_pid,harness_start,session_key,binding_epoch) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
 		display, o.Context, b.owner, now, regAt, o.Harness, o.HarnessVersion, b.harness.Pid, b.harness.Start, key, epoch); err != nil {
@@ -860,40 +880,58 @@ type execQuerier interface {
 	Exec(query string, args ...any) (sql.Result, error)
 }
 
-// refuseLookalikeName refuses a new name whose lookalikeKey equals that of a
-// live or remembered one (#116). The exact name already existing is allowed:
-// that is a re-register.
-func refuseLookalikeName(q execQuerier, name string) error {
-	return refuseLookalike(q, "SELECT sender FROM sessions UNION SELECT sender FROM subscriptions", name)
+// rememberedNameMs is how long an offline name keeps lookalikes out after its
+// last activity: 14 days (human decision, 2026-12-24).
+const rememberedNameMs = 14 * 24 * 3_600_000
+
+// refuseLookalikeName refuses a new name that looks like a live or remembered
+// one (#116). It names that one only when discovery is enabled.
+func (b *Bus) refuseLookalikeName(q execQuerier, name string, now int64) error {
+	clash, err := lookalikeName(q, name, now)
+	if err != nil || clash == "" {
+		return err
+	}
+	if !b.cfg.DiscoveryEnabled {
+		return errf("validation", false, "name %q looks like an existing name", name)
+	}
+	return lookalikeRefusal(name, clash)
 }
 
-// refuseLookalike scans the single-column names the query returns.
-func refuseLookalike(q execQuerier, query, name string) error {
-	rows, err := q.Query(query)
+// lookalikeName is the live or remembered name that name looks like, or "".
+// A name that is itself live or was ever subscribed is a re-register: "".
+func lookalikeName(q execQuerier, name string, now int64) (string, error) {
+	return lookalikeOf(q, name, "SELECT sender FROM sessions UNION SELECT sender FROM subscriptions WHERE sender=? OR last_activity>=?", name, now-rememberedNameMs)
+}
+
+func lookalikeRefusal(name, clash string) error {
+	return errf("validation", false, "name %q looks like existing %q", name, clash)
+}
+
+// lookalikeOf is the first of the single-column names the query returns whose
+// lookalikeKey equals name's, or "" when there is none or name is among them.
+func lookalikeOf(q execQuerier, name, query string, args ...any) (string, error) {
+	rows, err := q.Query(query, args...)
 	if err != nil {
-		return internal(err)
+		return "", internal(err)
 	}
 	defer func() { _ = rows.Close() }()
 	key, clash := lookalikeKey(name), ""
 	for rows.Next() {
 		var s string
 		if err := rows.Scan(&s); err != nil {
-			return internal(err)
+			return "", internal(err)
 		}
 		if s == name {
-			return nil
+			return "", nil
 		}
 		if clash == "" && lookalikeKey(s) == key {
 			clash = s
 		}
 	}
 	if err := rows.Err(); err != nil {
-		return internal(err)
+		return "", internal(err)
 	}
-	if clash != "" {
-		return errf("validation", false, "name %q looks like existing %q", name, clash)
-	}
-	return nil
+	return clash, nil
 }
 
 func (b *Bus) remember(r sessionRow) {
@@ -1143,8 +1181,8 @@ func reservedName(s string) bool {
 
 // skeletonIs reports whether s looks like one of reserved. Each reduces to
 // a skeleton: NFKC, code points Unicode lists as confusable with ASCII
-// replaced by that ASCII (confusableASCII, #115), default-ignorable code
-// points and variation selectors dropped, only letters and digits kept (so
+// replaced by that ASCII (confusableASCII, #115), default-ignorable and
+// format (Cf) code points, variation selectors and whitespace dropped, only letters and digits kept (so
 // marks, fillers, dashes, spaces and punctuation vanish), lowercased, i and 1
 // read as l and 0 as o. They match when the rune counts are equal and every
 // ASCII rune equals the reserved one at its position, with at least one such
@@ -1192,12 +1230,20 @@ func skeleton(s string, keepPunct bool) []skelToken {
 	var out []skelToken
 	for _, r := range norm.NFKC.String(s) {
 		text, optional := string(r), false
-		if a, ok := confusableASCII[r]; ok {
+		a, ok := confusableASCII[r]
+		if !ok && keepPunct {
+			// Names differing only in case look alike, so a capital folds as
+			// its lowercase form. Not for reserved names, where a rune outside
+			// the table is a wildcard and matches more.
+			a, ok = confusableASCII[unicode.ToLower(r)]
+		}
+		if ok {
 			text, optional = a, !unicode.IsLetter(r) && !unicode.IsDigit(r)
 		}
 		var t skelToken
 		for _, c := range strings.ToLower(text) {
-			ignorable := unicode.Is(unicode.Other_Default_Ignorable_Code_Point, c) || unicode.Is(unicode.Variation_Selector, c) || unicode.Is(unicode.Cf, c) || unicode.IsSpace(c)
+			ignorable := unicode.Is(unicode.Other_Default_Ignorable_Code_Point, c) || unicode.Is(unicode.Variation_Selector, c) || unicode.Is(unicode.Cf, c) || unicode.IsSpace(c) ||
+				c == 0x16FE4 || c == 0x1D159 // blanks Go's tables do not mark: Khitan filler, null notehead
 			if ignorable || !keepPunct && !unicode.IsLetter(c) && !unicode.IsDigit(c) {
 				continue
 			}

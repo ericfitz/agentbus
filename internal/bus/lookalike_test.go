@@ -14,6 +14,9 @@ func TestLookalikeKey(t *testing.T) {
 		// Blank-looking runes vanish, so a space cannot tell two names apart.
 		{"tmi ", "tmi"}, {" tmi", "tmi"}, {"tmi\u00a0", "tmi"}, {"tmi\u3000", "tmi"}, {"tmi\u2800", "tmi"},
 		{"general ", "general"},
+		{"tmi\U00016FE4", "tmi"}, {"tmi\U0001D159", "tmi"},
+		// Capitals whose lowercase form is in the table fold like it.
+		{"\u03a3x", "\u03c3x"},
 	}
 	for _, p := range same {
 		if a, b := lookalikeKey(p[0]), lookalikeKey(p[1]); a != b {
@@ -60,8 +63,52 @@ func TestRegisterRefusesLookalikeName(t *testing.T) {
 	})
 	t.Run("offline", func(t *testing.T) {
 		b := newTestBus(t)
-		mustExec(t, b.sqldb, "INSERT INTO subscriptions(sender,channel,cursor_seq,last_activity) VALUES('Pat','dm/Pat',0,1)")
+		mustExec(t, b.sqldb, "INSERT INTO subscriptions(sender,channel,cursor_seq,last_activity) VALUES('Pat','dm/Pat',0,?)", b.nowMs()-rememberedNameMs+60_000)
 		refused(t, reg(b, "P\u0430t"), "Pat")
+	})
+	t.Run("long offline", func(t *testing.T) {
+		b := newTestBus(t)
+		mustExec(t, b.sqldb, "INSERT INTO subscriptions(sender,channel,cursor_seq,last_activity) VALUES('Pat','dm/Pat',0,?)", b.nowMs()-rememberedNameMs-60_000)
+		if err := reg(b, "pat"); err != nil {
+			t.Fatal(err)
+		}
+	})
+	// Registering counts as activity even when nothing is ever received.
+	t.Run("register refreshes", func(t *testing.T) {
+		b := newTestBus(t)
+		mustExec(t, b.sqldb, "INSERT INTO subscriptions(sender,channel,cursor_seq,last_activity) VALUES('Pat','dm/Pat',0,1)")
+		if err := reg(b, "Pat"); err != nil {
+			t.Fatal(err)
+		}
+		mustExec(t, b.sqldb, "DELETE FROM sessions")
+		refused(t, reg(openOther(t, b), "pat"), "Pat")
+	})
+	// The suffix walk steps over a suffixed name that looks like another's.
+	t.Run("suffix", func(t *testing.T) {
+		for _, key := range []string{"", "K2"} {
+			b := newTestBus(t)
+			if err := reg(b, "tmi"); err != nil {
+				t.Fatal(err)
+			}
+			if err := reg(openOther(t, b), "TMI2"); err != nil {
+				t.Fatal(err)
+			}
+			r, err := openOther(t, b).RegisterSession(RegisterOptions{Name: "tmi", Context: "c", SessionKey: key})
+			if err != nil || r.Sender != "tmi3" {
+				t.Fatalf("key %q: %q, %v; want tmi3", key, r.Sender, err)
+			}
+		}
+	})
+	t.Run("discovery off", func(t *testing.T) {
+		b := newTestBus(t)
+		if err := reg(b, "tmi"); err != nil {
+			t.Fatal(err)
+		}
+		o := openOther(t, b)
+		o.cfg.DiscoveryEnabled = false
+		if err := reg(o, "TMI"); err == nil || strings.Contains(err.Error(), `"tmi"`) {
+			t.Fatalf("err = %v, want a refusal that does not name tmi", err)
+		}
 	})
 	t.Run("subagent", func(t *testing.T) {
 		b := newTestBus(t)

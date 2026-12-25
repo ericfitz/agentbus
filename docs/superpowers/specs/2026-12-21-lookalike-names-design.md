@@ -1,6 +1,6 @@
 # Refuse lookalike agent and channel names (#116)
 
-Status: draft for Eric's approval. Use case: one person, one machine, a few agents per repo.
+Status: shipped in 1.28.0; amended 2026-12-24 (see the end). Use case: one person, one machine, a few agents per repo.
 
 ## Why
 
@@ -57,6 +57,7 @@ Cyrillic і next to `tmi`, `Sam` next to `sam`) and be mistaken for it by other 
 ## Non-goals
 
 - Lookalikes that confusables.txt does not list (the #115 limit, e.g. U+2202).
+- ASCII-only lookalikes beyond `l`/`i`/`1` and `o`/`0` (`rn` for `m`): the table has no ASCII sources.
 - Comparing agent names with channel names.
 - Message subjects, tags, bodies.
 
@@ -67,3 +68,26 @@ Cyrillic і next to `tmi`, `Sam` next to `sam`) and be mistaken for it by other 
 - Tests: one case per session insert site (keyless, keyed), one for `create_channel` and one
   for `EnsureChannel`, a re-register of an existing name, and a non-Latin name that collides
   with nothing.
+
+## Amendment 2026-12-24
+
+**Human decision (Eric):** an offline name blocks lookalikes only until it has been inactive for
+14 days (`rememberedNameMs`). Live names always block. This amends decision 3, under which a
+remembered name blocked forever: an agent once registered as `Foo` kept `foo` out until
+`agentbus reset`. Accepted trade-off: after that, a lookalike of a long-gone agent can register,
+and the old name can still re-register as itself beside it.
+
+Activity is the newest `last_activity` of the name's subscriptions; register now refreshes the
+inbox row's, so an agent that registers without receiving stays remembered.
+
+Follow-ups built with it (Claude's calls):
+
+- The suffix walk steps over a suffixed name that looks like another's (`tmi2` beside `TMI2`)
+  instead of failing the register.
+- With `discovery_enabled` false, the refusal does not name the existing agent.
+- A repository channel that `register` cannot recreate reports the reason in `subscribe_failed`.
+- Case variants of non-Latin letters collide like Latin ones, and two blanks Go's tables do not
+  mark (U+16FE4, U+1D159) are ignored.
+
+Known limit: a subagent's `parent` is not tied to the caller. Codex subagents register from their
+own process, so the bus cannot tell them from a stranger; names are not credentials (ADR 0005).

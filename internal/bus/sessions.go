@@ -375,8 +375,8 @@ func (b *Bus) RegisterSession(o RegisterOptions) (Registration, error) {
 	// resume=true starts a newly created inbox at 0 (any DM queued before
 	// this identity's first inbox-aware register is still delivered);
 	// resume=false starts it at the current head, per resume=false's
-	// "no backlog" meaning. An existing row is left alone either way
-	// (ensureInbox's INSERT OR IGNORE).
+	// "no backlog" meaning. An existing row keeps its cursor either
+	// way (ensureInbox).
 	inboxCursor := int64(0)
 	if !resume {
 		if err := tx.QueryRow("SELECT coalesce(max(seq),0) FROM messages").Scan(&inboxCursor); err != nil {
@@ -554,31 +554,9 @@ func (b *Bus) registerKeyless(tx *sql.Tx, o RegisterOptions, now, regAt int64) (
 	// ponytail: one SELECT per candidate suffix; fine while collisions are
 	// rare (a handful of concurrent sessions sharing a base name), would need
 	// a single batched lookup if register ever sees deep suffix chains.
-	display, reused = base, false
-	for n := 2; ; n++ {
-		var owner string
-		err := tx.QueryRow("SELECT owner FROM sessions WHERE sender=?", display).Scan(&owner)
-		if errors.Is(err, sql.ErrNoRows) {
-			if n > 2 { // a suffixed name that looks like another's is taken too
-				clash, err := lookalikeName(tx, display, now)
-				if err != nil {
-					return "", false, nil, err
-				}
-				if clash != "" {
-					display = fmt.Sprintf("%s%s%d", base, sep, n)
-					continue
-				}
-			}
-			break
-		}
-		if err != nil {
-			return "", false, nil, internal(err)
-		}
-		if owner == b.owner {
-			reused = true
-			break
-		}
-		display = fmt.Sprintf("%s%s%d", base, sep, n)
+	display, reused, err = freeName(tx, base, sep, now, func(owner, _, _ string) bool { return owner == b.owner })
+	if err != nil {
+		return "", false, nil, err
 	}
 	// A subagent shares its parent's MCP process, so a parentless register
 	// from one would rename the parent; refuse it unless the caller says it
@@ -654,6 +632,33 @@ func (b *Bus) registerKeyless(tx *sql.Tx, o RegisterOptions, now, regAt int64) (
 		}
 	}
 	return display, reused, dropped, nil
+}
+
+// freeName walks base, base2, base3, ... (sep before the number) to the first
+// name that is free, or whose row own accepts (reused). A suffixed name that
+// looks like another's counts as taken; base itself does not, so the caller
+// refuses it.
+func freeName(tx *sql.Tx, base, sep string, now int64, own func(owner, key, context string) bool) (name string, reused bool, err error) {
+	name = base
+	for n := 2; ; n++ {
+		var owner, key, context string
+		err := tx.QueryRow("SELECT owner, session_key, context FROM sessions WHERE sender=?", name).Scan(&owner, &key, &context)
+		switch {
+		case errors.Is(err, sql.ErrNoRows):
+			if name == base {
+				return name, false, nil
+			}
+			clash, err := lookalikeName(tx, name, now)
+			if err != nil || clash == "" {
+				return name, false, err
+			}
+		case err != nil:
+			return "", false, internal(err)
+		case own(owner, key, context):
+			return name, true, nil
+		}
+		name = fmt.Sprintf("%s%s%d", base, sep, n)
+	}
 }
 
 // registerKeyed is cases 2 to 5 (session-key spec 3.3) for a top-level
@@ -738,31 +743,12 @@ func (b *Bus) registerKeyed(tx *sql.Tx, o RegisterOptions, now, regAt int64) (di
 		}
 	}
 	if display == "" { // cases 3 and 5 (and a rename): walk to a free name
-		display = o.Name
-		for n := 2; ; n++ {
-			var owner, k, ctx string
-			err := tx.QueryRow("SELECT owner, session_key, context FROM sessions WHERE sender=?", display).Scan(&owner, &k, &ctx)
-			if errors.Is(err, sql.ErrNoRows) {
-				if n > 2 { // as in registerKeyless
-					clash, err := lookalikeName(tx, display, now)
-					if err != nil {
-						return "", false, 0, nil, err
-					}
-					if clash != "" {
-						display = fmt.Sprintf("%s%d", o.Name, n)
-						continue
-					}
-				}
-				break
-			}
-			if err != nil {
-				return "", false, 0, nil, internal(err)
-			}
-			if owner == b.owner && k == "" && ctx != TUIContext {
-				reused = true // this process's own keyless row: adopt it
-				break
-			}
-			display = fmt.Sprintf("%s%d", o.Name, n)
+		// This process's own keyless row is adopted.
+		display, reused, err = freeName(tx, o.Name, "", now, func(owner, key, ctx string) bool {
+			return owner == b.owner && key == "" && ctx != TUIContext
+		})
+		if err != nil {
+			return "", false, 0, nil, err
 		}
 	}
 	epoch = max(rowEpoch, prevEpoch) + 1
@@ -885,16 +871,13 @@ type execQuerier interface {
 const rememberedNameMs = 14 * 24 * 3_600_000
 
 // refuseLookalikeName refuses a new name that looks like a live or remembered
-// one (#116). It names that one only when discovery is enabled.
+// one (#116).
 func (b *Bus) refuseLookalikeName(q execQuerier, name string, now int64) error {
 	clash, err := lookalikeName(q, name, now)
 	if err != nil || clash == "" {
 		return err
 	}
-	if !b.cfg.DiscoveryEnabled {
-		return errf("validation", false, "name %q looks like an existing name", name)
-	}
-	return lookalikeRefusal(name, clash)
+	return b.lookalikeRefusal(name, clash)
 }
 
 // lookalikeName is the live or remembered name that name looks like, or "".
@@ -903,7 +886,12 @@ func lookalikeName(q execQuerier, name string, now int64) (string, error) {
 	return lookalikeOf(q, name, "SELECT sender FROM sessions UNION SELECT sender FROM subscriptions WHERE sender=? OR last_activity>=?", name, now-rememberedNameMs)
 }
 
-func lookalikeRefusal(name, clash string) error {
+// lookalikeRefusal names clash only when discovery is enabled: it may be an
+// agent or an agent's inbox.
+func (b *Bus) lookalikeRefusal(name, clash string) error {
+	if !b.cfg.DiscoveryEnabled {
+		return errf("validation", false, "name %q looks like an existing name", name)
+	}
 	return errf("validation", false, "name %q looks like existing %q", name, clash)
 }
 

@@ -84,9 +84,10 @@ Follow-ups built with it (Claude's calls):
 
 - The suffix walk steps over a suffixed name that looks like another's (`tmi2` beside `TMI2`)
   instead of failing the register.
-- With `discovery_enabled` false, the refusal does not name the existing agent.
+- With `discovery_enabled` false, a refusal does not name the existing agent or channel.
 - A repository channel that `register` cannot recreate reports the reason in `subscribe_failed`.
-- Case variants of non-Latin letters collide like Latin ones, and two blanks Go's tables do not
+- A capital outside the table folds as its lowercase form when that is in the table, so most
+  non-Latin case variants collide (not all: `Β` reads as `b`, `β` does not); two blanks Go's tables do not
   mark (U+16FE4, U+1D159) are ignored.
 
 Known limit: a subagent's `parent` is not tied to the caller. Codex subagents register from their

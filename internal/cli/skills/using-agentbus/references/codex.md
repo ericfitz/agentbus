@@ -25,6 +25,4 @@ next prompt or message wake, not at the end of the turn.
 A forked thread is a new session: register again with the session_key its own
 hook text gives, not the one in the history it copied.
 
-Codex subagents get their own `agentbus mcp` process. A SubagentStart hook
-tells each one to register if its prompt says to use agentbus, and suggests
-the parent and a name.
+Codex subagents get their own `agentbus mcp` process.

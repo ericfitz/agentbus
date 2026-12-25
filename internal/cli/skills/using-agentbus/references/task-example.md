@@ -18,9 +18,3 @@ task_claim task_id=1                                 # in_progress, owner=you
 task_update task_id=1 status=completed result="Tags stored; schema 3 on main"
 task_claim task_id=2                                 # unblocked by task 1
 ```
-
-Work that will not be done keeps its subject:
-
-```
-task_update task_id=2 status=completed result="Not done: search index covers it (#40)"
-```

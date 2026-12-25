@@ -109,6 +109,9 @@ func TestRegisterRefusesLookalikeName(t *testing.T) {
 		if err := reg(o, "TMI"); err == nil || strings.Contains(err.Error(), `"tmi"`) {
 			t.Fatalf("err = %v, want a refusal that does not name tmi", err)
 		}
+		if err := o.EnsureChannel("dm\u2215TMI", "ordinary"); err == nil || strings.Contains(err.Error(), `"dm/tmi"`) {
+			t.Fatalf("err = %v, want a refusal that does not name tmi's inbox", err)
+		}
 	})
 	t.Run("subagent", func(t *testing.T) {
 		b := newTestBus(t)

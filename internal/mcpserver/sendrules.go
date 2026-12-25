@@ -47,8 +47,8 @@ func ruleTags(rules []matchedRules) []string {
 
 var lineBreaks = strings.NewReplacer("\r\n", "\n", "\r", "\n", "\v", "\n", "\f", "\n", "\u0085", "\n", "\u2028", "\n", "\u2029", "\n")
 
-// bodyLines counts lines, breaking on \r\n, \r, \n, U+0085, U+2028 and
-// U+2029, after dropping trailing breaks; "" is 0.
+// bodyLines counts lines, breaking on \n and every sequence in lineBreaks,
+// after dropping trailing breaks; "" is 0.
 func bodyLines(content string) int {
 	content = strings.TrimRight(lineBreaks.Replace(content), "\n")
 	if content == "" {

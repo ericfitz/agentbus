@@ -166,6 +166,10 @@ func TestInstallConfiguresDetectedHarnessesAndIsIdempotent(t *testing.T) {
 	// Claude Code and Codex get the SubagentStart hook, only Claude Code the
 	// SubagentStop one (ADR 0016).
 	codexHooks := readJSON(t, filepath.Join(home, ".codex", "hooks.json"))
+	// A forked thread sends source fork and needs its own session key.
+	if st, _ := codexHooks["hooks"].(map[string]any)["SessionStart"].([]any); len(st) != 1 || st[0].(map[string]any)["matcher"] != "startup|resume|clear|fork" {
+		t.Fatalf("codex SessionStart entries = %v", st)
+	}
 	for name, cfg := range map[string]map[string]any{"claude": m, "codex": codexHooks} {
 		if got := hookCommands(cfg, "SubagentStart"); len(got) != 1 || got[0] != "agentbus subagent-hook" {
 			t.Fatalf("%s SubagentStart hooks = %v", name, got)
@@ -983,22 +987,5 @@ func TestInstallUpdatesChangedHookMatcher(t *testing.T) {
 	notes, _ := readJSON(t, path)["hooks"].(map[string]any)["Notification"].([]any)
 	if len(notes) != 1 || notes[0].(map[string]any)["matcher"] != "permission_prompt|elicitation_dialog" {
 		t.Fatalf("Notification entries = %v, want one with the current matcher", notes)
-	}
-}
-
-// A Codex install from before the fork source gets the matcher that covers a
-// forked thread, which otherwise never hears its own session key.
-func TestInstallCodexMatchesForkedThreads(t *testing.T) {
-	home := t.TempDir()
-	h := harnessByName(t, "codex")
-	path := writeHookBody(t, home, h, `{"hooks":{"SessionStart":[{"matcher":"startup|resume|clear","hooks":[{"type":"command","command":"`+hookCommand+`"}]}]}}`)
-	o := initOpts(t, home, &fakeHarness{home: home})
-	o.Harness = "codex"
-	if err := Install(o, &bytes.Buffer{}); err != nil {
-		t.Fatal(err)
-	}
-	starts, _ := readJSON(t, path)["hooks"].(map[string]any)["SessionStart"].([]any)
-	if len(starts) != 1 || starts[0].(map[string]any)["matcher"] != "startup|resume|clear|fork" {
-		t.Fatalf("SessionStart entries = %v, want one that matches fork", starts)
 	}
 }

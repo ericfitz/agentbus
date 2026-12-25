@@ -184,8 +184,8 @@ question (chat), a request to review finished work (a channel post with
    `result` (one line saying what the task produced, for example
    `result: "merged as 4f2c1ab; make verify green"`), or `task_release`
    to hand it back. For work that will not be done, complete the task with
-   the reason (`result: "Not done: superseded by #52"`) and leave the subject
-   as it is; it unblocks the tasks that waited on it. To hand a task you own to a specific agent,
+   the reason (`result: "Not done: superseded by #52"`); that unblocks the
+   tasks that waited on it. To hand a task you own to a specific agent,
    `task_update` with `owner: <their name>`; it keeps its status. Never leave a
    task claimed that you are not working on.
 4. Long-running work: claim with `leased_until` and renew it with

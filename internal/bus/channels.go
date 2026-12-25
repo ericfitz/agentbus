@@ -138,7 +138,7 @@ func (b *Bus) EnsureChannel(name, kind string) error {
 		return internal(err)
 	}
 	defer func() { _ = tx.Rollback() }()
-	if err := refuseLookalikeChannel(tx, name); err != nil {
+	if err := b.refuseLookalikeChannel(tx, name); err != nil {
 		return err
 	}
 	if err := b.insertChannelIfMissing(tx, name, kind); err != nil {
@@ -159,12 +159,12 @@ func (b *Bus) insertChannelIfMissing(q execQuerier, name, kind string) error {
 
 // refuseLookalikeChannel refuses a new channel name that looks like an
 // existing one (#116); the exact name existing is allowed.
-func refuseLookalikeChannel(q execQuerier, name string) error {
+func (b *Bus) refuseLookalikeChannel(q execQuerier, name string) error {
 	clash, err := lookalikeOf(q, name, "SELECT name FROM channels")
 	if err != nil || clash == "" {
 		return err
 	}
-	return lookalikeRefusal(name, clash)
+	return b.lookalikeRefusal(name, clash)
 }
 
 func (b *Bus) CreateChannel(as, name, kind string) (Channel, error) {
@@ -194,7 +194,7 @@ func (b *Bus) CreateChannel(as, name, kind string) (Channel, error) {
 		return Channel{}, errf("conflict", false, "channel %q exists with kind %s", name, existing)
 	case err == nil:
 	case errors.Is(err, sql.ErrNoRows):
-		if err := refuseLookalikeChannel(tx, name); err != nil {
+		if err := b.refuseLookalikeChannel(tx, name); err != nil {
 			return Channel{}, err
 		}
 		if err := b.insertChannelIfMissing(tx, name, kind); err != nil {

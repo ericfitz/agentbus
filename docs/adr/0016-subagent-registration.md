@@ -86,7 +86,11 @@ prompt did not ignored the note and made no agentbus calls.
   `agent_type` and `agent_id` and ends the row `<parent>/<name>` if it
   exists: its queue places drop and a lease it holds passes on, as for any
   session that ends. A subagent that registered under another name is not
-  covered; the skill still tells it to release before returning.
+  covered; the skill still tells it to release before returning. Checked
+  live 2026-12-24 (Claude Code 2.1.358): the real SubagentStop payload carries
+  the same `agent_type` and `agent_id` as SubagentStart, and the row and the
+  lease it held ended with the subagent. If another SubagentStop hook blocks
+  the stop, the subagent runs on without its row and must register again.
 - **Injected text** tells the subagent to `register` with that parent and
   name, pass the returned `as` on every call, follow the protocol, and not
   arm a background `agentbus wait` (it is short-lived; `receive` suffices).

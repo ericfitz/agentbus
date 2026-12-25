@@ -167,7 +167,13 @@ func (f *File) RemoveChannel(channel string) ([]string, error) {
 	return out, f.setChannels(out)
 }
 
+// setChannels refuses to replace a channels value that is not a list.
 func (f *File) setChannels(list []string) error {
+	if v, ok := f.Raw["channels"]; ok {
+		if _, isList := v.([]any); !isList {
+			return fmt.Errorf("%s: channels must be a list of channel names; fix it by hand", f.Path)
+		}
+	}
 	arr := make([]any, len(list))
 	for i, c := range list {
 		arr[i] = c

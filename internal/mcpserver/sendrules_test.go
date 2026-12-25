@@ -13,7 +13,7 @@ import (
 
 func TestBodyLines(t *testing.T) {
 	for in, want := range map[string]int{"": 0, "\n\n": 0, "a": 1, "a\n": 1, "a\r\nb": 2, "a\n\nb\n": 3,
-		"a\rb": 2, "a\r\rb\r": 3, "a\u0085b": 2, "a\u2028b": 2, "a\u2029b\u2029": 2, "a\r\n\r\nb": 3} {
+		"a\rb": 2, "a\r\rb\r": 3, "a\u0085b": 2, "a\u2028b": 2, "a\u2029b\u2029": 2, "a\r\n\r\nb": 3, "a\vb\fc": 3} {
 		if got := bodyLines(in); got != want {
 			t.Errorf("bodyLines(%q) = %d, want %d", in, got, want)
 		}

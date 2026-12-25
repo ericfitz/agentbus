@@ -72,7 +72,6 @@ to a channel or an agent and that the bus enforces or warns on.
   `validation` error and stores nothing.
 - Send rules are a guardrail, not authorization: the agentbus TUI composer
   skips them, another or look-alike identity name escapes an agent entry
-  (names are not credentials, ADR 0005), and a body broken with `\r` alone or
-  U+2028 counts as one line.
+  (names are not credentials, ADR 0005).
 - A binary older than this change refuses a config holding `channels` or
   `agents` (strict decoding); nothing writes those keys automatically.

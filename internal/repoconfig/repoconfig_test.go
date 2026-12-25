@@ -183,6 +183,28 @@ func TestAddChannelRejectsDMChannels(t *testing.T) {
 	}
 }
 
+// A channels value that is not a list is the user's to fix: neither writer
+// replaces it.
+func TestChannelWritersRefuseWrongShape(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, ".local", "agentbus.json")
+	const body = `{"identity":"x","channels":"general/x"}`
+	writeFile(t, dir, body)
+	f, err := Load(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.AddChannel("general/y"); err == nil {
+		t.Error("AddChannel accepted a channels value that is not a list")
+	}
+	if _, err := f.RemoveChannel("general/y"); err == nil {
+		t.Error("RemoveChannel accepted a channels value that is not a list")
+	}
+	if got, _ := os.ReadFile(path); string(got) != body {
+		t.Fatalf("file rewritten: %s", got)
+	}
+}
+
 func TestRemoveChannel(t *testing.T) {
 	dir := t.TempDir()
 	writeFile(t, dir, `{"identity":"Sam","future":{"x":1}}`)

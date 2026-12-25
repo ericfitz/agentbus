@@ -1082,6 +1082,10 @@ func (b *Bus) EndSessions() error {
 // forgets it instead of restoring it; the next sweep deletes it. Leases are
 // settled in the same transaction: its queue places drop and a lease it
 // holds passes on, with the usual lost notice.
+//
+// shortcut: if a register or maintenance sweep deletes the ended row before
+// the owner's next heartbeat sees it, the owner restores the row as live (its
+// leases stay settled); upgrade if ended subagents are seen lingering.
 func (b *Bus) EndSubagent(parent, name string) error {
 	if err := b.errRestartRequired(); err != nil {
 		return err

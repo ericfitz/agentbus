@@ -92,8 +92,7 @@ func fit(s string, w int) string {
 	if w <= 0 {
 		return ""
 	}
-	s = cut(s, w, "…")
-	return s + strings.Repeat(" ", max(w-ansi.StringWidth(s), 0))
+	return padW(cut(s, w, "…"), w)
 }
 
 // renderBoard draws the board in a width x height window, scrolled to keep

@@ -133,6 +133,12 @@ func TestRotatingWriterCoordinatesAcrossProcessesEnforcesRetentionCap(t *testing
 	go write(w1, 0)
 	go write(w2, 1)
 	wg.Wait()
+	// Neither writer's last line is sure to be the newest: one may finish while
+	// the other still has files' worth to write.
+	const newest = "newest"
+	if _, err := w1.Write([]byte(newest + "\n")); err != nil {
+		t.Fatal(err)
+	}
 
 	entries, err := os.ReadDir(dir)
 	if err != nil {
@@ -162,7 +168,7 @@ func TestRotatingWriterCoordinatesAcrossProcessesEnforcesRetentionCap(t *testing
 	if seen[strings.TrimRight(lines[0], "\n")] {
 		t.Fatal("the oldest line survived past the retention cap")
 	}
-	if !seen[strings.TrimRight(lines[total-1], "\n")] {
+	if !seen[newest] {
 		t.Fatal("the newest line did not survive")
 	}
 }

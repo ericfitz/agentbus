@@ -226,6 +226,7 @@ func (b *Bus) Tick(ctx context.Context) {
 		}},
 		{"empty channels", b.reapEmptyChannels},
 		{"task expiry", func() error { return b.taskExpiry(tickCtx, now) }},
+		{"standing task cleanup", func() error { return b.standingTaskCleanup(tickCtx, now) }},
 		{"memory expiry", func() error {
 			if b.cfg.MemoryExpiryHours <= 0 {
 				return nil
@@ -356,8 +357,8 @@ func (b *Bus) deleteChunk(table, cond string, args []any) (int, error) {
 }
 
 // taskExpiry is the tick's task-expiry step (ADR 0013, design doc section
-// 1): every task channel whose last activity (taskLastActivitySQL) is
-// older than task_expiry_hours is deleted through the internal
+// 1): every task channel not marked standing (#119) whose last activity
+// (taskLastActivitySQL) is older than task_expiry_hours is deleted through the internal
 // deleteChannel helper with expiryCutoff set, taking all its tasks
 // whatever their status and all subscriptions — a running TUI subscribes
 // to every channel, so DeleteChannel's usual live-subscriber refusal would
@@ -372,7 +373,7 @@ func (b *Bus) taskExpiry(ctx context.Context, now int64) error {
 		return nil
 	}
 	cutoff := now - int64(b.cfg.TaskExpiryHours)*3_600_000
-	rows, err := b.db.Query(`SELECT name FROM channels WHERE (name='tasks' OR name LIKE 'tasks/%') AND `+taskLastActivitySQL("channels")+` < ?`, cutoff)
+	rows, err := b.db.Query(`SELECT name FROM channels WHERE (name='tasks' OR name LIKE 'tasks/%') AND standing=0 AND `+taskLastActivitySQL("channels")+` < ?`, cutoff)
 	if err != nil {
 		return err
 	}
@@ -419,6 +420,78 @@ func (b *Bus) expireStaleChannels(ctx context.Context, names []string, cutoff in
 			continue
 		}
 		b.log.Info("task channel expired", "channel", n, "messages", c.Messages)
+	}
+	return nil
+}
+
+// standingTaskCleanup tombstones the completed tasks of each standing list
+// that were last revised more than task_expiry_hours ago (#119); 0 disables. A
+// task with a live subtask is kept, so a parent goes on a later tick than its
+// subtasks. One transaction per list.
+func (b *Bus) standingTaskCleanup(ctx context.Context, now int64) error {
+	if b.cfg.TaskExpiryHours <= 0 {
+		return nil
+	}
+	cutoff := now - int64(b.cfg.TaskExpiryHours)*3_600_000
+	rows, err := b.db.Query("SELECT name FROM channels WHERE standing=1")
+	if err != nil {
+		return err
+	}
+	defer func() { _ = rows.Close() }()
+	var names []string
+	for rows.Next() {
+		var n string
+		if err := rows.Scan(&n); err != nil {
+			return err
+		}
+		names = append(names, n)
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	for _, n := range names {
+		if ctx.Err() != nil {
+			return nil
+		}
+		if err := b.dropOldCompletedTasks(n, cutoff); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (b *Bus) dropOldCompletedTasks(channel string, cutoff int64) error {
+	tx, err := b.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	ts, err := loadTasks(tx, channel)
+	if err != nil {
+		return err
+	}
+	parents := map[int64]bool{}
+	for _, t := range ts {
+		parents[t.Parent] = true
+	}
+	removed := 0
+	for _, t := range ts {
+		if t.Status != "completed" || t.UpdatedAt >= cutoff || parents[t.ID] {
+			continue
+		}
+		ok, err := b.tombstoneMemoryRow(tx, t.ID, t.seq)
+		if err != nil {
+			return err
+		}
+		if ok {
+			removed++
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	if removed > 0 {
+		b.log.Info("completed tasks removed", "channel", channel, "count", removed)
 	}
 	return nil
 }

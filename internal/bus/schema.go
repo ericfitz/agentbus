@@ -2,7 +2,7 @@ package bus
 
 import "strconv"
 
-const schemaVersion = 20
+const schemaVersion = 21
 
 // minCompatibleSchema is the lowest schema version whose binaries may keep
 // using the database. The drain tables raised it to 17: a schema 16 process
@@ -12,8 +12,10 @@ const schemaVersion = 20
 // it is restarted with the upgrade. Schema 19 (sessions.last_call, #109) only
 // adds a column that schema 18 processes ignore, so the floor stays 18.
 // Schema 20 (resource lease tables, #107) only adds tables that schema 18 and
-// 19 processes ignore, so the floor stays 18.
-const minCompatibleSchema = 18
+// 19 processes ignore, so the floor stays 18. Schema 21 (channels.standing,
+// #119) raised it to 21: a schema 20 process does not know the flag and its
+// maintenance tick would expire a standing task list.
+const minCompatibleSchema = 21
 
 // upgradeDDL holds the coordinated-upgrade drain state: one row for the drain
 // itself and one row per participant. Shared by schema.go and the 16 -> 17
@@ -171,7 +173,8 @@ CREATE TABLE IF NOT EXISTS channels (
   kind TEXT NOT NULL CHECK (kind IN ('ordinary','memory')),
   created_seq INTEGER NOT NULL,
   evicted_before_seq INTEGER NOT NULL DEFAULT 0,
-  created_at INTEGER NOT NULL DEFAULT 0
+  created_at INTEGER NOT NULL DEFAULT 0,
+  standing INTEGER NOT NULL DEFAULT 0
 );
 CREATE TABLE IF NOT EXISTS sessions (
   sender TEXT PRIMARY KEY,

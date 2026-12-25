@@ -514,20 +514,20 @@ func TestWritersRefuseWhenIncompatible(t *testing.T) {
 }
 
 // TestFloorNeverLowered: the floor DDL takes the larger value, so a database
-// a newer binary raised to 18 keeps it when this binary opens it.
+// a newer binary raised keeps it when this binary opens it.
 func TestFloorNeverLowered(t *testing.T) {
 	cfg := config.Default()
 	cfg.DataDirectory = t.TempDir()
 	cfg.Path = filepath.Join(cfg.DataDirectory, "config.json")
 	b := reopenQuiet(t, cfg)
-	mustExec(t, b.sqldb, "UPDATE meta SET value=18 WHERE key='min_compatible_schema'")
+	mustExec(t, b.sqldb, "UPDATE meta SET value=? WHERE key='min_compatible_schema'", minCompatibleSchema)
 	if err := b.Close(); err != nil {
 		t.Fatal(err)
 	}
 	b = reopenQuiet(t, cfg)
 	defer func() { _ = b.Close() }()
 	var floor int
-	if err := rawDB(t, cfg).QueryRow("SELECT value FROM meta WHERE key='min_compatible_schema'").Scan(&floor); err != nil || floor != 18 {
-		t.Fatalf("floor = %d, %v, want 18", floor, err)
+	if err := rawDB(t, cfg).QueryRow("SELECT value FROM meta WHERE key='min_compatible_schema'").Scan(&floor); err != nil || floor != minCompatibleSchema {
+		t.Fatalf("floor = %d, %v, want %d", floor, err, minCompatibleSchema)
 	}
 }

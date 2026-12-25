@@ -2092,3 +2092,23 @@ func TestSendRequiresSubject(t *testing.T) {
 		t.Fatalf("history should hold exactly one message: %s", text)
 	}
 }
+
+func TestCreateStandingListShowsInListChannels(t *testing.T) {
+	cs := testSession(t)
+	call(t, cs, "register", map[string]any{"name": "Sam"})
+	_, res := call(t, cs, "create_channel", map[string]any{"as": "Sam", "name": "tasks/repo-x", "kind": "memory", "standing": true})
+	if res.IsError {
+		t.Fatalf("create_channel: %+v", res.Content[0])
+	}
+	_, res = call(t, cs, "list_channels", map[string]any{"as": "Sam"})
+	var chans []bus.Channel
+	if err := json.Unmarshal([]byte(res.Content[0].(*mcp.TextContent).Text), &chans); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range chans {
+		if c.Name == "tasks/repo-x" && c.Standing {
+			return
+		}
+	}
+	t.Fatalf("no standing tasks/repo-x in %+v", chans)
+}

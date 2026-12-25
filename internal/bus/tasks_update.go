@@ -516,30 +516,17 @@ func (b *Bus) TaskUpdate(as string, p TaskPatch) (TaskUpdateResult, error) {
 			if err != nil {
 				return TaskUpdateResult{}, err
 			}
-			if _, err := tx.Exec("UPDATE messages SET tombstone=1, tombstone_at=? WHERE seq=?", b.nowMs(), marker.seq); err != nil {
-				return TaskUpdateResult{}, internal(err)
-			}
 			// writeTaskRevision moved the vector onto the marker; a
-			// tombstoned row must not carry one. The marker's carried
-			// failure record goes too: it is dead weight on a tombstone.
-			for _, q := range []string{"DELETE FROM embeddings WHERE seq=?", "DELETE FROM embed_failures WHERE seq=?"} {
-				if _, err := tx.Exec(q, marker.seq); err != nil {
-					return TaskUpdateResult{}, internal(err)
-				}
+			// tombstoned row must not carry one.
+			if _, err := b.tombstoneMemoryRow(tx, cur.ID, marker.seq); err != nil {
+				return TaskUpdateResult{}, internal(err)
 			}
 		} else {
 			if !b.limits.allow(as, 0, b.Now()) {
 				return TaskUpdateResult{}, errf("rate_limited", true, "send_messages_per_second rate limit exceeded for %s", as)
 			}
-			if _, err := tx.Exec("UPDATE messages SET tombstone=1, tombstone_at=? WHERE seq=?", b.nowMs(), cur.seq); err != nil {
+			if _, err := b.tombstoneMemoryRow(tx, cur.ID, cur.seq); err != nil {
 				return TaskUpdateResult{}, internal(err)
-			}
-			// The vector and any failure record go together: a tombstoned
-			// row keeps neither.
-			for _, q := range []string{"DELETE FROM embeddings WHERE seq=?", "DELETE FROM embed_failures WHERE seq=?"} {
-				if _, err := tx.Exec(q, cur.seq); err != nil {
-					return TaskUpdateResult{}, internal(err)
-				}
 			}
 		}
 		res := TaskUpdateResult{Task: *cur, Replaced: cur.seq, Deleted: true}

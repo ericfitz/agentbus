@@ -390,8 +390,8 @@ func (b *Bus) DeleteMemory(as string, id int64, key string) error {
 	}
 
 	// DeleteMemory already refused a task channel above, so id never names
-	// a task; tombstoneMemoryRow drops its memory_access row along with it
-	// (ADR 0013).
+	// a task here; tombstoneMemoryRow drops its memory_access row along with
+	// it (ADR 0013).
 	ok, err := b.tombstoneMemoryRow(tx, id, seq)
 	if err != nil {
 		return internal(err)
@@ -407,7 +407,9 @@ func (b *Bus) DeleteMemory(as string, id int64, key string) error {
 
 // tombstoneMemoryRow is DeleteMemory's write, factored out so the tick's
 // memory-expiry step (ADR 0013) can run the same write with no caller
-// identity to check: it tombstones seq (a memory's presumed-live revision),
+// identity to check; task_update's delete and the standing-list cleanup
+// (#119) use it for task rows too. It tombstones seq (a memory's or task's
+// presumed-live revision),
 // drops its now-stale embedding rather than waiting for the FK cascade
 // (which only fires at purge, up to 72h later, R6a), and removes the
 // memory's memory_access row. The "AND tombstone=0" guard and the

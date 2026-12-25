@@ -1850,8 +1850,8 @@ func TestMigrate16To17KeepsRunningV16Sessions(t *testing.T) {
 				t.Fatalf("pass %d: missing %s %s", pass, o[0], o[1])
 			}
 		}
-		if err := b.db.QueryRow("SELECT value FROM meta WHERE key='min_compatible_schema'").Scan(&minc); err != nil || minc != 18 {
-			t.Fatalf("pass %d: min_compatible_schema = %d, %v, want 18", pass, minc, err)
+		if err := b.db.QueryRow("SELECT value FROM meta WHERE key='min_compatible_schema'").Scan(&minc); err != nil || minc != minCompatibleSchema {
+			t.Fatalf("pass %d: min_compatible_schema = %d, %v, want %d", pass, minc, err, minCompatibleSchema)
 		}
 		if err := b.db.QueryRow("SELECT value FROM meta WHERE key='reset_generation'").Scan(&gen); err != nil || gen != 3 {
 			t.Fatalf("pass %d: reset_generation = %d, %v, want 3", pass, gen, err)
@@ -1956,8 +1956,8 @@ func checkDrainSchema(t *testing.T, label string, b *Bus, wantPhase string) {
 	if err := b.db.QueryRow("PRAGMA user_version").Scan(&uv); err != nil || uv != schemaVersion {
 		t.Fatalf("%s: user_version = %d, %v, want %d", label, uv, err, schemaVersion)
 	}
-	if err := b.db.QueryRow("SELECT value FROM meta WHERE key='min_compatible_schema'").Scan(&floor); err != nil || floor != 18 {
-		t.Fatalf("%s: floor = %d, %v, want 18", label, floor, err)
+	if err := b.db.QueryRow("SELECT value FROM meta WHERE key='min_compatible_schema'").Scan(&floor); err != nil || floor != minCompatibleSchema {
+		t.Fatalf("%s: floor = %d, %v, want %d", label, floor, err, minCompatibleSchema)
 	}
 	var rows int
 	var phase string
@@ -2098,7 +2098,7 @@ func TestSessionKeyUniqueIndex(t *testing.T) {
 func TestMigrateIsAtomicAcrossSteps(t *testing.T) {
 	cfg := drainingAtFloor17(t)
 	db := rawDB(t, cfg)
-	setFloorState(t, db, 15, 18)
+	setFloorState(t, db, 15, minCompatibleSchema)
 	orig15, orig16 := migrations[15], migrations[16]
 	t.Cleanup(func() { migrations[15], migrations[16] = orig15, orig16 })
 	migrations[15] = func(tx *sql.Tx) error {
@@ -2130,7 +2130,7 @@ func TestMigrateIsAtomicAcrossSteps(t *testing.T) {
 }
 
 // shapeV18 opens a fresh database, drops the sessions.last_call column schema
-// 19 added, applies stmts, stamps it 18 and closes (the floor stays 18).
+// 19 added, applies stmts, stamps it 18 and closes (the floor stays as built).
 func shapeV18(t *testing.T, stmts ...string) config.Config {
 	t.Helper()
 	cfg := config.Default()
@@ -2159,8 +2159,8 @@ func TestMigrate18To19AddsLastCall(t *testing.T) {
 	for pass := 1; pass <= 2; pass++ {
 		b := reopenQuiet(t, cfg)
 		uv, floor := userVersionAndFloor(t, b.sqldb)
-		if uv != schemaVersion || floor != 18 {
-			t.Fatalf("pass %d: user_version=%d floor=%d, want schemaVersion and 18", pass, uv, floor)
+		if uv != schemaVersion || floor != minCompatibleSchema {
+			t.Fatalf("pass %d: user_version=%d floor=%d, want schemaVersion and %d", pass, uv, floor, minCompatibleSchema)
 		}
 		if n := countRows(t, b, "SELECT count(*) FROM sessions WHERE sender='Old' AND last_call=0"); n != 1 {
 			t.Fatalf("pass %d: Old row lacks last_call=0", pass)
@@ -2172,7 +2172,7 @@ func TestMigrate18To19AddsLastCall(t *testing.T) {
 }
 
 // shapeV19 opens a fresh database, drops the lease tables schema 20 added,
-// applies stmts, stamps it 19 and closes (the floor stays 18).
+// applies stmts, stamps it 19 and closes (the floor stays as built).
 func shapeV19(t *testing.T, stmts ...string) config.Config {
 	t.Helper()
 	cfg := config.Default()
@@ -2194,14 +2194,14 @@ func shapeV19(t *testing.T, stmts ...string) config.Config {
 }
 
 // TestMigrate19To20AddsLeaseTables: the tables arrive, a second open is a
-// no-op that keeps rows, and the floor stays 18.
+// no-op that keeps rows.
 func TestMigrate19To20AddsLeaseTables(t *testing.T) {
 	cfg := shapeV19(t)
 	for pass := 1; pass <= 2; pass++ {
 		b := reopenQuiet(t, cfg)
 		uv, floor := userVersionAndFloor(t, b.sqldb)
-		if uv != 20 || floor != 18 {
-			t.Fatalf("pass %d: user_version=%d floor=%d, want 20 and 18", pass, uv, floor)
+		if uv != schemaVersion || floor != minCompatibleSchema {
+			t.Fatalf("pass %d: user_version=%d floor=%d, want schemaVersion and %d", pass, uv, floor, minCompatibleSchema)
 		}
 		if n := countRows(t, b, "SELECT count(*) FROM sqlite_master WHERE name IN ('resource_leases','resource_lease_waiters')"); n != 2 {
 			t.Fatalf("pass %d: %d lease tables, want 2", pass, n)
@@ -2249,8 +2249,8 @@ func checkSchema18(t *testing.T, label string, db *sql.DB) {
 	if err := db.QueryRow("PRAGMA user_version").Scan(&uv); err != nil || uv != schemaVersion {
 		t.Fatalf("%s: user_version = %d, %v, want %d", label, uv, err, schemaVersion)
 	}
-	if err := db.QueryRow("SELECT value FROM meta WHERE key='min_compatible_schema'").Scan(&floor); err != nil || floor != 18 {
-		t.Fatalf("%s: floor = %d, %v, want 18", label, floor, err)
+	if err := db.QueryRow("SELECT value FROM meta WHERE key='min_compatible_schema'").Scan(&floor); err != nil || floor != minCompatibleSchema {
+		t.Fatalf("%s: floor = %d, %v, want %d", label, floor, err, minCompatibleSchema)
 	}
 	rows, err := db.Query("SELECT name FROM pragma_table_info('codex_wake_targets') ORDER BY cid")
 	if err != nil {
@@ -2320,8 +2320,8 @@ func TestStep17RaisesFloor(t *testing.T) {
 		t.Fatal(err)
 	}
 	var floor int
-	if err := tx.QueryRow("SELECT value FROM meta WHERE key='min_compatible_schema'").Scan(&floor); err != nil || floor != 18 {
-		t.Fatalf("floor after the step = %d, %v, want 18", floor, err)
+	if err := tx.QueryRow("SELECT value FROM meta WHERE key='min_compatible_schema'").Scan(&floor); err != nil || floor != minCompatibleSchema {
+		t.Fatalf("floor after the step = %d, %v, want %d", floor, err, minCompatibleSchema)
 	}
 }
 
@@ -2459,5 +2459,41 @@ func TestResetClearsCodexWakeTargets(t *testing.T) {
 	}
 	if n := countRows(t, b, "SELECT count(*) FROM leases WHERE name='codex-wake'"); n != 1 {
 		t.Fatalf("codex-wake lease row = %d, want 1 (cleared, not deleted)", n)
+	}
+}
+
+// TestMigrate20To21: channels gains standing=0 and the floor rises to 21; a
+// second open changes nothing.
+func TestMigrate20To21(t *testing.T) {
+	cfg := config.Default()
+	cfg.DataDirectory = t.TempDir()
+	cfg.Path = filepath.Join(cfg.DataDirectory, "config.json")
+	b := reopenQuiet(t, cfg)
+	for _, s := range []string{
+		"ALTER TABLE channels DROP COLUMN standing",
+		"INSERT INTO channels(name,kind,created_seq) VALUES('tasks/work','memory',0)",
+		"UPDATE meta SET value=18 WHERE key='min_compatible_schema'",
+		"PRAGMA user_version = 20",
+	} {
+		mustExec(t, b.sqldb, s)
+	}
+	if err := b.Close(); err != nil {
+		t.Fatal(err)
+	}
+	var snap1 string
+	for pass := 1; pass <= 2; pass++ {
+		b := reopenQuiet(t, cfg)
+		if uv, floor := userVersionAndFloor(t, b.sqldb); uv != 21 || floor != 21 {
+			t.Fatalf("pass %d: user_version=%d floor=%d, want 21 and 21", pass, uv, floor)
+		}
+		if n := countRows(t, b, "SELECT count(*) FROM channels WHERE name='tasks/work' AND standing=0"); n != 1 {
+			t.Fatalf("pass %d: tasks/work lacks standing=0", pass)
+		}
+		if pass == 1 {
+			snap1 = snapshotSchema18(t, b.sqldb)
+		} else if snap2 := snapshotSchema18(t, b.sqldb); snap2 != snap1 {
+			t.Fatalf("second pass changed the schema or leases:\n%s\n---\n%s", snap1, snap2)
+		}
+		_ = b.Close()
 	}
 }

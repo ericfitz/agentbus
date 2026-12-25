@@ -124,7 +124,7 @@ func (b *Bus) listChannels(db querier, hidePruned bool) ([]Channel, error) {
 	if hidePruned {
 		countFilter = notPruned("m")
 	}
-	rows, err := db.Query(`SELECT c.name, c.kind,
+	rows, err := db.Query(`SELECT c.name, c.kind, c.standing,
 	  (SELECT count(*) FROM messages m WHERE m.channel=c.name AND m.tombstone=0` + countFilter + `),
 	  (SELECT coalesce(max(seq),0) FROM messages m WHERE m.channel=c.name),
 	  CASE WHEN c.name='tasks' OR c.name LIKE 'tasks/%' THEN ` + taskLastActivitySQL("c") + ` ELSE NULL END
@@ -137,7 +137,7 @@ func (b *Bus) listChannels(db querier, hidePruned bool) ([]Channel, error) {
 	for rows.Next() {
 		var c Channel
 		var la sql.NullInt64
-		if err := rows.Scan(&c.Name, &c.Kind, &c.Messages, &c.LatestSeq, &la); err != nil {
+		if err := rows.Scan(&c.Name, &c.Kind, &c.Standing, &c.Messages, &c.LatestSeq, &la); err != nil {
 			return nil, internal(err)
 		}
 		c.LastActivity = la.Int64 // 0 when la is NULL (not a task channel)

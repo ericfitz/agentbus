@@ -83,8 +83,8 @@ func TestFloorGuardRefusesWhileDraining(t *testing.T) {
 	if !errors.As(err, &de) {
 		t.Fatalf("not a *DrainOpenError: %v", err)
 	}
-	if de.Floor != 17 || de.NewFloor != 18 || de.DrainID != id || de.DeadlineAt != deadline {
-		t.Fatalf("DrainOpenError = %+v, want floor 17 -> 18, drain %d, deadline %d", de, id, deadline)
+	if de.Floor != 17 || de.NewFloor != minCompatibleSchema || de.DrainID != id || de.DeadlineAt != deadline {
+		t.Fatalf("DrainOpenError = %+v, want floor 17 -> %d, drain %d, deadline %d", de, minCompatibleSchema, id, deadline)
 	}
 	if uv, floor := userVersionAndFloor(t, db); uv != 17 || floor != 17 {
 		t.Fatalf("user_version=%d floor=%d, want 17 and 17 (nothing written)", uv, floor)
@@ -100,8 +100,8 @@ func TestFloorGuardAllowsFinalAndNone(t *testing.T) {
 			if err := openClose(t, cfg); err != nil {
 				t.Fatal(err)
 			}
-			if uv, floor := userVersionAndFloor(t, db); uv != schemaVersion || floor != 18 {
-				t.Fatalf("user_version=%d floor=%d, want schemaVersion and 18", uv, floor)
+			if uv, floor := userVersionAndFloor(t, db); uv != schemaVersion || floor != minCompatibleSchema {
+				t.Fatalf("user_version=%d floor=%d, want schemaVersion and %d", uv, floor, minCompatibleSchema)
 			}
 		})
 	}
@@ -114,20 +114,20 @@ func TestFloorGuardLiftsAtDeadline(t *testing.T) {
 	if err := openClose(t, cfg); err != nil {
 		t.Fatal(err)
 	}
-	if uv, floor := userVersionAndFloor(t, db); uv != schemaVersion || floor != 18 {
-		t.Fatalf("user_version=%d floor=%d, want schemaVersion and 18", uv, floor)
+	if uv, floor := userVersionAndFloor(t, db); uv != schemaVersion || floor != minCompatibleSchema {
+		t.Fatalf("user_version=%d floor=%d, want schemaVersion and %d", uv, floor, minCompatibleSchema)
 	}
 }
 
 func TestFloorGuardIgnoresMigrationThatKeepsFloor(t *testing.T) {
 	cfg := drainingAtFloor17(t)
 	db := rawDB(t, cfg)
-	setFloorState(t, db, 17, 18)
+	setFloorState(t, db, 17, minCompatibleSchema)
 	if err := openClose(t, cfg); err != nil {
 		t.Fatal(err)
 	}
-	if uv, floor := userVersionAndFloor(t, db); uv != schemaVersion || floor != 18 {
-		t.Fatalf("user_version=%d floor=%d, want schemaVersion and 18", uv, floor)
+	if uv, floor := userVersionAndFloor(t, db); uv != schemaVersion || floor != minCompatibleSchema {
+		t.Fatalf("user_version=%d floor=%d, want schemaVersion and %d", uv, floor, minCompatibleSchema)
 	}
 }
 
@@ -154,8 +154,8 @@ func TestOpenRaisesFloorOnSchema18Floor17(t *testing.T) {
 	if err := openClose(t, cfg); err != nil {
 		t.Fatal(err)
 	}
-	if uv, floor := userVersionAndFloor(t, db); uv != schemaVersion || floor != 18 {
-		t.Fatalf("user_version=%d floor=%d, want schemaVersion and 18", uv, floor)
+	if uv, floor := userVersionAndFloor(t, db); uv != schemaVersion || floor != minCompatibleSchema {
+		t.Fatalf("user_version=%d floor=%d, want schemaVersion and %d", uv, floor, minCompatibleSchema)
 	}
 }
 
@@ -222,7 +222,7 @@ func TestFloorGuardNoDrainTable(t *testing.T) {
 	if err := openClose(t, cfg); err != nil {
 		t.Fatal(err)
 	}
-	if uv, floor := userVersionAndFloor(t, db); uv != schemaVersion || floor != 18 {
-		t.Fatalf("user_version=%d floor=%d, want schemaVersion and 18", uv, floor)
+	if uv, floor := userVersionAndFloor(t, db); uv != schemaVersion || floor != minCompatibleSchema {
+		t.Fatalf("user_version=%d floor=%d, want schemaVersion and %d", uv, floor, minCompatibleSchema)
 	}
 }

@@ -85,6 +85,8 @@ type Channel struct {
 	// of every message row's created_at, every tombstone's tombstone_at,
 	// and the channel's own creation time. See taskLastActivitySQL.
 	LastActivity int64 `json:"last_activity,omitempty"`
+	// Standing is set for a task list that never expires (#119).
+	Standing bool `json:"standing,omitempty"`
 }
 
 // DefaultChannels exist on every bus so agents have somewhere to talk and
@@ -168,6 +170,20 @@ func (b *Bus) refuseLookalikeChannel(q execQuerier, name string) error {
 }
 
 func (b *Bus) CreateChannel(as, name, kind string) (Channel, error) {
+	return b.createChannel(as, name, kind, false)
+}
+
+// CreateStandingList creates a task list that never expires, or makes an
+// existing one standing (#119). Nothing clears the flag; deleting the list is
+// the way out.
+func (b *Bus) CreateStandingList(as, name string) (Channel, error) {
+	if !strings.HasPrefix(name, TaskPrefix) {
+		return Channel{}, errf("validation", false, "only a task list (%s<name>) can be standing", TaskPrefix)
+	}
+	return b.createChannel(as, name, "memory", true)
+}
+
+func (b *Bus) createChannel(as, name, kind string, standing bool) (Channel, error) {
 	if err := b.auth(b.db, as); err != nil {
 		return Channel{}, err
 	}
@@ -188,7 +204,8 @@ func (b *Bus) CreateChannel(as, name, kind string) (Channel, error) {
 		return Channel{}, err
 	}
 	var existing string
-	err = tx.QueryRow("SELECT kind FROM channels WHERE name=?", name).Scan(&existing)
+	var wasStanding bool
+	err = tx.QueryRow("SELECT kind, standing FROM channels WHERE name=?", name).Scan(&existing, &wasStanding)
 	switch {
 	case err == nil && existing != kind:
 		return Channel{}, errf("conflict", false, "channel %q exists with kind %s", name, existing)
@@ -203,10 +220,15 @@ func (b *Bus) CreateChannel(as, name, kind string) (Channel, error) {
 	default:
 		return Channel{}, internal(err)
 	}
+	if standing {
+		if _, err := tx.Exec("UPDATE channels SET standing=1 WHERE name=?", name); err != nil {
+			return Channel{}, internal(err)
+		}
+	}
 	if err := tx.Commit(); err != nil {
 		return Channel{}, internal(err)
 	}
-	return Channel{Name: name, Kind: kind}, nil
+	return Channel{Name: name, Kind: kind, Standing: standing || wasStanding}, nil
 }
 
 // channelBytes measures the serialized size of a Channel; it holds only
@@ -264,9 +286,10 @@ func (b *Bus) DeleteChannel(name, except string) (Channel, error) {
 // for the tick's task-expiry step (ADR 0013): it skips the live-subscriber
 // check (a running TUI subscribes to every channel and would otherwise keep
 // every task channel alive forever) and, inside this same transaction,
-// re-checks the channel's last activity (taskLastActivitySQL) against
-// expiryCutoff — closing the TOCTOU gap between taskExpiry's selection query
-// and this call, where a task write could commit in between. deleted reports
+// re-checks the standing flag and the channel's last activity
+// (taskLastActivitySQL) against expiryCutoff — closing the TOCTOU gap between
+// taskExpiry's selection query and this call, where a task write or
+// CreateStandingList could commit in between. deleted reports
 // whether the channel was actually removed; false with a nil error means
 // expiry found it no longer stale. DeleteChannel itself always passes 0, so
 // its public behavior (deleted always true on a nil error) is unchanged.
@@ -284,11 +307,12 @@ func (b *Bus) deleteChannel(name, except string, expiryCutoff int64) (Channel, b
 	defer func() { _ = tx.Rollback() }()
 	c := Channel{Name: name}
 	var lastActivity int64
-	err = tx.QueryRow(`SELECT kind,
+	var standing bool
+	err = tx.QueryRow(`SELECT kind, standing,
 	  (SELECT count(*) FROM messages m WHERE m.channel=c.name AND m.tombstone=0),
 	  (SELECT coalesce(max(seq),0) FROM messages m WHERE m.channel=c.name),
 	  `+taskLastActivitySQL("c")+`
-	  FROM channels c WHERE name=?`, name).Scan(&c.Kind, &c.Messages, &c.LatestSeq, &lastActivity)
+	  FROM channels c WHERE name=?`, name).Scan(&c.Kind, &standing, &c.Messages, &c.LatestSeq, &lastActivity)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Channel{}, false, errf("not_found", false, "channel %q does not exist", name)
 	}
@@ -296,7 +320,7 @@ func (b *Bus) deleteChannel(name, except string, expiryCutoff int64) (Channel, b
 		return Channel{}, false, internal(err)
 	}
 	if expiryCutoff != 0 {
-		if lastActivity >= expiryCutoff {
+		if standing || lastActivity >= expiryCutoff {
 			return Channel{}, false, nil
 		}
 	} else {

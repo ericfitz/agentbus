@@ -25,6 +25,7 @@ import (
 // 17 (ADR 0037). Schema 18 is additive but raises the floor to 18 (#78): a
 // schema 17 process is restarted with the upgrade (ADR 0039). Schema 19 is
 // additive and keeps the floor at 18: a schema 18 process ignores last_call.
+// Schema 21 is additive but raises the floor to 21 (#119).
 var migrations = map[int]func(tx *sql.Tx) error{
 	1:  dropMessagesBytes,
 	2:  addTables,                               // message_tags (ADR 0009)
@@ -53,6 +54,8 @@ var migrations = map[int]func(tx *sql.Tx) error{
 	18: addSessionLastCall,
 	// resource_leases, resource_lease_waiters (#107, ADR 0041); additive, the floor stays 18
 	19: addTables,
+	// channels.standing (#119); raises the floor to 21
+	20: addStanding,
 }
 
 // addTables is the step for a version that only adds tables: the schema DDL
@@ -407,6 +410,21 @@ func addSessionLastCall(tx *sql.Tx) error {
 	}
 	_, err := tx.Exec("ALTER TABLE sessions ADD COLUMN last_call INTEGER NOT NULL DEFAULT 0")
 	return err
+}
+
+// addStanding (schema 20 -> 21, #119) adds channels.standing, which exempts a
+// task list from expiry; existing channels get 0. It raises the floor.
+func addStanding(tx *sql.Tx) error {
+	var has int
+	if err := tx.QueryRow("SELECT count(*) FROM pragma_table_info('channels') WHERE name='standing'").Scan(&has); err != nil {
+		return err
+	}
+	if has == 0 {
+		if _, err := tx.Exec("ALTER TABLE channels ADD COLUMN standing INTEGER NOT NULL DEFAULT 0"); err != nil {
+			return err
+		}
+	}
+	return raiseFloor(tx)
 }
 
 // addSessionHarnessProcess (schema 8 -> 9, ADR 0017) adds the sessions

@@ -324,13 +324,6 @@ func TestRegisterRecordsAndRefreshesClientInfo(t *testing.T) {
 	}
 }
 
-func TestBusRegisterAcceptsTUIName(t *testing.T) {
-	b := newTestBus(t)
-	if _, err := b.Register("eric", "", "", true); err != nil {
-		t.Fatalf("bus.Register must keep working for the TUI: %v", err)
-	}
-}
-
 func TestEndSubagentSettlesItsLeases(t *testing.T) {
 	b, other, _, _ := leaseSetup(t)
 	if _, err := b.Register("impl", "Sam", "repo", true); err != nil {

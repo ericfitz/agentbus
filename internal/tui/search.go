@@ -221,10 +221,7 @@ func (m Model) viewSearch() string {
 		if hit.Revision != nil {
 			rev = " r" + itoa(*hit.Revision)
 		}
-		first := safeLine(hit.Subject)
-		if first == "" {
-			first = strings.SplitN(safeText(hit.Content), "\n", 2)[0]
-		}
+		first, _ := rowLine(hit.Message, rowWidth)
 		marks := ""
 		if hit.Pruned {
 			marks += " " + iconPruned + "pruned"

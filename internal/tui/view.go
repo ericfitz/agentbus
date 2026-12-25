@@ -217,19 +217,22 @@ func cut(s string, w int, tail string) string {
 // bus.UnsafeLineRune refuses is dropped but newline and tab (the zero-width
 // joiner of emoji sequences is not one of them), and invalid UTF-8 becomes
 // U+FFFD. Apply it before any styling; stored text is not changed.
-func safeText(s string) string {
+func safeText(s string) string { return dropUnsafe(s, "\n\t") }
+
+// dropUnsafe drops every rune bus.UnsafeLineRune refuses but those in keep.
+func dropUnsafe(s, keep string) string {
 	return strings.Map(func(r rune) rune {
-		if r != '\n' && r != '\t' && bus.UnsafeLineRune(r) {
+		if bus.UnsafeLineRune(r) && !strings.ContainsRune(keep, r) {
 			return -1
 		}
 		return r
 	}, s)
 }
 
-// safeLine is safeText on one trimmed line, for a subject; "" when nothing
+// safeLine is safeText on one line, for a subject; "" when nothing
 // visible is left, so the caller can fall back to the content.
 func safeLine(s string) string {
-	return strings.TrimSpace(strings.NewReplacer("\n", " ", "\t", " ").Replace(safeText(s)))
+	return flatten(safeText(s))
 }
 
 // rowLine is a collapsed row's one text line: the subject, else the
@@ -317,22 +320,11 @@ var (
 	taskCompleted  = "\u2705 "     // white heavy check mark
 )
 
-// View is the frame with safeFrame applied: names, status text and context
-// are drawn at many sites, and one stored before the bus refused bidi
-// characters may still hold them.
-func (m Model) View() string { return safeFrame(m.view()) }
-
-// safeFrame drops from a finished frame every rune bus.UnsafeLineRune refuses
-// but newline, tab and the escape that starts the frame's own styling. Agent
-// text that could hold an escape goes through safeText first.
-func safeFrame(s string) string {
-	return strings.Map(func(r rune) rune {
-		if r != '\n' && r != '\t' && r != '\x1b' && bus.UnsafeLineRune(r) {
-			return -1
-		}
-		return r
-	}, s)
-}
+// View drops unsafe runes from the finished frame: names, status text and
+// context are drawn at many sites, and one stored before the bus refused bidi
+// characters may still hold them. The escapes kept are the frame's own; agent
+// text that could hold one goes through safeText first.
+func (m Model) View() string { return dropUnsafe(m.view(), "\n\t\x1b") }
 
 func (m Model) view() string {
 	if m.width == 0 {

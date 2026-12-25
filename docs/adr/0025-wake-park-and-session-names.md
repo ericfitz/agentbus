@@ -51,8 +51,8 @@ calls and may be revisited.
    rewritten. agentbus2 adopts the same rule (its decisions 15-16).
 5. **Register guard.** `register` over MCP refuses the configured `tui_name`
    with an error telling the agent to pick another name. The TUI's own
-   register is not affected. Amended 2026-12-25 (#121): a subagent's parent
-   headed by that name, or by one a running TUI holds, is refused too.
+   register is not affected. Amended 2026-12-25 (#121): that name, or one
+   a running TUI holds, is refused anywhere in a subagent's parent or name.
 6. **One top-level name per process.** A top-level `register` under a new name
    drops the process's other top-level session rows (over MCP only with
    `rename: true`, decision 8). Subagent rows

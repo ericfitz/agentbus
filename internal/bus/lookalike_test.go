@@ -99,29 +99,28 @@ func TestRegisterRefusesLookalikeName(t *testing.T) {
 		}
 		refused(t, reg(openOther(t, b), "pat"), "Pat")
 	})
-	t.Run("suffix long offline", func(t *testing.T) {
-		b := newTestBus(t)
-		mustExec(t, b.sqldb, "INSERT INTO subscriptions(sender,channel,cursor_seq,last_activity) VALUES('tmi2','dm/tmi2',0,1)")
-		if err := reg(b, "tmi"); err != nil {
-			t.Fatal(err)
-		}
-		if err := reg(openOther(t, b), "TMI2"); err != nil {
-			t.Fatal(err)
-		}
-		r, err := openOther(t, b).RegisterSession(RegisterOptions{Name: "tmi", Context: "c"})
-		if err != nil || r.Sender != "tmi3" {
-			t.Fatalf("%q, %v; want tmi3", r.Sender, err)
-		}
-	})
-	t.Run("suffix offline lookalike", func(t *testing.T) {
-		b := newTestBus(t)
-		mustExec(t, b.sqldb, "INSERT INTO subscriptions(sender,channel,cursor_seq,last_activity) VALUES('tmi2','dm/tmi2',0,1),('TMI2','dm/TMI2',0,?)", b.nowMs())
-		if err := reg(b, "tmi"); err != nil {
-			t.Fatal(err)
-		}
-		r, err := openOther(t, b).RegisterSession(RegisterOptions{Name: "tmi", Context: "c"})
-		if err != nil || r.Sender != "tmi3" {
-			t.Fatalf("%q, %v; want tmi3", r.Sender, err)
+	// The suffix walk does not hand out a used-before tmi2 beside a TMI2 that
+	// is live, or offline but remembered.
+	t.Run("suffix used before", func(t *testing.T) {
+		for _, live := range []bool{true, false} {
+			b := newTestBus(t)
+			mustExec(t, b.sqldb, "INSERT INTO subscriptions(sender,channel,cursor_seq,last_activity) VALUES('tmi2','dm/tmi2',0,1)")
+			if err := reg(b, "tmi"); err != nil {
+				t.Fatal(err)
+			}
+			other := openOther(t, b)
+			if err := reg(other, "TMI2"); err != nil {
+				t.Fatal(err)
+			}
+			if !live {
+				if err := other.EndSessions(); err != nil {
+					t.Fatal(err)
+				}
+			}
+			r, err := openOther(t, b).RegisterSession(RegisterOptions{Name: "tmi", Context: "c"})
+			if err != nil || r.Sender != "tmi3" {
+				t.Fatalf("live %v: %q, %v; want tmi3", live, r.Sender, err)
+			}
 		}
 	})
 	// tui_name is the human's even while no agentbus TUI has ever run.
@@ -139,6 +138,15 @@ func TestRegisterRefusesLookalikeName(t *testing.T) {
 		if err := reg(openOther(t, b), "pat2"); err != nil {
 			t.Fatalf("the agentbus TUI registers as itself: %v", err)
 		}
+		// A lookalike that was there first still blocks it, like any new name.
+		b = newTestBus(t)
+		b.cfg.TUIName = "Kim"
+		if err := reg(b, "Kim"); err != nil {
+			t.Fatal(err)
+		}
+		o := openOther(t, b)
+		o.cfg.TUIName = "KIM"
+		refused(t, reg(o, "KIM"), "Kim")
 	})
 	// The suffix walk steps over a suffixed name that looks like another's.
 	t.Run("suffix", func(t *testing.T) {
@@ -187,7 +195,7 @@ func TestRegisterRefusesLookalikeName(t *testing.T) {
 				t.Errorf("err = %v, want it to say parent", err)
 			}
 		}
-		for _, parent := range []string{"Sam/", "/Sam", "Sam//impl", "/"} {
+		for _, parent := range []string{"Sam/", "/Sam", "Sam//impl", "/", "Sam/\u200b", "Sam\u2215x", "Sam/" + TaskSenderName, "Sam/" + LeaseSenderName + "/x"} {
 			if _, err := b.RegisterSession(RegisterOptions{Name: "other", Parent: parent, Context: "c"}); err == nil {
 				t.Errorf("parent %q registered", parent)
 			}

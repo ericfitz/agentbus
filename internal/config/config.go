@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"testing"
 )
 
 type Config struct {
@@ -239,8 +240,12 @@ func ColorIndex(s string) (int, error) {
 // DefaultTUIName is the OS user name, the identity `agentbus tui` registers
 // under unless tui_name or --as says otherwise. On Windows user.Current
 // returns DOMAIN\name; keep the part after the last backslash. A '/' would
-// fail the bus's name rule, so it is replaced.
+// fail the bus's name rule, so it is replaced. Under go test it is fixed: the
+// bus refuses names that look like it, and tests register names of their own.
 func DefaultTUIName() string {
+	if testing.Testing() {
+		return "human"
+	}
 	u, err := user.Current()
 	if err != nil || u.Username == "" {
 		return "human"

@@ -119,11 +119,28 @@ func NameRule(name string) error {
 	if strings.ContainsRune(name, '/') {
 		return errors.New("must not contain '/'")
 	}
-	return lineRule(name)
+	if err := lineRule(name); err != nil {
+		return err
+	}
+	return lookRule(name)
+}
+
+// lookRule refuses a name that would mislead where it is drawn: one with
+// nothing visible, or with a symbol that looks like '/' ("Sam\u2215x" is not a
+// child of Sam). A letter that looks like '/', such as Katakana no, is allowed.
+func lookRule(name string) error {
+	toks := skeleton(name, true)
+	if len(toks) == 0 {
+		return errors.New("must have a visible character")
+	}
+	if strings.Contains(norm.NFKC.String(name), "/") || slices.ContainsFunc(toks, func(t skelToken) bool { return t.optional && string(t.runes) == "/" }) {
+		return errors.New("must not contain a character that looks like '/'")
+	}
+	return nil
 }
 
 // validateParent bounds parent to 512 UTF-8 bytes under lineRule. Unlike name, parent MAY contain '/': it is itself a display
-// name such as "Sam/impl".
+// name such as "Sam/impl", each part of which follows lookRule.
 func validateParent(parent string) error {
 	if len(parent) > 512 {
 		return errf("validation", false, "parent must be at most 512 bytes")
@@ -131,8 +148,13 @@ func validateParent(parent string) error {
 	if err := lineRule(parent); err != nil {
 		return errf("validation", false, "parent %v", err)
 	}
-	if parent != "" && slices.Contains(strings.Split(parent, "/"), "") {
-		return errf("validation", false, "parent must not have an empty part between slashes")
+	if parent == "" {
+		return nil
+	}
+	for _, part := range strings.Split(parent, "/") {
+		if err := lookRule(part); err != nil {
+			return errf("validation", false, "parent part %q %v", part, err)
+		}
 	}
 	return nil
 }
@@ -282,7 +304,7 @@ func (b *Bus) RegisterSession(o RegisterOptions) (Registration, error) {
 	if reservedName(name) {
 		return Registration{}, errf("validation", false, "the name %q is reserved for agentbus", name)
 	}
-	if reservedName(parent) {
+	if slices.ContainsFunc(strings.Split(parent, "/"), reservedName) {
 		return Registration{}, errf("validation", false, "the parent %q is reserved for agentbus", parent)
 	}
 	keyed := parent == "" && o.SessionKey != ""
@@ -671,9 +693,9 @@ func (b *Bus) freeName(tx *sql.Tx, base, sep string, now int64, own func(owner, 
 			if name == b.cfg.TUIName {
 				break
 			}
-			// Not lookalikeName: it lets a name used before through, which is
-			// right for one asked for but not for one picked here.
-			clash, err := lookalikeOf(tx, name, "SELECT sender FROM sessions UNION SELECT sender FROM subscriptions WHERE sender<>? AND last_activity>=? UNION SELECT ?", name, now-rememberedNameMs, b.cfg.TUIName)
+			// Unlike in refuseLookalikeName, a name used before does not pass:
+			// right for one asked for, not for one picked here.
+			clash, err := lookalikeOf(tx, name, knownNames+" AND sender<>?3", b.cfg.TUIName, now-rememberedNameMs, name)
 			if err != nil || clash == "" {
 				return name, false, err
 			}
@@ -895,12 +917,16 @@ type execQuerier interface {
 // last activity (a register, a receive or the hourly heartbeat refresh): 14 days (human decision, 2026-12-24).
 const rememberedNameMs = 14 * 24 * 3_600_000
 
+// knownNames selects the names a new one (?3) must not look like: the live
+// ones, the human's (?1, unless ?3 is it) and those remembered since ?2.
+const knownNames = "SELECT sender FROM sessions UNION SELECT ?1 WHERE ?1<>?3 UNION SELECT sender FROM subscriptions WHERE last_activity>=?2"
+
 // refuseLookalikeName refuses a new name that looks like a live or remembered
 // one or like the human's (tui_name), which is protected even while no
 // agentbus TUI has run (#116). A name that is itself live or was ever
 // subscribed is a re-register and passes. what is "name" or "parent".
 func (b *Bus) refuseLookalikeName(q execQuerier, what, name string, now int64) error {
-	clash, err := lookalikeOf(q, name, "SELECT sender FROM sessions UNION SELECT sender FROM subscriptions WHERE sender=? OR last_activity>=? UNION SELECT ?", name, now-rememberedNameMs, b.cfg.TUIName)
+	clash, err := lookalikeOf(q, name, knownNames+" OR sender=?3", b.cfg.TUIName, now-rememberedNameMs, name)
 	if err != nil || clash == "" {
 		return err
 	}

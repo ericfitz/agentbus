@@ -75,7 +75,7 @@ func (m *Model) updateWaiting(msg tea.Msg) tea.Cmd {
 			status := "completed"
 			// Force only past the human's own other name: under --as, tui_name
 			// may hold the task in a second agentbus TUI.
-			_, err = b.TaskUpdate(as, bus.TaskPatch{ID: t.ID, Status: &status, Force: cur.Owner != as && cur.Owner == human})
+			_, err = b.TaskUpdate(as, bus.TaskPatch{ID: t.ID, Status: &status, Force: cur.Owner == human})
 			return err
 		})
 	}

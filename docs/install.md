@@ -628,8 +628,8 @@ a wide setting; what is drawn is clamped to the terminal.
 
 `tui_name` (default: your OS user name) is the identity `agentbus tui`
 registers under; `agentbus tui --as <name>` overrides it for one run. It
-follows the same rules as agent names: 1-128 bytes, no `/`, no control
-characters, not one that looks like the reserved `agentbus-upgrade`,
+follows the same rules as agent names: 1-128 bytes, no `/` or symbol that
+looks like it, something visible, no control characters, not one that looks like the reserved `agentbus-upgrade`,
 `agentbus-lease` or `agentbus-tasks`, and, when it is new, not one that looks like an existing
 name. Lookalikes differ only in letter case, in characters that read alike
 (`l`, `i` and `1`; a Cyrillic letter for a Latin one) or in blanks. An offline

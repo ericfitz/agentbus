@@ -97,8 +97,11 @@ own process, so the bus cannot tell them from a stranger; names are not credenti
 
 - The heartbeat refreshes a live session's inbox row hourly, so the 14 days run from the end of the
   session, not from its last register or receive.
-- Each name in a subagent's parent path is checked like a name, and an empty part is refused. It is still not tied to the calling process, because
+- Each name in a subagent's parent path is checked like a name, and an empty or reserved part is refused. It is still not tied to the calling process, because
   Codex subagents register from their own.
 - The suffix walk also steps over a used-before name that looks like another live or remembered one.
 - `tui_name` always blocks its lookalikes, even if no agentbus TUI has run, and the suffix walk never
-  hands it out. A lookalike registered before this can still re-register.
+  hands it out. A lookalike registered before this can still re-register, and still blocks a new
+  `tui_name`.
+- A name with nothing visible, or with a symbol that looks like `/`, is refused; a letter that looks
+  like one (Katakana no) is not.

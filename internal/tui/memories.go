@@ -169,11 +169,8 @@ func (m *Model) cursorMemory() (bus.Message, bool) {
 
 // memTitle is the subject or first line of x, cut to 40 columns.
 func memTitle(x bus.Message) string {
-	t := safeLine(x.Subject)
-	if t == "" {
-		t = strings.SplitN(safeText(x.Content), "\n", 2)[0]
-	}
-	return cut(t, 40, "…")
+	t, _ := rowLine(x, 40)
+	return t
 }
 
 // memAction is what the memory confirm prompt will do after y.

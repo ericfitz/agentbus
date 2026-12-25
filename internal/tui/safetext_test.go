@@ -145,8 +145,8 @@ func TestFrameDropsBidiFromNamesAndStatus(t *testing.T) {
 	if v := f.m.View(); strings.ContainsRune(v, '\u202e') || !strings.Contains(v, "repo") {
 		t.Errorf("frame:\n%q", v)
 	}
-	if got := safeFrame("\x1b[31ma\u202eb\u009bc\x1b[0m\n"); got != "\x1b[31mabc\x1b[0m\n" {
-		t.Errorf("safeFrame = %q", got)
+	if got := dropUnsafe("\x1b[31ma\u202eb\u009bc\x1b[0m\n", "\n\t\x1b"); got != "\x1b[31mabc\x1b[0m\n" {
+		t.Errorf("dropUnsafe = %q", got)
 	}
 }
 

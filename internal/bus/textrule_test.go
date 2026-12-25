@@ -82,3 +82,16 @@ func TestCleanClientFieldDropsSpoofRunes(t *testing.T) {
 		t.Errorf("long field = %q", got)
 	}
 }
+
+func TestNameRuleRefusesMisleadingLooks(t *testing.T) {
+	for _, bad := range []string{"Sam\u2215x", "Sam\u2044x", "Sam\uff0fx", "Sam\u29f8x", "\u200b", "\u3164", " "} {
+		if NameRule(bad) == nil || ChannelNameRule("tasks/"+bad) == nil {
+			t.Errorf("%q accepted", bad)
+		}
+	}
+	for _, ok := range []string{"\u30ce\u30fc\u30c8", "a.b-c_d", "\U0001f98a"} { // Katakana "note", an emoji
+		if err := NameRule(ok); err != nil {
+			t.Errorf("%q: %v", ok, err)
+		}
+	}
+}

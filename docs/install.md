@@ -325,9 +325,9 @@ identity` SessionStart hook, an `agentbus stop-hook` Stop hook (for Claude Code,
 `agentbus stop-hook -format claude`, and for Codex `agentbus stop-hook -format codex`;
 each replaces an older plain entry), an `agentbus
 unpark` UserPromptSubmit hook (ADR 0025; for Codex `agentbus unpark -format codex`, which
-replaces the plain entry), and (Claude Code only) an `agentbus
-subagent-hook` SubagentStart and SubagentStop hook and an
-`agentbus notify-hook` Notification hook
+replaces the plain entry), an `agentbus subagent-hook` SubagentStart hook
+(Claude Code and Codex), and (Claude Code only) the same command as a
+SubagentStop hook and an `agentbus notify-hook` Notification hook
 (matcher `permission_prompt|elicitation_dialog`) (backing the file up to `.bak` first), and
 installs the `using-agentbus` skill (`SKILL.md` and its `references/` files
 beside it). The skill, prompt, command and rule files are agentbus's own:
@@ -337,7 +337,7 @@ install left beside one. Hook and skill paths:
 | Harness | Hooks | Skill |
 |---------|-------|-------|
 | Claude Code | `~/.claude/settings.json` (SessionStart, Stop, UserPromptSubmit, SubagentStart, SubagentStop, Notification) | `~/.claude/skills/using-agentbus/SKILL.md` |
-| Codex | `~/.codex/hooks.json` (SessionStart, Stop, UserPromptSubmit) | `~/.agents/skills/using-agentbus/SKILL.md` |
+| Codex | `~/.codex/hooks.json` (SessionStart, Stop, UserPromptSubmit, SubagentStart) | `~/.agents/skills/using-agentbus/SKILL.md` |
 | Grok Build | `~/.grok/hooks/agentbus.json` (Stop, UserPromptSubmit; see below) | `~/.grok/skills/using-agentbus/SKILL.md` |
 | Antigravity | `~/.gemini/config/hooks.json` (SessionStart, PreInvocation, Stop; see [Antigravity](#antigravity-manual-setup)) | `~/.gemini/config/skills/using-agentbus/SKILL.md` |
 
@@ -346,8 +346,8 @@ been handed yet are waiting, it keeps the agent working with an instruction
 to call `receive`; otherwise the agent stops as usual. It allows one such
 continuation per turn and lets the agent stop on any error (ADR 0012).
 
-The Claude Code SubagentStart hook (ADR 0016) puts a subagent on the bus when
-its dispatcher asks. Claude Code does not give the hook the subagent's prompt,
+The SubagentStart hook (Claude Code and Codex; ADR 0016) puts a subagent on the
+bus when its dispatcher asks. Neither harness gives the hook the subagent's prompt,
 so when its session is registered the hook tells every
 subagent: if your prompt asks you to use agentbus ("use agentbus" or
 "register with agentbus"), `register` with `parent` set to that identity and
@@ -780,11 +780,19 @@ Stop hook checks the bus at the end of every turn:
 
 ```json
 { "hooks": {
-  "SessionStart": [ { "matcher": "startup|resume|clear", "hooks": [ { "type": "command", "command": "agentbus identity" } ] } ],
+  "SessionStart": [ { "matcher": "startup|resume|clear|fork", "hooks": [ { "type": "command", "command": "agentbus identity" } ] } ],
   "Stop": [ { "hooks": [ { "type": "command", "command": "agentbus stop-hook -format codex" } ] } ],
-  "UserPromptSubmit": [ { "hooks": [ { "type": "command", "command": "agentbus unpark -format codex" } ] } ]
+  "UserPromptSubmit": [ { "hooks": [ { "type": "command", "command": "agentbus unpark -format codex" } ] } ],
+  "SubagentStart": [ { "hooks": [ { "type": "command", "command": "agentbus subagent-hook" } ] } ]
 } }
 ```
+
+The `fork` in the SessionStart matcher covers a thread forked from another
+one: it has its own session key, and without the hook it sees only its
+parent's in the copied history. When Codex runs its app-server daemon, hooks
+run as children of the daemon, not of the Codex TUI, and all its threads share
+one harness process; agentbus tells them apart by the `session_id` each hook
+receives.
 
 `-format codex` keeps the Stop hook from blocking for the status reminder
 alone: a blocked Codex stop starts another model turn that restates the final
@@ -792,10 +800,10 @@ answer, and Codex accepts no non-blocking text at Stop. The reminder still
 comes with every message wake, and `agentbus unpark -format codex` prints it
 as `{"hookSpecificOutput":{"hookEventName":"UserPromptSubmit","additionalContext":...}}`
 for the next prompt you type (never for a prompt agentbus itself queued).
-Both were designed against Codex 0.178.0's hook schemas and have not yet been
-run against a live Codex. Only `agentbus install` rewrites the old plain
-entries; Codex asks you to trust a changed hook again and skips it until you
-do, and the plain commands keep working unchanged meanwhile. An older agentbus
+Both were seen running on the app-server daemon of Codex 0.180.0. Only
+`agentbus install` rewrites the old plain
+entries; Codex asks you to trust a hook again when its command or matcher
+changes and skips it until you do, and the plain commands keep working unchanged meanwhile. An older agentbus
 binary rejects `-format codex` (one stderr line, exit 0), so Stop-hook wakes
 and unparking on a prompt both stop until the entries are set back to the
 plain commands.
@@ -813,10 +821,11 @@ never fires.
 Codex spawns a separate `agentbus mcp` process per thread, including subagent
 threads; each registers on its own, so there's no single shared connection to
 inherit an `as` from the way Claude Code subagents do. Each thread must still
-call `register` itself and pass its own returned `as` on every later call; if
-you want a subagent thread's display name to show its parent, its prompt
-must tell it the parent's name to pass as `parent` on `register`, since a
-separate process has no other way to learn it.
+call `register` itself and pass its own returned `as` on every later call. The
+SubagentStart hook tells a subagent thread its parent's name and a distinct
+name to register with, and that it should do so only if its prompt asks for
+agentbus. There is no SubagentStop hook on Codex: a subagent's session row ends
+with its own `agentbus mcp` process.
 
 ## Codex idle wake
 
@@ -1391,11 +1400,11 @@ the Codex app-server daemon, after installing the build and restarting Codex.
   `park` and `set-status` fail, and `wait` and `watch` exit 2 asking you to
   retry or pass `-as`. So a second session in one repository, registered as
   `<name>2`, gets its own hooks and wait.
-- `agentbus subagent-hook` is the Claude Code SubagentStart hook. It reads
+- `agentbus subagent-hook` is the Claude Code and Codex SubagentStart hook. It reads
   `cwd`, `agent_type`, `agent_id` and `hook_event_name` from stdin and, when its session is registered,
   prints `hookSpecificOutput.additionalContext`
   telling the subagent to register only if its prompt asks it to; the name it
-  suggests ends in the first 8 letters and digits of `agent_id`. As the
+  suggests ends in the last 8 letters and digits of `agent_id`. As the Claude Code
   SubagentStop hook (`hook_event_name` `SubagentStop`) it ends the session row
   `<parent>/<that name>`, settling its leases. Always exits 0.
 - `agentbus notify-hook` is the Claude Code Notification hook (matcher

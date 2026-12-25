@@ -22,5 +22,9 @@ Without the daemon, or on Windows, Codex has no idle wake: rely on
 The Stop hook's reminder to update a stale status reaches you with your
 next prompt or message wake, not at the end of the turn.
 
-Codex subagents get their own `agentbus mcp` process. Codex has no
-SubagentStart hook, so the prompt text is all a subagent has.
+A forked thread is a new session: register again with the session_key its own
+hook text gives, not the one in the history it copied.
+
+Codex subagents get their own `agentbus mcp` process. A SubagentStart hook
+tells each one to register if its prompt says to use agentbus, and suggests
+the parent and a name.

@@ -55,7 +55,7 @@ func TestSubagentHook(t *testing.T) {
 	// decides from its own prompt whether it applies.
 	c := context(t, run(map[string]any{"agent_type": "general-purpose", "agent_id": "afc4f28c9d818fff9"}))
 	for _, want := range []string{
-		`parent="` + me + `"`, `name="general-purpose-afc4f28c"`,
+		`parent="` + me + `"`, `name="general-purpose-d818fff9"`,
 		"If your prompt says to use agentbus",
 		"or those your prompt names",
 		"using-agentbus skill",
@@ -84,13 +84,13 @@ func TestSubagentHook(t *testing.T) {
 		t.Fatalf("names must differ: %s", a)
 	}
 	// SubagentStop ends the row the start hook's name points at, and only it.
-	if _, err := b.Register("general-purpose-afc4f28c", me, "", true); err != nil {
+	if _, err := b.Register("general-purpose-d818fff9", me, "", true); err != nil {
 		t.Fatal(err)
 	}
 	if out := run(map[string]any{"hook_event_name": "SubagentStop", "agent_type": "general-purpose", "agent_id": "afc4f28c9d818fff9"}); out != "" {
 		t.Fatalf("stop hook printed %q", out)
 	}
-	if live, err := b.SessionLive(me + "/general-purpose-afc4f28c"); err != nil || live {
+	if live, err := b.SessionLive(me + "/general-purpose-d818fff9"); err != nil || live {
 		t.Fatalf("subagent row still live: %v %v", live, err)
 	}
 	if !b.Owns(me) {
@@ -130,5 +130,15 @@ func TestSubagentHookEmptyParent(t *testing.T) {
 	}
 	if calls != 0 {
 		t.Fatalf("SessionLive called %d times for an empty parent", calls)
+	}
+}
+
+// Codex's agent_id is a time-ordered thread UUID: subagents spawned together
+// share its first characters and still need distinct names.
+func TestSubagentNameDistinctForCodexSiblings(t *testing.T) {
+	a := subagentName("default", "01a2a0de-b6e4-7ad0-85df-c01e0f68ac46")
+	b := subagentName("default", "01a2a0de-c8f0-7920-8111-9ee10f1ddc8a")
+	if a != "default-0f68ac46" || b != "default-0f1ddc8a" {
+		t.Fatalf("names %q and %q, want the ids' last 8 characters", a, b)
 	}
 }

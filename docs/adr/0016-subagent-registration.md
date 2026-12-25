@@ -1,6 +1,7 @@
 # ADR 0016: Claude subagents register through an opt-in SubagentStart hook
 
-Status: Accepted 2026-10-02. Decided by the user. Issue #24.
+Status: Accepted 2026-10-02. Decided by the user. Issue #24. Amended 2026-12-24:
+Codex gets the SubagentStart hook too (see the end).
 
 ## Context
 
@@ -76,7 +77,7 @@ prompt did not ignored the note and made no agentbus calls.
   harness process, falling back to that directory identity). The hook injects only when that parent has a live session
   (`Bus.SessionLive`). A `parent=<name>` in the prompt overrides it, but the
   hook cannot check that name.
-- **Name.** A slug of `agent_type` plus the first 8 letters and digits of
+- **Name.** A slug of `agent_type` plus the last 8 letters and digits of
   `agent_id` (a random 4-hex suffix when it has none), unless the prompt
   names one with `name=<name>`. Two subagents using the same name and parent
   in one process would share one session row, so names must be distinct.
@@ -95,3 +96,22 @@ prompt did not ignored the note and made no agentbus calls.
   dispatchers to write the marker and `register with parent=<your as>,
   name=<distinct>` in the subagent's prompt; there the prompt text is all the
   subagent has.
+
+## Amendment 2026-12-24: Codex SubagentStart (human decision)
+
+`agentbus install` also installs `agentbus subagent-hook` as a SubagentStart
+hook in `~/.codex/hooks.json`. This replaces "Claude Code only" and "Codex and
+Grok get none" above for Codex; Grok still gets none. The user chose this over
+leaving Codex subagents with only their prompt text.
+
+- **Why it works unchanged.** Per the Codex 0.180.0 source, the hook's
+  `session_id` is the root thread's, `agent_type` and `agent_id` are set, and
+  `additionalContext` is added to the subagent's context. As on Claude Code the
+  input has no prompt, so the conditional note (decision 3) applies as is.
+- **Name suffix.** Codex's `agent_id` is a time-ordered thread UUID, so
+  subagents spawned within about a minute share its first 8 characters. The
+  suggested name now ends in the last 8, on both harnesses.
+- **No SubagentStop on Codex.** A Codex subagent has its own `agentbus mcp`
+  process, whose exit ends the row.
+- **Forked threads.** The Codex SessionStart matcher gains `fork`, so a forked
+  thread is told its own session key.

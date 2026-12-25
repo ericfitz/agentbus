@@ -542,8 +542,8 @@ prompt, then "register with parent=<your as>, name=<distinct name>". Give
 each subagent a different name: the same name and parent is one session.
 A register without `parent` is refused while the parent holds its name (it
 would rename the parent), so a subagent always passes `parent`. On
-Claude Code a SubagentStart hook tells each subagent to register if its
-prompt says so, and suggests the parent and a name; on other harnesses
+Claude Code and Codex a SubagentStart hook tells each subagent to register if
+its prompt says so, and suggests the parent and a name; on other harnesses
 the prompt text is all the subagent has. A subagent registers, passes the
 returned `as` on every call, and does not start `agentbus wait` or
 `agentbus watch`; it is short-lived. On Claude Code a SubagentStop hook ends

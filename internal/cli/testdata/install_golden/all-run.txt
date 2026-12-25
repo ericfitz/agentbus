@@ -17,7 +17,7 @@ wrote ~/.agents/skills/using-agentbus/references/codex.md
 wrote ~/.agents/skills/using-agentbus/references/tag-vocabulary.md
 wrote ~/.agents/skills/using-agentbus/references/task-example.md
 wrote ~/.agents/skills/using-agentbus/references/upgrades.md
-  Codex asks you to trust the SessionStart, Stop and UserPromptSubmit hooks the first time they run; accept them. Codex asks again when a hook command changes (the Stop and UserPromptSubmit commands carry -format codex since 1.27.0) and skips an untrusted hook until you do
+  Codex asks you to trust the SessionStart, Stop, UserPromptSubmit and SubagentStart hooks the first time they run; accept them. Codex asks again when a hook's command or matcher changes and skips an untrusted hook until you do
 Grok Build:
   registered the agentbus MCP server via grok mcp add --scope user agentbus -- agentbus mcp
 wrote ~/.grok/hooks/agentbus.json
@@ -48,27 +48,27 @@ grok mcp add --scope user agentbus -- agentbus mcp
 agy mcp remove agentbus
 agy mcp add agentbus -- agentbus mcp
 --- files
-.agents/skills/using-agentbus/SKILL.md 32a7b429f15a
-.agents/skills/using-agentbus/references/codex.md 3ad7ce114387
+.agents/skills/using-agentbus/SKILL.md ae7c27f0fb15
+.agents/skills/using-agentbus/references/codex.md dcf8f9d95382
 .agents/skills/using-agentbus/references/tag-vocabulary.md 47df91c9e459
 .agents/skills/using-agentbus/references/task-example.md 350bd721cc0c
 .agents/skills/using-agentbus/references/upgrades.md 83adf11585d6
 .claude.json 695cad175cf0
 .claude/settings.json b10866dd5b51
-.claude/skills/using-agentbus/SKILL.md 32a7b429f15a
-.claude/skills/using-agentbus/references/codex.md 3ad7ce114387
+.claude/skills/using-agentbus/SKILL.md ae7c27f0fb15
+.claude/skills/using-agentbus/references/codex.md dcf8f9d95382
 .claude/skills/using-agentbus/references/tag-vocabulary.md 47df91c9e459
 .claude/skills/using-agentbus/references/task-example.md 350bd721cc0c
 .claude/skills/using-agentbus/references/upgrades.md 83adf11585d6
 .codex/config.toml dbc67e010973
 .codex/config.toml.bak 97d1bb60bb7a
-.codex/hooks.json 3091ad1e16b7
+.codex/hooks.json abd3f37fd359
 .codex/prompts/agentbus.md 98b4a728cd65
 .config/agentbus/config.json 4839efa75607
 .gemini/config/hooks.json fa055d104b63
 .gemini/config/mcp_config.json 96faed0be941
-.gemini/config/skills/using-agentbus/SKILL.md 32a7b429f15a
-.gemini/config/skills/using-agentbus/references/codex.md 3ad7ce114387
+.gemini/config/skills/using-agentbus/SKILL.md ae7c27f0fb15
+.gemini/config/skills/using-agentbus/references/codex.md dcf8f9d95382
 .gemini/config/skills/using-agentbus/references/tag-vocabulary.md 47df91c9e459
 .gemini/config/skills/using-agentbus/references/task-example.md 350bd721cc0c
 .gemini/config/skills/using-agentbus/references/upgrades.md 83adf11585d6
@@ -76,8 +76,8 @@ agy mcp add agentbus -- agentbus mcp
 .grok/config.toml 657568740f66
 .grok/hooks/agentbus.json f92df386a73b
 .grok/rules/agentbus.md f5a3333d5b2b
-.grok/skills/using-agentbus/SKILL.md 32a7b429f15a
-.grok/skills/using-agentbus/references/codex.md 3ad7ce114387
+.grok/skills/using-agentbus/SKILL.md ae7c27f0fb15
+.grok/skills/using-agentbus/references/codex.md dcf8f9d95382
 .grok/skills/using-agentbus/references/tag-vocabulary.md 47df91c9e459
 .grok/skills/using-agentbus/references/task-example.md 350bd721cc0c
 .grok/skills/using-agentbus/references/upgrades.md 83adf11585d6

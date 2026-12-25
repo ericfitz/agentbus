@@ -95,16 +95,18 @@ var harnesses = []harness{
 		},
 		hookFile: ".codex/hooks.json",
 		hooks: []hookSpec{
-			{"SessionStart", hookCommand, "startup|resume|clear", nil},
+			{"SessionStart", hookCommand, "startup|resume|clear|fork", nil},
 			{"Stop", stopHookCodexCommand, "", []string{stopHookCommand}},
 			{"UserPromptSubmit", unparkHookCodexCommand, "", []string{unparkHookCommand}},
+			// No SubagentStop: a Codex subagent's own MCP process ends its row.
+			{"SubagentStart", subagentHookCommand, "", nil},
 		},
 		files: append([]fileSpec{
 			// Codex does not surface MCP prompts (openai/codex issue 5059), so the
 			// in-session command is a custom prompt file (/prompts:agentbus).
 			{".codex/prompts/agentbus.md", []byte(codexPrompt)},
 		}, skillFiles(".agents/")...),
-		notes: []string{"Codex asks you to trust the SessionStart, Stop and UserPromptSubmit hooks the first time they run; accept them. Codex asks again when a hook command changes (the Stop and UserPromptSubmit commands carry -format codex since 1.27.0) and skips an untrusted hook until you do"},
+		notes: []string{"Codex asks you to trust the SessionStart, Stop, UserPromptSubmit and SubagentStart hooks the first time they run; accept them. Codex asks again when a hook's command or matcher changes and skips an untrusted hook until you do"},
 	},
 	{
 		name: "grok", title: "Grok Build", dirs: []string{".grok"},

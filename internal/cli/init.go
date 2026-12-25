@@ -71,8 +71,8 @@ const (
 	// unparkHookCodexCommand is Codex's UserPromptSubmit hook: it also hands the
 	// model the status nudge as added context (#100).
 	unparkHookCodexCommand = unparkHookCommand + " -format codex"
-	// subagentHookCommand is Claude Code only (ADR 0016): Codex subagents get
-	// their own MCP process, and no other harness has a SubagentStart prompt.
+	// subagentHookCommand is Claude Code's SubagentStart and SubagentStop hook
+	// and Codex's SubagentStart hook (ADR 0016).
 	subagentHookCommand = "agentbus subagent-hook"
 	// notifyHookCommand is Claude Code only: it marks the agent stalled on a
 	// permission prompt or input dialog (#109).

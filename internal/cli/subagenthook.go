@@ -20,6 +20,8 @@ var slugRun = regexp.MustCompile(`[^a-z0-9]+`)
 // agent type with a suffix from its agent_id (the same on SubagentStop, so
 // the stop hook finds the row), or a short random one when agent_id has no
 // letters or digits, so two subagents in one parent never share a session row.
+// The suffix is the id's last 8 characters: a Codex id is a time-ordered
+// UUID whose first ones are the same for subagents spawned together.
 func subagentName(agentType, agentID string) string {
 	base := strings.Trim(slugRun.ReplaceAllString(strings.ToLower(agentType), "-"), "-")
 	if len(base) > 40 {
@@ -29,7 +31,7 @@ func subagentName(agentType, agentID string) string {
 		base = "subagent"
 	}
 	if id := slugRun.ReplaceAllString(strings.ToLower(agentID), ""); id != "" {
-		return base + "-" + id[:min(len(id), 8)]
+		return base + "-" + id[max(0, len(id)-8):]
 	}
 	var b [2]byte
 	_, _ = rand.Read(b[:])
@@ -43,9 +45,12 @@ var (
 )
 
 // SubagentHook is the SubagentStart and SubagentStop hook `agentbus install`
-// installs in Claude Code (ADR 0016). A SubagentStop ends the subagent's
-// session row (#112); everything below describes SubagentStart. Claude subagents share the parent's MCP
-// process, so without a register of their own they act as the parent. The
+// installs in Claude Code, and the SubagentStart hook it installs in Codex
+// (ADR 0016). A SubagentStop ends the subagent's session row (#112);
+// everything below describes SubagentStart. Claude subagents share the
+// parent's MCP process, so without a register of their own they act as the
+// parent; a Codex subagent has its own process and is nobody until it
+// registers. Both send the parent conversation's session_id. The
 // hook cannot see the dispatch prompt, so when its session (resolved by
 // session_id first, through session_bindings for a lapsed row, then by the
 // harness process for a keyless row; ADR 0035, ADR 0017) is registered it prints additionalContext telling the subagent

@@ -581,6 +581,9 @@ func (b *Bus) TaskUpdate(as string, p TaskPatch) (TaskUpdateResult, error) {
 	if final == nil {
 		return TaskUpdateResult{}, internal(fmt.Errorf("task %d missing after update", newTask.ID))
 	}
+	if err := b.noticeTaskAssigned(tx, as, cur, *final); err != nil {
+		return TaskUpdateResult{}, err
+	}
 	res := TaskUpdateResult{Task: *final, Replaced: cur.seq}
 	if err := b.storeReceipt(tx, as, key, p, res); err != nil {
 		return TaskUpdateResult{}, internal(err)

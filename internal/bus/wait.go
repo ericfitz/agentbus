@@ -379,7 +379,7 @@ func (b *Bus) peek(as string, channels []string, includeOwn bool, skipBelow map[
 
 // UnreceivedPeerDMs is the number of messages on as's DM channel that as has
 // not been handed and that neither as, the upgrade coordinator nor the lease
-// notifier sent, capped at receive_max_count. The exclusions apply in the
+// or task notifier sent, capped at receive_max_count. The exclusions apply in the
 // query, before the limit, so bus-sent DMs cannot push a peer DM out of the
 // count. As has no subscription to the channel: 0. Read only.
 func (b *Bus) UnreceivedPeerDMs(as string) (int, error) {
@@ -394,8 +394,8 @@ func (b *Bus) UnreceivedPeerDMs(as string) (int, error) {
 	}
 	var n int
 	err = b.db.QueryRow(`SELECT count(*) FROM (SELECT 1 FROM messages
-		WHERE channel=? AND seq>? AND tombstone=0 AND sender<>? AND sender<>? AND sender<>?
-		ORDER BY seq LIMIT ?)`, ch, floor, as, CoordinatorName, LeaseSenderName, b.cfg.ReceiveMaxCount).Scan(&n)
+		WHERE channel=? AND seq>? AND tombstone=0 AND sender<>? AND sender<>? AND sender<>? AND sender<>?
+		ORDER BY seq LIMIT ?)`, ch, floor, as, CoordinatorName, LeaseSenderName, TaskSenderName, b.cfg.ReceiveMaxCount).Scan(&n)
 	if err != nil {
 		return 0, internal(err)
 	}

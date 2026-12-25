@@ -636,6 +636,9 @@ func (b *Bus) TaskCreate(as string, in TaskCreateInput) (Task, error) {
 	if created == nil {
 		return Task{}, internal(fmt.Errorf("task %d missing after insert", seq))
 	}
+	if err := b.noticeTaskAssigned(tx, as, nil, *created); err != nil {
+		return Task{}, err
+	}
 	if err := b.storeReceipt(tx, as, key, in, *created); err != nil {
 		return Task{}, internal(err)
 	}

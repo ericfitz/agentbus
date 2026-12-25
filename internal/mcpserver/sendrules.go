@@ -18,10 +18,10 @@ type matchedRules struct {
 
 // matchRules returns the channel entry named channel, then the agent entry
 // named by the part of as before its first "/" (so Sam covers Sam/impl, never
-// Samantha). The bus's own inboxes (dm/agentbus-upgrade, dm/agentbus-lease)
-// match nothing: a reply to a bus sender must never be blocked by a rule.
+// Samantha). The bus's own inboxes (dm/agentbus-upgrade, dm/agentbus-lease,
+// dm/agentbus-tasks) match nothing: a reply to a bus sender must never be blocked by a rule.
 func matchRules(cfg config.Config, as, channel string) []matchedRules {
-	if channel == "dm/"+bus.CoordinatorName || channel == "dm/"+bus.LeaseSenderName {
+	if channel == "dm/"+bus.CoordinatorName || channel == "dm/"+bus.LeaseSenderName || channel == "dm/"+bus.TaskSenderName {
 		return nil
 	}
 	var out []matchedRules

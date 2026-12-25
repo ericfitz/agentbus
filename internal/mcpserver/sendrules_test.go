@@ -28,7 +28,7 @@ func TestMatchRules(t *testing.T) {
 	// A unit test cannot drive an upgrade drain, so the bus-inbox exemption is
 	// asserted here, at the one place send rules are matched.
 	cfg.Agents["Sam"] = config.SendRules{RequiredTags: []string{"request"}, Enforcement: "reject"}
-	for _, ch := range []string{"dm/agentbus-upgrade", "dm/agentbus-lease"} {
+	for _, ch := range []string{"dm/agentbus-upgrade", "dm/agentbus-lease", "dm/agentbus-tasks"} {
 		if got := matchRules(cfg, "Sam", ch); len(got) != 0 {
 			t.Fatalf("%s must match no rules: %v", ch, got)
 		}

@@ -1162,7 +1162,7 @@ func (b *Bus) Discover(as string) ([]Session, error) {
 // agentbus keeps for itself (#112).
 func reservedName(s string) bool {
 	head, _, _ := strings.Cut(s, "/")
-	return skeletonIs(head, CoordinatorName, LeaseSenderName)
+	return skeletonIs(head, CoordinatorName, LeaseSenderName, TaskSenderName)
 }
 
 //go:generate go run confusables_gen.go

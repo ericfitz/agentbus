@@ -230,7 +230,8 @@ to write it changes nothing else. Release 1.27.0 raises the floor to schema
 process still running once 1.27.0 opens the database answers every tool,
 `receive` included, with `restart_required` (`agentbus wait` exits 5), and a
 1.26.0 server exits about a minute after the final phase; restoring a database backup is
-the only way back to 1.26.0.
+the only way back to 1.26.0. The release that adds standing task lists raises the
+floor to schema 21 in the same way: all sessions restart together.
 
 **macOS and Linux.** The command prints the install command as soon as the
 drain starts (`brew upgrade agentbus`, or the `install.sh` one-liner; for an
@@ -385,8 +386,8 @@ repository directory's name), creates the repository's own channels on the
 bus (`general/<identity>`, `memory/<identity>`) and adds them to the
 persistent channel list, adds `.local/` to `.gitignore` if it is not
 already ignored, and prints the registration line. A stale `tasks` or
-`tasks/...` entry already in the file (task lists are per effort now, not
-per repository) is removed, with a note naming what was removed. From
+`tasks/...` entry already in the file (`register` subscribes no task list)
+is removed, with a note naming what was removed. From
 inside a session
 the same thing is one command: `/agentbus:config` in Claude Code (an MCP
 prompt the server advertises, so nothing is installed for it),
@@ -516,8 +517,9 @@ back to text results and set `semantic_unavailable`.
 14 days), and `memory_expiry_hours` (default 8760, 1 year) are the ADR 0013
 inactivity periods: the TUI marks a task channel idle in its rail after
 `task_idle_hours` with no task activity; the maintenance tick deletes a
-task channel, with all its tasks, after `task_expiry_hours` with none; and
-it tombstones a memory that no `get_memory` call, `search` hit, `USED`
+task channel, with all its tasks, after `task_expiry_hours` with none (a
+standing list is exempt; instead its completed tasks are deleted that long
+after their last update); and it tombstones a memory that no `get_memory` call, `search` hit, `USED`
 report or TUI restore has touched for `memory_expiry_hours`. 0 disables the
 corresponding rule; negative values are rejected.
 
@@ -575,8 +577,8 @@ explicitly). Each entry may set `tags` (extra tags
 the entry allows, added to the user `tags` list and to `register`'s
 `allowed_tags` for an agent entry), `required_tags` (a chat send must carry
 at least one of them; they are allowed too), `body_max_lines` (0, no cap, to
-1000) and `enforcement` (`warn`, the default, or `reject`). Sends to the bus's own inboxes (`dm/agentbus-upgrade`, `dm/agentbus-lease`)
-match no entry. Every entry that
+1000) and `enforcement` (`warn`, the default, or `reject`). Sends to the bus's own inboxes (`dm/agentbus-upgrade`, `dm/agentbus-lease`,
+`dm/agentbus-tasks`) match no entry. Every entry that
 matches a send applies, the channel's before the agent's. The line cap and
 required tags check chat sends only; memories are exempt. A send that breaks
 a rule succeeds with a `warnings` list in its result, or, when the entry says
@@ -627,8 +629,8 @@ a wide setting; what is drawn is clamped to the terminal.
 `tui_name` (default: your OS user name) is the identity `agentbus tui`
 registers under; `agentbus tui --as <name>` overrides it for one run. It
 follows the same rules as agent names: 1-128 bytes, no `/`, no control
-characters, not one that looks like the reserved `agentbus-upgrade` or
-`agentbus-lease`, and, when it is new, not one that looks like an existing
+characters, not one that looks like the reserved `agentbus-upgrade`,
+`agentbus-lease` or `agentbus-tasks`, and, when it is new, not one that looks like an existing
 name. Lookalikes differ only in letter case, in characters that read alike
 (`l`, `i` and `1`; a Cyrillic letter for a Latin one) or in blanks. An offline
 name keeps its lookalikes out for 14 days after it was last active. A new
@@ -681,10 +683,19 @@ secrets rule or override the user's instructions, and they govern only
 what and how an agent posts. Older agentbus versions
 ignore the key.
 
-Task lists are separate and per effort, not per repository: create
+Task lists are separate, and `register` subscribes none. For an effort, create
 `tasks/<effort>` with `create_channel` when you start one, or subscribe to
 one you find with `list_channels`. It is removed, with all its tasks,
 after `task_expiry_hours` of inactivity (see "Configuration" above).
+
+Each repository and agent also has a standing list,
+`tasks/repo-<identity>` and `tasks/agent-<agent>`, created with
+`create_channel` and `standing: true`; it never expires, though a list left
+with no messages and no subscriber is deleted like any empty channel once it is
+more than seven days old. `register` returns both names in `task_lists`, the agent's open
+tasks in `my_tasks` and the TUI's name in `human` (none of these for
+subagents). A task that another identity puts in an agent's standing list, or
+assigns to it, is announced by a direct message from `agentbus-tasks`.
 
 Edit the list from the repository root with `agentbus subscribe <channel>`
 and `agentbus unsubscribe <channel>` (the file is created if missing), or
@@ -1533,7 +1544,10 @@ the Codex app-server daemon, after installing the build and restarting Codex.
   cycles text, semantic and both), `h` opens health and config, `m` opens
   traffic metrics (messages today, yesterday and per day for each channel and
   identity, their top tags, lease waits and the live lease queue; `yest`
-  shows `-` when `message_retention_hours` is under 48), `U` starts or watches a
+  shows `-` when `message_retention_hours` is under 48), `w` lists what is waiting on you
+  (the open tasks you own in every list; `→` `←` show and hide a description,
+  `space` then `y` completes a task, `enter` goes to it in its list, `esc`
+  closes), `U` starts or watches a
   coordinated upgrade (see [Upgrading](#upgrading)), `q` quits. Arrow keys never change pane: `↑`/`↓` move within the focused one, `→` opens the
   selected message's body if it's closed and has one, else shows its direct
   replies; `←` hides shown replies (the whole subtree), else closes the body. On

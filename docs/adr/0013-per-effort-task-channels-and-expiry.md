@@ -2,6 +2,7 @@
 
 Status: Accepted 2026-09-27. Decided by the user.
 Default `task_expiry_hours` changed to 336 (14 days) by ADR 0024.
+Amended by ADR 0043 (standing lists).
 
 ## Context
 

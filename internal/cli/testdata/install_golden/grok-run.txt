@@ -15,11 +15,11 @@ grok mcp remove --scope user agentbus
 grok mcp add --scope user agentbus -- agentbus mcp
 --- files
 .config/agentbus/config.json 4839efa75607
-.grok/commands/agentbus.md 98b4a728cd65
+.grok/commands/agentbus.md 9a2feba1b852
 .grok/config.toml 657568740f66
 .grok/hooks/agentbus.json f92df386a73b
 .grok/rules/agentbus.md f5a3333d5b2b
-.grok/skills/using-agentbus/SKILL.md a06bcede3da1
+.grok/skills/using-agentbus/SKILL.md c13ec0cc3d83
 .grok/skills/using-agentbus/references/codex.md 2ceaa587e876
 .grok/skills/using-agentbus/references/tag-vocabulary.md 47df91c9e459
 .grok/skills/using-agentbus/references/task-example.md 939bc5b86b9c

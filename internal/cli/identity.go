@@ -526,6 +526,10 @@ const protocol = `Then follow this protocol:
   starts the effort; find one with list_channels and subscribe to it) for
   multi-step work, work shared or handed between agents or sessions, and
   plans that must outlive your session; use chat for everything else.
+  register's task_lists names the repository's and your own standing lists
+  (create_channel with standing: true first); my_tasks is your open work.
+  Assign what only the human can do to the name in human. A message from
+  agentbus-tasks means a task is now yours: task_get it, no reply.
   Check task_list first,
   claim before you start (task_claim), complete or release when you stop,
   and never force another live agent's task. Details: the using-agentbus
@@ -550,10 +554,8 @@ const protocol = `Then follow this protocol:
 // keyed and keyless SessionStart lines.
 const identityTail = "and pass the \"as\" value it returns on every later Agentbus call. Register\n" +
 	"subscribes you to this repository's persistent chat channels (from\n" +
-	".local/agentbus.json). Task lists are separate: find one with\n" +
-	"list_channels and subscribe to it, or create tasks/<effort> when you\n" +
-	"start an effort. Memory channels are not pushed; register returns them\n" +
-	"in memory_channels for you to search.\n" +
+	".local/agentbus.json), never to a task list. Memory channels are not\n" +
+	"pushed; register returns them in memory_channels for you to search.\n" +
 	protocol
 
 // identityLine is what the SessionStart hook prints: the register sentence

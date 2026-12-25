@@ -713,8 +713,8 @@ func (in *initer) removeRepo(root string) error {
 // bus and adds them to the persistent channel list. A pre-ADR-0007 project
 // channel (<identity>, <identity>-memory) is renamed to its prefixed name,
 // history included, and dropped from the list. It no longer creates
-// tasks/<identity> (ADR 0013): task lists are per effort, created as
-// needed, not by config. Any "tasks" or "tasks/..." entry already in the
+// tasks/<identity> (ADR 0013): register subscribes no task list; lists are
+// created as needed, not by config. Any "tasks" or "tasks/..." entry already in the
 // persistent list — a pre-ADR-0013 tasks/<identity>, or the old
 // machine-wide default — is removed and reported; the channel itself stays
 // on the bus until it expires.
@@ -761,7 +761,7 @@ func (in *initer) projectChannels(root string) error {
 		}
 	}
 	if len(tasks) > 0 {
-		in.say("removed task-list entries from the persistent channel list: %s (task lists are per effort now; create tasks/<effort> when you start one)", strings.Join(tasks, ", "))
+		in.say("removed task-list entries from the persistent channel list: %s (register subscribes no task list)", strings.Join(tasks, ", "))
 	}
 	return printChannels(in.out, f.Identity, list)
 }

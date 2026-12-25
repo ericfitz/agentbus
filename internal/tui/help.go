@@ -61,6 +61,7 @@ func (m Model) helpLines() []string {
 		{"U", "upgrade: start or watch the coordinated-upgrade drain (y starts; F then y forces; C then y cancels; j/k pgup/pgdn scroll a long participant list)"},
 		{"h", "health and config"},
 		{"m", "traffic: messages per channel and identity, top tags, lease waits and the lease queue"},
+		{"w", "waiting on you: open tasks you own in every list"},
 		{"?", "this help"},
 		{"q", "quit"},
 		{"", ""},

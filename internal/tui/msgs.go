@@ -19,6 +19,11 @@ type (
 		leases  []bus.ResourceLease
 		err     error
 	}
+	// waitingMsg is the open-task read for the w overlay.
+	waitingMsg struct {
+		tasks []bus.OpenTask
+		err   error
+	}
 	// binaryTickMsg is the 1 s poll for a new binary in the final phase.
 	binaryTickMsg struct{}
 	// versionMsg is the result of running `<path> version` off the update loop.

@@ -309,6 +309,8 @@ func (m Model) View() string {
 		return m.viewHealth()
 	case modeMetrics:
 		return m.viewMetrics()
+	case modeWaiting:
+		return m.viewWaiting()
 	case modeHelp:
 		return m.viewHelp()
 	case modeAssign:

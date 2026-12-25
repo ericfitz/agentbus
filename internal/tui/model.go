@@ -29,6 +29,7 @@ const (
 	modeSearch
 	modeHealth
 	modeMetrics // m: traffic per channel and identity, lease waits and the live lease queue
+	modeWaiting // w: the open tasks the TUI's identity owns in every list
 	modeHelp
 	modeConfirmChannel // d on the channel list; y deletes, anything else cancels
 	modeAssign         // a in a task list: pick who the cursor task goes to
@@ -148,6 +149,7 @@ type Model struct {
 	}
 	health        healthState
 	metrics       metricsState
+	waiting       waitingState
 	helpScroll    int
 	upgrade       upgradeState
 	upgradeGen    int                      // bumped by each start, force or cancel result; a status requested before it must not override it
@@ -294,8 +296,13 @@ func (m Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if m.mode == modeMetrics {
 			cmds = append(cmds, m.metricsCmd())
 		}
+		if m.mode == modeWaiting {
+			cmds = append(cmds, m.waitingCmd())
+		}
 	case metricsMsg:
 		m.onMetrics(msg)
+	case waitingMsg:
+		m.onWaiting(msg)
 	case statusMsg:
 		cmds = append(cmds, m.onStatus(msg))
 	case upgradeMsg:
@@ -451,6 +458,9 @@ func (m Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		cmds = append(cmds, m.applyMemAction(msg))
 	case taskWriteMsg:
 		cmds = append(cmds, m.applyTaskWrite(msg))
+		if m.mode == modeWaiting {
+			cmds = append(cmds, m.waitingCmd())
+		}
 	}
 	switch m.mode {
 	case modeInsert:
@@ -465,6 +475,8 @@ func (m Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		cmds = append(cmds, m.updateHealth(msg))
 	case modeMetrics:
 		cmds = append(cmds, m.updateMetrics(msg))
+	case modeWaiting:
+		cmds = append(cmds, m.updateWaiting(msg))
 	case modeHelp:
 		cmds = append(cmds, m.updateHelp(msg))
 	case modeAssign:
@@ -763,6 +775,8 @@ func (m *Model) updateNormal(msg tea.Msg) tea.Cmd {
 		return m.openHealth()
 	case "m":
 		return m.openMetrics()
+	case "w":
+		return m.openWaiting()
 	case "?":
 		return m.openHelp()
 	}

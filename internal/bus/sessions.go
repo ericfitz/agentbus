@@ -35,6 +35,11 @@ type Registration struct {
 	// this one), so a session need not call discover to learn it is not alone.
 	// Omitted when discovery is disabled.
 	Others []Session `json:"others,omitempty"`
+	// TaskLists, MyTasks and Human are set by FillTasks for a top-level
+	// agent; the MCP server calls it.
+	TaskLists *TaskLists `json:"task_lists,omitempty"`
+	MyTasks   []OpenTask `json:"my_tasks,omitempty"`
+	Human     string     `json:"human,omitempty"`
 	// TagSubscriptions reports the persistent tag sets register applied (.local/agentbus.json).
 	TagSubscriptions [][]string `json:"tag_subscriptions,omitempty"`
 	// RepoTags lists the repository's own approved tags (.local/agentbus.json

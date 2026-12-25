@@ -3,6 +3,7 @@ package bus
 import (
 	"database/sql"
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -414,5 +415,43 @@ func TestTaskCreateClaimWithOpenBlocker(t *testing.T) {
 	got := mustCreate(t, b, TaskCreateInput{Subject: "second", Claim: true, BlockedBy: []int64{blocker.ID}})
 	if got.Status != "in_progress" {
 		t.Fatalf("%+v", got)
+	}
+}
+
+func TestOpenTasks(t *testing.T) {
+	b := newTestBus(t)
+	reg(t, b, "Sam")
+	reg(t, b, "Kim")
+	for _, c := range []string{"tasks/a", "tasks/b", "tasks/agent-Sam"} {
+		if _, err := b.CreateChannel("Sam", c, "memory"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	kim, done, busy := "Kim", "completed", "in_progress"
+	mine := mustCreate(t, b, TaskCreateInput{Channel: "tasks/b", Subject: "pending", Description: "how", Claim: true})
+	update(t, b, "Sam", TaskPatch{ID: mine.ID, Status: new("pending"), Owner: new("Sam")})
+	later := mustCreate(t, b, TaskCreateInput{Channel: "tasks/a", Subject: "touched last", Claim: true})
+	first := mustCreate(t, b, TaskCreateInput{Channel: "tasks/a", Subject: "in progress", Claim: true})
+	unowned := mustCreate(t, b, TaskCreateInput{Channel: "tasks/agent-Sam", Subject: "unowned"})
+	finished := mustCreate(t, b, TaskCreateInput{Channel: "tasks/agent-Sam", Subject: "finished"})
+	update(t, b, "Sam", TaskPatch{ID: finished.ID, Status: &done})
+	theirs := mustCreate(t, b, TaskCreateInput{Channel: "tasks/a", Subject: "Kim's"})
+	update(t, b, "Sam", TaskPatch{ID: theirs.ID, Owner: &kim})
+	time.Sleep(2 * time.Millisecond)
+	update(t, b, "Sam", TaskPatch{ID: later.ID, Status: &busy, Description: new("newer")})
+
+	got, err := b.OpenTasks("Sam", "tasks/agent-Sam")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var ids []int64
+	for _, tk := range got {
+		ids = append(ids, tk.ID)
+	}
+	if want := []int64{first.ID, later.ID, unowned.ID, mine.ID}; !slices.Equal(ids, want) {
+		t.Fatalf("ids = %v, want %v: %+v", ids, want, got)
+	}
+	if m := got[3]; m.Channel != "tasks/b" || m.Description != "how" || m.Status != "pending" || m.Owner != "Sam" {
+		t.Fatalf("%+v", m)
 	}
 }

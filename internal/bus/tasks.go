@@ -1,10 +1,12 @@
 package bus
 
 import (
+	"cmp"
 	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 )
@@ -58,6 +60,25 @@ type Task struct {
 	UpdatedBy    string            `json:"updated_by"`
 
 	seq int64 // live revision's seq; unexported, not serialized
+}
+
+// TaskLists names an agent's standing lists: its repository's, omitted
+// without a repository file, and its own.
+type TaskLists struct {
+	Repo  string `json:"repo,omitempty"`
+	Agent string `json:"agent"`
+}
+
+// OpenTask is one task that is not completed, as OpenTasks returns it.
+type OpenTask struct {
+	ID           int64   `json:"id"`
+	Channel      string  `json:"channel"`
+	Subject      string  `json:"subject"`
+	Description  string  `json:"description,omitempty"`
+	Status       string  `json:"status"`
+	Owner        string  `json:"owner,omitempty"`
+	OpenBlockers []int64 `json:"open_blockers,omitempty"`
+	UpdatedAt    int64   `json:"updated_at"`
 }
 
 // TaskSummary is one row of a task_list result.
@@ -713,6 +734,68 @@ func (b *Bus) TaskGet(as string, id int64) (Task, error) {
 func taskSummaryBytes(s TaskSummary) int {
 	j, _ := json.Marshal(s)
 	return len(j)
+}
+
+func openTaskBytes(t OpenTask) int {
+	j, _ := json.Marshal(t)
+	return len(j)
+}
+
+// OpenTasks returns the open tasks owner owns in any task list, plus every
+// open task in list when it is not empty, ordered by channel, then oldest
+// update first.
+//
+// shortcut: it reads every task list; add an owner index when lists number
+// in the thousands.
+func (b *Bus) OpenTasks(owner, list string) ([]OpenTask, error) {
+	chans, err := b.listChannels(b.db, false)
+	if err != nil {
+		return nil, err
+	}
+	var out []OpenTask
+	for _, c := range chans {
+		if !IsTaskChannel(c.Name) {
+			continue
+		}
+		ts, err := loadTasks(b.db, c.Name)
+		if err != nil {
+			return nil, err
+		}
+		for _, t := range ts {
+			if t.Status != "completed" && (t.Owner == owner || c.Name == list) {
+				out = append(out, OpenTask{ID: t.ID, Channel: t.Channel, Subject: t.Subject, Description: t.Description,
+					Status: t.Status, Owner: t.Owner, OpenBlockers: t.OpenBlockers, UpdatedAt: t.UpdatedAt})
+			}
+		}
+	}
+	slices.SortStableFunc(out, func(x, y OpenTask) int {
+		return cmp.Or(cmp.Compare(x.Channel, y.Channel), cmp.Compare(x.UpdatedAt, y.UpdatedAt))
+	})
+	return out, nil
+}
+
+// FillTasks sets reg's task list names, its open tasks (without
+// descriptions, trimmed to the result budget) and the human's name. A
+// subagent gets none of them. repoIdentity is "" without a repository file.
+func (b *Bus) FillTasks(reg *Registration, repoIdentity string) error {
+	own := agentTaskList(reg.Sender)
+	if own == "" {
+		return nil
+	}
+	reg.TaskLists = &TaskLists{Agent: own}
+	if repoIdentity != "" {
+		reg.TaskLists.Repo = TaskPrefix + "repo-" + repoIdentity
+	}
+	reg.Human = b.cfg.TUIName
+	ts, err := b.OpenTasks(reg.Sender, own)
+	if err != nil {
+		return err
+	}
+	for i := range ts {
+		ts[i].Description = ""
+	}
+	reg.MyTasks = trimToBytes(ts, openTaskBytes, min(b.cfg.ResultDefaultKiB*1024, trimHardCeilingBytes))
+	return nil
 }
 
 // TaskList returns channel's live tasks in depth-first tree order, filtered

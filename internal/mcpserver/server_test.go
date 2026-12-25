@@ -2112,3 +2112,41 @@ func TestCreateStandingListShowsInListChannels(t *testing.T) {
 	}
 	t.Fatalf("no standing tasks/repo-x in %+v", chans)
 }
+
+func TestRegisterReturnsTaskListsAndOpenTasks(t *testing.T) {
+	dir := t.TempDir()
+	_ = os.MkdirAll(filepath.Join(dir, ".git"), 0o755)
+	writeRepoFile(t, dir, `{"identity":"proj"}`)
+	cs := testSessionIn(t, dir)
+	call(t, cs, "register", map[string]any{"name": "Sam"})
+	call(t, cs, "create_channel", map[string]any{"as": "Sam", "name": "tasks/work", "kind": "memory"})
+	call(t, cs, "task_create", map[string]any{"as": "Sam", "channel": "tasks/work", "subject": "do it", "description": "how", "claim": true})
+	reg, _ := call(t, cs, "register", map[string]any{"name": "Sam"})
+	lists, _ := reg["task_lists"].(map[string]any)
+	if lists["repo"] != "tasks/repo-proj" || lists["agent"] != "tasks/agent-Sam" || reg["human"] != config.Default().TUIName {
+		t.Fatal(reg)
+	}
+	mine, _ := reg["my_tasks"].([]any)
+	if len(mine) != 1 {
+		t.Fatal(reg)
+	}
+	if tk := mine[0].(map[string]any); tk["subject"] != "do it" || tk["channel"] != "tasks/work" || tk["description"] != nil {
+		t.Fatal(tk)
+	}
+
+	sub, _ := call(t, cs, "register", map[string]any{"name": "child", "parent": "Sam"})
+	for _, k := range []string{"task_lists", "my_tasks", "human"} {
+		if _, ok := sub[k]; ok {
+			t.Fatalf("a subagent has no %s: %v", k, sub)
+		}
+	}
+
+	if err := os.Remove(filepath.Join(dir, ".local", "agentbus.json")); err != nil {
+		t.Fatal(err)
+	}
+	reg, _ = call(t, cs, "register", map[string]any{"name": "Sam"})
+	lists, _ = reg["task_lists"].(map[string]any)
+	if _, ok := lists["repo"]; ok || lists["agent"] != "tasks/agent-Sam" {
+		t.Fatal(reg)
+	}
+}

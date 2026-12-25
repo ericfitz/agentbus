@@ -215,9 +215,20 @@ func (p *proc) call(t *testing.T, name string, args map[string]any) (map[string]
 	return out, ""
 }
 
+// writeConfig writes body as the config of a spawned process, with a fixed
+// tui_name: the default is the OS user, whose lookalikes the bus refuses.
 func writeConfig(t *testing.T, dir, body string) {
 	t.Helper()
-	if err := os.WriteFile(filepath.Join(dir, "config.json"), []byte(body), 0o600); err != nil {
+	var cfg map[string]any
+	if err := json.Unmarshal([]byte(body), &cfg); err != nil {
+		t.Fatalf("config %s: %v", body, err)
+	}
+	cfg["tui_name"] = "human"
+	data, err := json.Marshal(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "config.json"), data, 0o600); err != nil {
 		t.Fatalf("write config.json: %v", err)
 	}
 }

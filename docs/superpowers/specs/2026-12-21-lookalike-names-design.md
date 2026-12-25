@@ -102,6 +102,6 @@ own process, so the bus cannot tell them from a stranger; names are not credenti
 - The suffix walk also steps over a used-before name that looks like another live or remembered one.
 - `tui_name` always blocks its lookalikes, even if no agentbus TUI has run, and the suffix walk never
   hands it out. A lookalike registered before this can still re-register, and still blocks a new
-  `tui_name`.
+  `tui_name`. A lookalike of it is refused anywhere in a subagent's path.
 - A name with nothing visible, or with a symbol that looks like `/`, is refused; a letter that looks
   like one (Katakana no) is not.

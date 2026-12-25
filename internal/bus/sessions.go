@@ -133,7 +133,7 @@ func lookRule(name string) error {
 	if len(toks) == 0 {
 		return errors.New("must have a visible character")
 	}
-	if strings.Contains(norm.NFKC.String(name), "/") || slices.ContainsFunc(toks, func(t skelToken) bool { return t.optional && string(t.runes) == "/" }) {
+	if strings.Contains(norm.NFKC.String(name), "/") || slices.ContainsFunc(toks, func(t skelToken) bool { return t.optional && strings.Contains(string(t.runes), "/") }) {
 		return errors.New("must not contain a character that looks like '/'")
 	}
 	return nil
@@ -553,6 +553,13 @@ func (b *Bus) registerKeyless(tx *sql.Tx, o RegisterOptions, now, regAt int64) (
 			}
 		}
 		base, sep = parent+"/"+name, "-"
+		// "Sam/PAT" is not a lookalike of pat as a whole, but it reads as the
+		// human's. The first part was checked above.
+		for _, part := range strings.Split(base, "/")[1:] {
+			if lookalikeKey(part) == lookalikeKey(b.cfg.TUIName) {
+				return "", false, nil, errf("validation", false, "%q in %q looks like the human's name (tui_name)", part, base)
+			}
+		}
 	}
 	// A process that holds several keyed conversations (Antigravity Desktop
 	// or IDE tabs sharing one MCP server) cannot tell which one a keyless

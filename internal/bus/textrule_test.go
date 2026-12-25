@@ -84,7 +84,7 @@ func TestCleanClientFieldDropsSpoofRunes(t *testing.T) {
 }
 
 func TestNameRuleRefusesMisleadingLooks(t *testing.T) {
-	for _, bad := range []string{"Sam\u2215x", "Sam\u2044x", "Sam\uff0fx", "Sam\u29f8x", "\u200b", "\u3164", " "} {
+	for _, bad := range []string{"Sam\u2215x", "Sam\u2044x", "Sam\u2afdx", "Sam\uff0fx", "Sam\u29f8x", "\u200b", "\u3164", " "} {
 		if NameRule(bad) == nil || ChannelNameRule("tasks/"+bad) == nil {
 			t.Errorf("%q accepted", bad)
 		}

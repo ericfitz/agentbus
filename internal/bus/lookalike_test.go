@@ -195,6 +195,12 @@ func TestRegisterRefusesLookalikeName(t *testing.T) {
 				t.Errorf("err = %v, want it to say parent", err)
 			}
 		}
+		for _, o := range []RegisterOptions{{Name: "other", Parent: "Sam/HUMAN"}, {Name: "HUMAN", Parent: "Sam"}} {
+			b.cfg.TUIName = "human"
+			if _, err := b.RegisterSession(o); err == nil || !strings.Contains(err.Error(), "tui_name") {
+				t.Errorf("%s/%s: err = %v, want a tui_name refusal", o.Parent, o.Name, err)
+			}
+		}
 		for _, parent := range []string{"Sam/", "/Sam", "Sam//impl", "/", "Sam/\u200b", "Sam\u2215x", "Sam/" + TaskSenderName, "Sam/" + LeaseSenderName + "/x"} {
 			if _, err := b.RegisterSession(RegisterOptions{Name: "other", Parent: parent, Context: "c"}); err == nil {
 				t.Errorf("parent %q registered", parent)

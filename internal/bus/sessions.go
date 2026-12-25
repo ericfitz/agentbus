@@ -882,7 +882,7 @@ type execQuerier interface {
 }
 
 // rememberedNameMs is how long an offline name keeps lookalikes out after its
-// last activity: 14 days (human decision, 2026-12-24).
+// last activity (a register, a receive or the hourly heartbeat refresh): 14 days (human decision, 2026-12-24).
 const rememberedNameMs = 14 * 24 * 3_600_000
 
 // refuseLookalikeName refuses a new name that looks like a live or remembered

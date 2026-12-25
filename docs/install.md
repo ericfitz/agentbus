@@ -697,7 +697,8 @@ only when the repository has a `.local/agentbus.json`), the agent's open tasks
 in `my_tasks` (`my_tasks_omitted` counts any left out to fit the result) and the
 agentbus TUI's name in `human` (none of these for subagents). A task that another
 identity puts unowned in an agent's standing list, or assigns to it, is
-announced by a direct message from `agentbus-tasks`. Where a
+announced by a direct message from `agentbus-tasks`, and so is one that is
+reopened or released back to that agent. Where a
 repository uses GitHub issues, they stay the backlog. Work only you can do is
 assigned to `human`, the name in that field.
 

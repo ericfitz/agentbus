@@ -102,6 +102,11 @@ func TestStandingListDropsOldCompletedTasks(t *testing.T) {
 			t.Errorf("task %d must stay", id)
 		}
 	}
+	// The kept parent must not make every tick take the write lock.
+	due, err := oldCompletedTasks(b.db, "tasks/work", b.nowMs()-int64(b.cfg.TaskExpiryHours)*3_600_000)
+	if err != nil || len(due) != 0 {
+		t.Errorf("due after cleanup = %+v, %v; want none", due, err)
+	}
 }
 
 // A list the cleanup emptied must not be reaped: recreated without the flag,
@@ -119,23 +124,5 @@ func TestEmptyStandingListIsNotReaped(t *testing.T) {
 	}
 	if kind, _ := b.ChannelKind("tasks/work"); kind != "memory" {
 		t.Fatal("empty standing list was reaped")
-	}
-}
-
-// An old completed parent with a live subtask is kept, so it must not make
-// every tick take the write lock.
-func TestStandingCleanupIgnoresHeldParent(t *testing.T) {
-	b := newTestBus(t)
-	sam := reg(t, b, "Sam")
-	if _, err := b.CreateStandingList(sam, "tasks/work", ""); err != nil {
-		t.Fatal(err)
-	}
-	held := mustCreate(t, b, TaskCreateInput{Subject: "held"}).ID
-	mustCreate(t, b, TaskCreateInput{Subject: "open sub", Parent: held})
-	update(t, b, sam, TaskPatch{ID: held, Status: new("completed"), Result: "done"})
-	pastTaskExpiry(b)
-	names, err := b.standingListsDue(b.nowMs())
-	if err != nil || len(names) != 0 {
-		t.Fatalf("due = %v, %v; want none", names, err)
 	}
 }

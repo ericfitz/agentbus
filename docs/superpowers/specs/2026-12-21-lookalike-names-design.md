@@ -92,3 +92,12 @@ Follow-ups built with it (Claude's calls):
 
 Known limit: a subagent's `parent` is not tied to the caller. Codex subagents register from their
 own process, so the bus cannot tell them from a stranger; names are not credentials (ADR 0005).
+
+## Amendment 2026-12-25 (#121, Claude's calls)
+
+- The heartbeat refreshes a live session's inbox row hourly, so the 14 days run from the end of the
+  session, not from its last register or receive.
+- A subagent's parent is checked like a name. It is still not tied to the calling process, because
+  Codex subagents register from their own.
+- The suffix walk also steps over a used-before name that looks like a live one. One that looks like
+  an offline remembered name can still be handed out.

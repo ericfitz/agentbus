@@ -653,6 +653,7 @@ func TestCoordinatorNameReserved(t *testing.T) {
 		{Name: "agentbus-l\u212Ease", Context: "c"}, // estimated symbol
 		// Separator look-alikes stay separators, not an extra l (#115).
 		{Name: "agentbus-lease\u2502", Context: "c"},
+		{Name: "\u2502agentbus-lease", Context: "c"},
 		{Name: "agentbus\u2502lease", Context: "c"},
 		{Name: "agentbus\u2502\u2223ease", Context: "c"}, // one separator, one l
 	} {

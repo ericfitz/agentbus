@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"slices"
 	"strings"
 	"time"
 
@@ -419,13 +420,22 @@ func (b *Bus) standingTaskCleanup(ctx context.Context, now int64) error {
 		return nil
 	}
 	cutoff := now - int64(b.cfg.TaskExpiryHours)*3_600_000
-	names, err := b.standingListsDue(cutoff)
+	names, err := channelNames(b.db, "SELECT name FROM channels WHERE standing=1")
 	if err != nil {
 		return err
 	}
 	for _, n := range names {
 		if ctx.Err() != nil {
 			return nil
+		}
+		// Checked outside the transaction first, so an idle tick takes no
+		// write lock.
+		due, err := oldCompletedTasks(b.db, n, cutoff)
+		if err != nil {
+			return err
+		}
+		if len(due) == 0 {
+			continue
 		}
 		if err := b.dropOldCompletedTasks(n, cutoff); err != nil {
 			return err
@@ -434,14 +444,20 @@ func (b *Bus) standingTaskCleanup(ctx context.Context, now int64) error {
 	return nil
 }
 
-// standingListsDue is the standing lists that hold a task
-// dropOldCompletedTasks would remove, so an idle tick takes no write lock.
-func (b *Bus) standingListsDue(cutoff int64) ([]string, error) {
-	return channelNames(b.db, `SELECT name FROM channels c WHERE standing=1 AND EXISTS (SELECT 1 FROM messages m
-	  WHERE m.channel=c.name AND m.memory_id IS NOT NULL AND m.tombstone=0 AND m.created_at < ?
-	  AND CASE WHEN json_valid(m.content) THEN json_extract(m.content, '$.status')='completed' ELSE 0 END
-	  AND NOT EXISTS (SELECT 1 FROM messages s WHERE s.channel=c.name AND s.memory_id IS NOT NULL AND s.tombstone=0
-	    AND CASE WHEN json_valid(s.content) THEN json_extract(s.content, '$.parent')=m.memory_id ELSE 0 END))`, cutoff)
+// oldCompletedTasks is channel's completed tasks last revised before cutoff
+// that have no live subtask.
+func oldCompletedTasks(q querier, channel string, cutoff int64) ([]Task, error) {
+	ts, err := loadTasks(q, channel)
+	if err != nil {
+		return nil, err
+	}
+	parents := map[int64]bool{}
+	for _, t := range ts {
+		parents[t.Parent] = true
+	}
+	return slices.DeleteFunc(ts, func(t Task) bool {
+		return t.Status != "completed" || t.UpdatedAt >= cutoff || parents[t.ID]
+	}), nil
 }
 
 func (b *Bus) dropOldCompletedTasks(channel string, cutoff int64) error {
@@ -450,19 +466,12 @@ func (b *Bus) dropOldCompletedTasks(channel string, cutoff int64) error {
 		return err
 	}
 	defer func() { _ = tx.Rollback() }()
-	ts, err := loadTasks(tx, channel)
+	ts, err := oldCompletedTasks(tx, channel, cutoff)
 	if err != nil {
 		return err
 	}
-	parents := map[int64]bool{}
-	for _, t := range ts {
-		parents[t.Parent] = true
-	}
 	removed := 0
 	for _, t := range ts {
-		if t.Status != "completed" || t.UpdatedAt >= cutoff || parents[t.ID] {
-			continue
-		}
 		ok, err := b.tombstoneMemoryRow(tx, t.ID, t.seq)
 		if err != nil {
 			return err

@@ -419,9 +419,10 @@ func (b *Bus) standingTaskCleanup(ctx context.Context, now int64) error {
 		return nil
 	}
 	cutoff := now - int64(b.cfg.TaskExpiryHours)*3_600_000
-	// Only lists with an old enough row, so an idle tick takes no write lock.
+	// Only lists with an old completed task, so an idle tick takes no write lock.
 	names, err := channelNames(b.db, `SELECT name FROM channels c WHERE standing=1 AND EXISTS (SELECT 1 FROM messages m
-	  WHERE m.channel=c.name AND m.memory_id IS NOT NULL AND m.tombstone=0 AND m.created_at < ?)`, cutoff)
+	  WHERE m.channel=c.name AND m.memory_id IS NOT NULL AND m.tombstone=0 AND m.created_at < ?
+	  AND CASE WHEN json_valid(m.content) THEN json_extract(m.content, '$.status')='completed' ELSE 0 END)`, cutoff)
 	if err != nil {
 		return err
 	}

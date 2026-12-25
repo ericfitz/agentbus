@@ -143,13 +143,32 @@ unit of handoff: if you would otherwise write "remaining: X, Y, Z" in
 
 ### How to structure tasks
 
-- One deliverable per task, with an imperative subject ("Add tags column",
-  not "tags"). Put acceptance details in `description`.
-- `parent` breaks a task down; subtasks are ordered under it.
+Write a task for someone who has not read your plan: a newcomer, or a later
+session with none of your context.
+
+- **Size.** A task is what one agent can finish and land in one session (one
+  PR or commit series). Implementing, reviewing, fixing and merging it are
+  steps of that one task, not tasks. Do not mirror every plan step. Split a
+  subject that chains deliverables with "and".
+- **Subject.** Imperative verb and object, clear on its own, at most about 80
+  characters: "Reject bracketed hosts in Postgres URLs (#47)". No owner,
+  status, "Task 3" or "Batch 2", and no bare issue number or plan code; a
+  code may follow the words. Never rewrite it to report how the task ended.
+- **Description.** Write it when you create the task: the goal (why), where
+  (repo, files), done when (acceptance criteria), and the plan or issue.
+  Give the gist of any ADR, decision or code you cite. Leave out message
+  seqs, hashes and absolute paths. It stays a brief, not a journal: progress
+  goes in `set_status`, the outcome in `result`.
+- `parent` only when the children are themselves independent deliverables;
+  subtasks are ordered under it.
 - `blocked_by` only for a real ordering dependency (the blocked task cannot
   start until the blocker is complete). For priority, use sibling order:
   `before` / `after` a sibling id on create or update.
 - Keep `metadata` for machine-readable hints (branch, issue number).
+
+Not tasks: a decision or ruling (an ADR or a memory), a discussion topic or
+question (chat), a request to review finished work (a channel post with
+`@<name>`), a reminder or status (`set_status`).
 
 ### Lifecycle
 
@@ -164,15 +183,17 @@ unit of handoff: if you would otherwise write "remaining: X, Y, Z" in
 3. When you stop: `task_update` with `status: completed` and a required
    `result` (one line saying what the task produced, for example
    `result: "merged as 4f2c1ab; make verify green"`), or `task_release`
-   to hand it back. To hand a task you own to a specific agent,
+   to hand it back. For work that will not be done, complete the task with
+   the reason (`result: "Not done: superseded by #52"`) and leave the subject
+   as it is; it unblocks the tasks that waited on it. To hand a task you own to a specific agent,
    `task_update` with `owner: <their name>`; it keeps its status. Never leave a
    task claimed that you are not working on.
 4. Long-running work: claim with `leased_until` and renew it with
    `task_claim` again before it passes; an expired lease hands the task to
    the next claimer, and a `task_update` after expiry changes nothing.
 5. When your session ends, tasks you own return to `pending` on their own,
-   so a crash never strands work; anything half-done should be described
-   in the task before you stop.
+   so a crash never strands work. Before you stop with a task half-done, add
+   a short note to its description: what is finished and what is left.
 
 ### Coordinating through a list
 

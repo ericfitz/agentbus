@@ -836,9 +836,10 @@ func (m Model) renderRails() string {
 }
 
 // taskChannelIdle reports whether c is a task channel whose last activity
-// (ADR 0013) is older than TaskIdleHours; 0 disables the marker.
+// (ADR 0013) is older than TaskIdleHours; 0 disables the marker, and a
+// standing list is never idle.
 func (m Model) taskChannelIdle(c bus.Channel) bool {
-	if !bus.IsTaskChannel(c.Name) || c.LastActivity == 0 {
+	if !bus.IsTaskChannel(c.Name) || c.Standing || c.LastActivity == 0 {
 		return false
 	}
 	idle := m.c.cfg.TaskIdleHours

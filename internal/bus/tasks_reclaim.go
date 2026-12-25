@@ -175,24 +175,10 @@ var tickBegin = ctxDB.Begin
 // that has any (found by a read-only check first, so an idle list never
 // takes the write lock), stopping early once ctx's deadline has passed.
 func (b *Bus) reclaimAllAbandonedTasks(ctx context.Context) error {
-	rows, err := b.db.Query("SELECT name FROM channels WHERE name = 'tasks' OR name LIKE 'tasks/%'")
+	channels, err := channelNames(b.db, taskListsSQL)
 	if err != nil {
 		return err
 	}
-	var channels []string
-	for rows.Next() {
-		var name string
-		if err := rows.Scan(&name); err != nil {
-			_ = rows.Close()
-			return err
-		}
-		channels = append(channels, name)
-	}
-	if err := rows.Err(); err != nil {
-		_ = rows.Close()
-		return err
-	}
-	_ = rows.Close()
 
 	for _, ch := range channels {
 		if ctx.Err() != nil {

@@ -598,6 +598,11 @@ func (m *Model) renderTasks(ch string) string {
 	return strings.TrimRight(b.String(), "\n")
 }
 
+// updatedByLine is the dim "updated by" line under a task's details.
+func (m Model) updatedByLine(by string, at int64) string {
+	return m.theme.Style(m.theme.Dim).Render("updated by " + senderName(by) + " · " + stamp(at))
+}
+
 // renderTaskBlock draws t's expanded detail block, indented by indent
 // columns and word-wrapped to w: the description, its blockers (marking
 // which are still open, with subjects looked up in byID), metadata as dim
@@ -640,7 +645,7 @@ func (m *Model) renderTaskBlock(t bus.TaskSummary, byID map[int64]bus.TaskSummar
 		for _, k := range keys {
 			lines = append(lines, dim.Render(safeText(k+": "+detail.Metadata[k])))
 		}
-		lines = append(lines, dim.Render("updated by "+senderName(detail.UpdatedBy)+" · "+stamp(detail.UpdatedAt)))
+		lines = append(lines, m.updatedByLine(detail.UpdatedBy, detail.UpdatedAt))
 		content = strings.Join(lines, "\n")
 	}
 	wrapped := lipgloss.NewStyle().Width(max(w-indent, 1)).Render(content)

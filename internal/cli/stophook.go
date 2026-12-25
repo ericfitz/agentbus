@@ -219,11 +219,12 @@ func wakeSentence(cfg config.Config, as string, n int, where string) string {
 // UnloadedWakePrompt is the text of the turn the outliving waker queues for
 // as: the wake head alone, no status nudge and no channel names (human
 // decision, 2026-12-15). It counts only unreceived direct messages on as's
-// inbox that neither as, the upgrade coordinator nor the lease notifier sent,
+// inbox that neither as, the upgrade coordinator, the lease notifier nor the task
+// notifier sent,
 // and is "" when there are none or on any error. It checks neither the
 // upgrade drain nor liveness; the waker does.
 func UnloadedWakePrompt(b *bus.Bus, cfg config.Config, as string) string {
-	// A coordinator or lease notice alone never wakes a closed thread.
+	// A coordinator, lease or task notice alone never wakes a closed thread.
 	n, err := b.UnreceivedPeerDMs(as)
 	if err != nil || n == 0 {
 		return ""

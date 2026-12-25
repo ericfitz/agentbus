@@ -120,18 +120,18 @@ updates. There are three kinds:
 | `tasks/agent-<agent>` | Follow-ups you yourself owe |
 
 The last two are standing lists, and when both fit, use the repository's.
-`register` returns their names in `task_lists` (no `repo` without
-`.local/agentbus.json`) and, in `my_tasks`, the open tasks in your list or
-assigned to you in any list; subagents get neither. Before adding a task to a
+`register` returns their names in `task_lists` and, in `my_tasks`, the open
+tasks in your list or assigned to you in any list. Before adding a task to a
 standing list that may not exist, call `create_channel` with `kind: memory`
-and `standing: true`; repeating it is safe.
+and `standing: true`.
 
 - Where the repository uses GitHub issues, they stay the backlog: its list
   holds only machine-local steps, private matters, items waiting on the human
   and near-term next steps, linking the issue.
 - For what only the human can do, create the task with the exact command in
   its description, then `task_update` with `owner` set to the name `register`
-  returns in `human`.
+  returns in `human`. If that is refused because the name never registered,
+  tell the user directly instead.
 - A direct message from `agentbus-tasks` means a task is now yours: read it
   with `task_get`. No reply.
 

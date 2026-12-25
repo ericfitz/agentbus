@@ -12,9 +12,9 @@ import (
 )
 
 // TaskPrefix starts the name of every task-list channel: tasks/<name>, one
-// per effort (ADR 0013). The bare name "tasks" is no longer a default
-// (ADR 0007's machine-wide list), but an existing one still works as a task
-// list until it expires; create_channel still refuses to create a new one.
+// effort (ADR 0013) or a standing list. The bare name "tasks" is no longer a
+// default (ADR 0007's machine-wide list), but an existing one still works as a
+// task list until it expires; create_channel still refuses to create a new one.
 const TaskPrefix = "tasks/"
 
 // IsTaskChannel reports whether channel is a task list.
@@ -79,6 +79,7 @@ type OpenTask struct {
 	Owner        string  `json:"owner,omitempty"`
 	OpenBlockers []int64 `json:"open_blockers,omitempty"`
 	UpdatedAt    int64   `json:"updated_at"`
+	UpdatedBy    string  `json:"updated_by"`
 }
 
 // TaskSummary is one row of a task_list result.
@@ -741,6 +742,27 @@ func openTaskBytes(t OpenTask) int {
 	return len(j)
 }
 
+// taskListsSQL selects every task-list channel.
+const taskListsSQL = "SELECT name FROM channels WHERE name='tasks' OR name LIKE 'tasks/%' ORDER BY name"
+
+// channelNames is the one-column channel names query selects.
+func channelNames(db querier, query string, args ...any) ([]string, error) {
+	rows, err := db.Query(query, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	var names []string
+	for rows.Next() {
+		var n string
+		if err := rows.Scan(&n); err != nil {
+			return nil, err
+		}
+		names = append(names, n)
+	}
+	return names, rows.Err()
+}
+
 // OpenTasks returns the open tasks owner owns in any task list, plus every
 // open task in list when it is not empty, ordered by channel, then oldest
 // update first.
@@ -748,23 +770,20 @@ func openTaskBytes(t OpenTask) int {
 // shortcut: it reads every task list; add an owner index when lists number
 // in the thousands.
 func (b *Bus) OpenTasks(owner, list string) ([]OpenTask, error) {
-	chans, err := b.listChannels(b.db, false)
+	lists, err := channelNames(b.db, taskListsSQL)
 	if err != nil {
-		return nil, err
+		return nil, internal(err)
 	}
 	var out []OpenTask
-	for _, c := range chans {
-		if !IsTaskChannel(c.Name) {
-			continue
-		}
-		ts, err := loadTasks(b.db, c.Name)
+	for _, ch := range lists {
+		ts, err := loadTasks(b.db, ch)
 		if err != nil {
 			return nil, err
 		}
 		for _, t := range ts {
-			if t.Status != "completed" && (t.Owner == owner || c.Name == list) {
+			if t.Status != "completed" && (t.Owner == owner || ch == list) {
 				out = append(out, OpenTask{ID: t.ID, Channel: t.Channel, Subject: t.Subject, Description: t.Description,
-					Status: t.Status, Owner: t.Owner, OpenBlockers: t.OpenBlockers, UpdatedAt: t.UpdatedAt})
+					Status: t.Status, Owner: t.Owner, OpenBlockers: t.OpenBlockers, UpdatedAt: t.UpdatedAt, UpdatedBy: t.UpdatedBy})
 			}
 		}
 	}

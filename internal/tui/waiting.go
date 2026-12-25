@@ -158,6 +158,7 @@ func (m Model) waitingLines() (lines []string, lo, end int) {
 			if desc == "" {
 				desc = dim.Render("no description")
 			}
+			desc += "\n" + m.updatedByLine(t.UpdatedBy, t.UpdatedAt)
 			for _, l := range strings.Split(lipgloss.NewStyle().Width(w-8).Render(desc), "\n") {
 				add("    " + l)
 			}

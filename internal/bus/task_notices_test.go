@@ -95,7 +95,7 @@ func TestTaskNotices(t *testing.T) {
 			}
 			var err error
 			if c.standing {
-				_, err = b.CreateStandingList("Sam", c.list)
+				_, err = b.CreateStandingList("Sam", c.list, "")
 			} else {
 				_, err = b.CreateChannel("Sam", c.list, "memory")
 			}

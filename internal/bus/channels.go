@@ -93,7 +93,7 @@ type Channel struct {
 // remember before anyone creates a channel: "general" (ordinary) and
 // "memory" (memory). Decisions of 2026-09-09 (ADR 0002); the machine-wide
 // task list "tasks" that ADR 0007 added here is gone (ADR 0013): task lists
-// are per effort (tasks/<effort>), created as needed, not a default.
+// are created as needed (tasks/<effort>, or a standing list), not a default.
 var DefaultChannels = []Channel{{Name: "general", Kind: "ordinary"}, {Name: "memory", Kind: "memory"}}
 
 // ensureDefaults creates any missing default channel. A same-named channel
@@ -175,12 +175,12 @@ func (b *Bus) CreateChannel(as, name, kind string) (Channel, error) {
 
 // CreateStandingList creates a task list that never expires, or makes an
 // existing one standing (#119). Nothing clears the flag; deleting the list is
-// the way out.
-func (b *Bus) CreateStandingList(as, name string) (Channel, error) {
+// the way out. kind may be empty; any other than memory is refused.
+func (b *Bus) CreateStandingList(as, name, kind string) (Channel, error) {
 	if !strings.HasPrefix(name, TaskPrefix) {
 		return Channel{}, errf("validation", false, "only a task list (%s<name>) can be standing", TaskPrefix)
 	}
-	return b.createChannel(as, name, "memory", true)
+	return b.createChannel(as, name, kind, true)
 }
 
 func (b *Bus) createChannel(as, name, kind string, standing bool) (Channel, error) {
@@ -373,10 +373,10 @@ func (b *Bus) deleteChannel(name, except string, expiryCutoff int64) (Channel, b
 // reapEmptyChannels), so its subscribers keep it. Not configurable.
 const emptyChannelGrace = 7 * 24 * time.Hour
 
-// reapEmptyChannels is the tick's step: drop non-default channels holding no
-// messages (tombstones included) and no subscription from a live session,
-// that retention never removed a message from (evicted_before_seq = 0), and
-// created more than emptyChannelGrace ago (a new channel has had no
+// reapEmptyChannels is the tick's step: drop non-default, non-standing
+// channels holding no messages (tombstones included) and no subscription
+// from a live session, that retention never removed a message from
+// (evicted_before_seq = 0), and created more than emptyChannelGrace ago (a new channel has had no
 // chance to be used yet; create_channel does not subscribe its creator),
 // along with every subscription to a channel that no longer exists (the
 // stale sessions' rows on the channels just dropped). A subscription
@@ -401,6 +401,8 @@ func (b *Bus) reapEmptyChannels() error {
 	// cannot name a channel that survived.
 	rows, err := tx.Query(`DELETE FROM channels WHERE name NOT IN (`+strings.Repeat("?,", len(names)-1)+`?)
 	  AND name NOT LIKE 'dm/%'
+	  -- a reaped list could be recreated without the flag and then expire
+	  AND standing=0
 	  AND created_at < ?
 	  -- shortcut: a channel emptied only by sender deletes whose tombstones were then purged, or by memory expiry, still has evicted_before_seq 0 and counts as never used; upgrade to a per-channel used marker if that is ever reported.
 	  AND evicted_before_seq = 0

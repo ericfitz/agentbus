@@ -218,3 +218,12 @@ func TestWaitingDeletedTaskToastsAndDrops(t *testing.T) {
 		t.Errorf("row stays:\n%s", f.screen())
 	}
 }
+
+func TestWaitingDescriptionSaysWhoUpdated(t *testing.T) {
+	f, _, _, _ := waitingFixture(t)
+	f.key("w")
+	f.key("right")
+	if s := f.screen(); !inOrder(s, "git push origin main", "updated by Sam", "plug in the board") {
+		t.Errorf("view:\n%s", s)
+	}
+}

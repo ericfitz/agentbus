@@ -16,7 +16,7 @@ func pastTaskExpiry(b *Bus) time.Time {
 func TestStandingListSurvivesExpiry(t *testing.T) {
 	b := newTestBus(t)
 	sam := reg(t, b, "Sam")
-	c, err := b.CreateStandingList(sam, "tasks/repo-x")
+	c, err := b.CreateStandingList(sam, "tasks/repo-x", "")
 	if err != nil || !c.Standing || c.Kind != "memory" {
 		t.Fatalf("CreateStandingList = %+v, %v", c, err)
 	}
@@ -50,7 +50,7 @@ func TestExpiryRechecksStandingInsideDelete(t *testing.T) {
 	_, _ = b.CreateChannel(sam, "tasks/work", "memory")
 	tk := mustCreate(t, b, TaskCreateInput{Channel: "tasks/work", Subject: "ship it"})
 	cutoff := pastTaskExpiry(b).UnixMilli() - int64(b.cfg.TaskExpiryHours)*3_600_000
-	if _, err := b.CreateStandingList(sam, "tasks/work"); err != nil {
+	if _, err := b.CreateStandingList(sam, "tasks/work", ""); err != nil {
 		t.Fatal(err)
 	}
 	if err := b.expireStaleChannels(context.Background(), []string{"tasks/work"}, cutoff); err != nil {
@@ -64,7 +64,7 @@ func TestExpiryRechecksStandingInsideDelete(t *testing.T) {
 func TestStandingListDropsOldCompletedTasks(t *testing.T) {
 	b := newTestBus(t)
 	sam := reg(t, b, "Sam")
-	if _, err := b.CreateStandingList(sam, "tasks/work"); err != nil {
+	if _, err := b.CreateStandingList(sam, "tasks/work", ""); err != nil {
 		t.Fatal(err)
 	}
 	add := func(subject string, parent int64) int64 {
@@ -101,5 +101,23 @@ func TestStandingListDropsOldCompletedTasks(t *testing.T) {
 		if taskByID(ts, id) == nil {
 			t.Errorf("task %d must stay", id)
 		}
+	}
+}
+
+// A list the cleanup emptied must not be reaped: recreated without the flag,
+// it would later expire with open tasks.
+func TestEmptyStandingListIsNotReaped(t *testing.T) {
+	b := newTestBus(t)
+	sam := reg(t, b, "Sam")
+	if _, err := b.CreateStandingList(sam, "tasks/work", ""); err != nil {
+		t.Fatal(err)
+	}
+	at := time.Now().Add(emptyChannelGrace + time.Hour)
+	b.Now = func() time.Time { return at }
+	if err := b.reapEmptyChannels(); err != nil {
+		t.Fatal(err)
+	}
+	if kind, _ := b.ChannelKind("tasks/work"); kind != "memory" {
+		t.Fatal("empty standing list was reaped")
 	}
 }

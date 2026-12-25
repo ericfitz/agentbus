@@ -515,8 +515,8 @@ back to text results and set `semantic_unavailable`.
 
 `task_idle_hours` (default 168, 7 days), `task_expiry_hours` (default 336,
 14 days), and `memory_expiry_hours` (default 8760, 1 year) are the ADR 0013
-inactivity periods: the TUI marks a task channel idle in its rail after
-`task_idle_hours` with no task activity; the maintenance tick deletes a
+inactivity periods: the agentbus TUI marks a task channel, unless standing, idle
+in its rail after `task_idle_hours` with no task activity; the maintenance tick deletes a
 task channel, with all its tasks, after `task_expiry_hours` with none (a
 standing list is exempt; instead its completed tasks are deleted that long
 after their last update); and it tombstones a memory that no `get_memory` call, `search` hit, `USED`
@@ -690,12 +690,13 @@ after `task_expiry_hours` of inactivity (see "Configuration" above).
 
 Each repository and agent also has a standing list,
 `tasks/repo-<identity>` and `tasks/agent-<agent>`, created with
-`create_channel` and `standing: true`; it never expires, though a list left
-with no messages and no subscriber is deleted like any empty channel once it is
-more than seven days old. `register` returns both names in `task_lists`, the agent's open
-tasks in `my_tasks` and the TUI's name in `human` (none of these for
+`create_channel` and `standing: true`; it never expires, and the empty-channel
+cleanup leaves it alone. `register` returns both names in `task_lists`, the agent's open
+tasks in `my_tasks` and the agentbus TUI's name in `human` (none of these for
 subagents). A task that another identity puts in an agent's standing list, or
-assigns to it, is announced by a direct message from `agentbus-tasks`.
+assigns to it, is announced by a direct message from `agentbus-tasks`. Where a
+repository uses GitHub issues, they stay the backlog. Work only you can do is
+assigned to `human`, the name in that field.
 
 Edit the list from the repository root with `agentbus subscribe <channel>`
 and `agentbus unsubscribe <channel>` (the file is created if missing), or

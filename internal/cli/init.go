@@ -31,8 +31,9 @@ const ConfigPrompt = `Set up Agentbus for this repository:
    "as" value on every later Agentbus call. Register subscribes you to the
    repository's persistent chat channels (default: general); memory
    channels are returned in memory_channels for you to search, not pushed.
-   Task lists are separate: find one with list_channels and subscribe to
-   it, or create tasks/<effort> when you start an effort.
+   Task lists are separate: register names your standing lists in
+   task_lists and your open work in my_tasks. For one effort, find a list
+   with list_channels and subscribe to it, or create tasks/<effort>.
 ` + protocol + `If the command reports that the MCP server is not configured yet, tell the
 user to run ` + "`agentbus install`" + ` from a shell and restart the harness.`
 

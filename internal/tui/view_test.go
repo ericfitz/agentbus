@@ -172,6 +172,17 @@ func TestTaskChannelIdleMarker(t *testing.T) {
 		t.Fatalf("rail shows idle marker before task_idle_hours:\n%s", rail)
 	}
 
+	for i := range f.m.channels {
+		f.m.channels[i].Standing = true
+	}
+	f.setChannelLastActivity(t, "tasks/work", time.Now().Add(-2*time.Hour))
+	if rail := f.m.renderRails(); strings.Contains(rail, iconIdle) {
+		t.Fatalf("rail shows idle marker on a standing list:\n%s", rail)
+	}
+	for i := range f.m.channels {
+		f.m.channels[i].Standing = false
+	}
+
 	f.m.c.cfg.TaskIdleHours = 0
 	f.setChannelLastActivity(t, "tasks/work", time.Now().Add(-999*time.Hour))
 	if rail := f.m.renderRails(); strings.Contains(rail, iconIdle) {

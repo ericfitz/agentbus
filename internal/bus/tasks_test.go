@@ -437,7 +437,8 @@ func TestOpenTasks(t *testing.T) {
 	update(t, b, "Sam", TaskPatch{ID: finished.ID, Status: &done})
 	theirs := mustCreate(t, b, TaskCreateInput{Channel: "tasks/a", Subject: "Kim's"})
 	update(t, b, "Sam", TaskPatch{ID: theirs.ID, Owner: &kim})
-	time.Sleep(2 * time.Millisecond)
+	later2 := time.Now().Add(time.Second)
+	b.Now = func() time.Time { return later2 }
 	update(t, b, "Sam", TaskPatch{ID: later.ID, Status: &busy, Description: new("newer")})
 
 	got, err := b.OpenTasks("Sam", "tasks/agent-Sam")
@@ -451,7 +452,7 @@ func TestOpenTasks(t *testing.T) {
 	if want := []int64{first.ID, later.ID, unowned.ID, mine.ID}; !slices.Equal(ids, want) {
 		t.Fatalf("ids = %v, want %v: %+v", ids, want, got)
 	}
-	if m := got[3]; m.Channel != "tasks/b" || m.Description != "how" || m.Status != "pending" || m.Owner != "Sam" {
+	if m := got[3]; m.Channel != "tasks/b" || m.Description != "how" || m.Status != "pending" || m.Owner != "Sam" || m.UpdatedBy != "Sam" {
 		t.Fatalf("%+v", m)
 	}
 }

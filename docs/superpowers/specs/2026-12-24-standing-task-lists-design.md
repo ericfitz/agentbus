@@ -51,8 +51,9 @@ where the repositories are).
   sets the flag. Nothing clears the flag; deleting the list is the way out.
 - Task expiry skips standing lists. `deleteChannel` checks the flag again inside its own transaction
   when expiry calls it, because setting the flag writes no message and so is not activity.
-- The empty-channel reaper still removes a standing list that never held a task. Writers therefore
-  call `create_channel standing: true` before their first task, which is safe to repeat.
+- The empty-channel reaper skips standing lists: one the cleanup emptied and the reaper removed
+  could be recreated without the flag and later expire with open tasks. Writers create a list with
+  `create_channel standing: true` before their first task.
 - `list_channels` reports the flag.
 - A maintenance step deletes completed tasks in standing lists once `task_expiry_hours` have passed
   since their last revision; 0 disables it, as for expiry. A task with a subtask is kept until the

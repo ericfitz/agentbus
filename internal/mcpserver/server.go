@@ -612,16 +612,13 @@ func newServer(exit context.Context, b *bus.Bus, cfg config.Config, log *slog.Lo
 			}
 			return result(reg, nil)
 		})
-	mcp.AddTool(s, &mcp.Tool{Name: "create_channel", Description: "Agentbus: create a named channel of kind ordinary or memory. Idempotent when the kind matches. A name prefixed general/, memory/, or tasks/ implies its kind; a task list is tasks/<effort>, created by whoever starts the effort. standing=true (tasks/ only) makes a list that never expires, also turns an existing list standing, and cannot be undone; its completed tasks are removed after task_expiry_hours. Call it before the first task; repeating it is safe. A project's chat and memory channels are general/<repo> and memory/<repo>. Maintenance deletes a non-default channel that holds no messages and has no live subscriber once it is more than seven days old (an empty tasks/ list too), and send does not recreate it."},
+	mcp.AddTool(s, &mcp.Tool{Name: "create_channel", Description: "Agentbus: create a named channel of kind ordinary or memory. Idempotent when the kind matches. A name prefixed general/, memory/, or tasks/ implies its kind; a task list is tasks/<effort>, created by whoever starts the effort. standing=true (tasks/ only) makes a list that never expires, also turns an existing list standing, and cannot be undone; its completed tasks are removed after task_expiry_hours. Call it before the first task; repeating it is safe. A project's chat and memory channels are general/<repo> and memory/<repo>. Maintenance deletes a non-default channel that holds no messages and has no live subscriber once it is more than seven days old (an empty tasks/ list too, unless standing), and send does not recreate it."},
 		func(ctx context.Context, req *mcp.CallToolRequest, in channelIn) (*mcp.CallToolResult, any, error) {
 			bv := b.WithContext(ctx) // a canceled call stops waiting for the write lock (#79)
 			if !in.Standing {
 				return result(bv.CreateChannel(in.As, in.Name, in.Kind))
 			}
-			if in.Kind != "" && in.Kind != "memory" {
-				return nil, nil, &bus.Error{Code: "validation", Message: "a standing list has kind memory"}
-			}
-			return result(bv.CreateStandingList(in.As, in.Name))
+			return result(bv.CreateStandingList(in.As, in.Name, in.Kind))
 		})
 	mcp.AddTool(s, &mcp.Tool{Name: "list_channels", Description: "Agentbus: list all channels with kind, message count (live messages; memories retired by maintenance are not counted), and latest sequence. Direct-message inboxes are not listed."},
 		func(ctx context.Context, req *mcp.CallToolRequest, in asIn) (*mcp.CallToolResult, any, error) {

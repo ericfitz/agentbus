@@ -25,7 +25,6 @@ import (
 // 17 (ADR 0037). Schema 18 is additive but raises the floor to 18 (#78): a
 // schema 17 process is restarted with the upgrade (ADR 0039). Schema 19 is
 // additive and keeps the floor at 18: a schema 18 process ignores last_call.
-// Schema 21 is additive but raises the floor to 21 (#119).
 var migrations = map[int]func(tx *sql.Tx) error{
 	1:  dropMessagesBytes,
 	2:  addTables,                               // message_tags (ADR 0009)
@@ -54,7 +53,7 @@ var migrations = map[int]func(tx *sql.Tx) error{
 	18: addSessionLastCall,
 	// resource_leases, resource_lease_waiters (#107, ADR 0041); additive, the floor stays 18
 	19: addTables,
-	// channels.standing (#119); raises the floor to 21
+	// channels.standing (#119)
 	20: addStanding,
 }
 

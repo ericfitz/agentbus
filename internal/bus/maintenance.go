@@ -373,24 +373,10 @@ func (b *Bus) taskExpiry(ctx context.Context, now int64) error {
 		return nil
 	}
 	cutoff := now - int64(b.cfg.TaskExpiryHours)*3_600_000
-	rows, err := b.db.Query(`SELECT name FROM channels WHERE (name='tasks' OR name LIKE 'tasks/%') AND standing=0 AND `+taskLastActivitySQL("channels")+` < ?`, cutoff)
+	names, err := channelNames(b.db, `SELECT name FROM channels WHERE (name='tasks' OR name LIKE 'tasks/%') AND standing=0 AND `+taskLastActivitySQL("channels")+` < ?`, cutoff)
 	if err != nil {
 		return err
 	}
-	var names []string
-	for rows.Next() {
-		var n string
-		if err := rows.Scan(&n); err != nil {
-			_ = rows.Close()
-			return err
-		}
-		names = append(names, n)
-	}
-	if err := rows.Err(); err != nil {
-		_ = rows.Close()
-		return err
-	}
-	_ = rows.Close()
 	return b.expireStaleChannels(ctx, names, cutoff)
 }
 
@@ -433,20 +419,10 @@ func (b *Bus) standingTaskCleanup(ctx context.Context, now int64) error {
 		return nil
 	}
 	cutoff := now - int64(b.cfg.TaskExpiryHours)*3_600_000
-	rows, err := b.db.Query("SELECT name FROM channels WHERE standing=1")
+	// Only lists with an old enough row, so an idle tick takes no write lock.
+	names, err := channelNames(b.db, `SELECT name FROM channels c WHERE standing=1 AND EXISTS (SELECT 1 FROM messages m
+	  WHERE m.channel=c.name AND m.memory_id IS NOT NULL AND m.tombstone=0 AND m.created_at < ?)`, cutoff)
 	if err != nil {
-		return err
-	}
-	defer func() { _ = rows.Close() }()
-	var names []string
-	for rows.Next() {
-		var n string
-		if err := rows.Scan(&n); err != nil {
-			return err
-		}
-		names = append(names, n)
-	}
-	if err := rows.Err(); err != nil {
 		return err
 	}
 	for _, n := range names {

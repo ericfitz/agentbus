@@ -3,6 +3,8 @@ package tui
 import (
 	"strings"
 	"testing"
+
+	"github.com/ericfitz/agentbus/internal/bus"
 )
 
 // hostile holds OSC 52, a cursor move, a carriage return, a C1 control and
@@ -54,4 +56,30 @@ func TestSafeText(t *testing.T) {
 	if got, want := safeText("a\u200db\tc\r\nd\x9b"), "a\u200db\tc\nd\ufffd"; got != want {
 		t.Errorf("safeText = %q, want %q", got, want)
 	}
+}
+
+// Subjects stored before the bus refused control characters are still drawn.
+func TestOldSubjectCannotSendEscapes(t *testing.T) {
+	const old = "old\x1b]52;c;aGk=\x07\x1b[5A\u202esubject"
+	f := newFixture(t)
+	r := f.agentSend(t, "dev", "body")
+	if _, err := rawDB(t, f.c.cfg).Exec("UPDATE messages SET subject=? WHERE seq=?", old, r.Seq); err != nil {
+		t.Fatal(err)
+	}
+	f.onChannel(t, "dev", r.Seq)
+	check := func(where, view string) {
+		t.Helper()
+		if !strings.Contains(view, "old]52;c;aGk=[5Asubject") {
+			t.Errorf("%s: subject not drawn:\n%q", where, view)
+		}
+		for _, bad := range []string{"\x1b]52", "\x07", "\x1b[5A", "\u202e"} {
+			if strings.Contains(view, bad) {
+				t.Errorf("%s holds %q", where, bad)
+			}
+		}
+	}
+	check("collapsed", f.m.View())
+	f.key("right")
+	check("expanded", f.m.View())
+	check("memory title", memTitle(bus.Message{Subject: old}))
 }

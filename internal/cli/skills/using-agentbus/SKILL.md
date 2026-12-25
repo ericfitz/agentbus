@@ -121,7 +121,8 @@ updates. There are three kinds:
 
 The last two are standing lists, and when both fit, use the repository's.
 `register` returns their names in `task_lists` and, in `my_tasks`, the open
-tasks in your list or assigned to you in any list. Before adding a task to a
+tasks in your list or assigned to you in any list (`my_tasks_omitted` counts
+any left out; `task_list` shows them all). Before adding a task to a
 standing list that may not exist, call `create_channel` with `kind: memory`
 and `standing: true`.
 

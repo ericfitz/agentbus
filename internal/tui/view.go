@@ -232,7 +232,7 @@ func safeText(s string) string {
 // content under a subject, a second line, or a first line that was cut.
 func rowLine(x bus.Message, avail int) (line string, hasBody bool) {
 	if x.Subject != "" {
-		return ansi.Truncate(x.Subject, avail, "…"), x.Content != ""
+		return ansi.Truncate(safeText(x.Subject), avail, "…"), x.Content != ""
 	}
 	first, rest, _ := strings.Cut(safeText(x.Content), "\n")
 	line = ansi.Truncate(first, avail, "…")
@@ -946,7 +946,7 @@ func (m *Model) renderStream() string {
 		if bodyOpen {
 			text = safeText(x.Content)
 			if x.Subject != "" {
-				text = x.Subject + "\n" + text
+				text = safeText(x.Subject) + "\n" + text
 			}
 		}
 		// The tree prefix (indent plus expand/collapse marker) is applied

@@ -81,6 +81,15 @@ func TestTaskNotices(t *testing.T) {
 			update(t, b, "Sam", p)
 			update(t, b, "Sam", p)
 		}, 1},
+		{"created and claimed by Sam in Kim's list, then released", kimList, true, func(t *testing.T, b *Bus, list string) {
+			tk := mustCreate(t, b, TaskCreateInput{Channel: list, Subject: "s", Claim: true})
+			if got := taskNotices(t, b, "Kim"); len(got) != 0 {
+				t.Fatalf("Sam's own task was announced to Kim: %+v", got)
+			}
+			if _, err := b.TaskRelease("Sam", tk.ID, ""); err != nil {
+				t.Fatal(err)
+			}
+		}, 1},
 		{"assigned to the human", "tasks/work", false, func(t *testing.T, b *Bus, list string) {
 			tk := mustCreate(t, b, TaskCreateInput{Channel: list, Subject: "s"})
 			update(t, b, "Sam", TaskPatch{ID: tk.ID, Owner: str("Human")})

@@ -76,7 +76,8 @@ Returns, for a top-level agent:
 - `task_lists`: `{repo, agent}`, the two list names, whether or not the lists exist yet. `repo` is
   omitted without a repository file.
 - `my_tasks`: open tasks (`pending` or `in_progress`) in the agent's list plus those it owns in any
-  list, without descriptions, each with its channel, trimmed to the result budget like `others`.
+  list, without descriptions, each with its channel, trimmed to the result budget like `others`;
+  `my_tasks_omitted` counts the trimmed ones (added 2026-12-25).
 - `human`: the configured `tui_name`. Assigning to a name that never registered is already refused.
 
 ### Task notices
@@ -85,6 +86,9 @@ Returns, for a top-level agent:
   write by someone else makes a task an agent's that was not before (assigned, added to its list, or
   reopened), the same transaction sends it a direct message from the reserved name `agentbus-tasks`,
   type `task_assigned`.
+- Amended 2026-12-25: a notice goes only to the task's holder, its owner or, while nobody owns it,
+  the agent whose standing list holds it. Before, a task created and claimed in another agent's list
+  told that agent it was theirs. Releasing such a task tells the list's agent. `my_tasks` is unchanged.
 - Nothing else sends a notice: not an edit, a completion, a deletion, a task taken away, or the bus's
   own writes. An agent sees those when it next reads the task. A task in progress can be taken only
   with `force: true`, and the old owner's next update is then refused.
@@ -96,7 +100,7 @@ Returns, for a top-level agent:
 
 ### agentbus TUI
 
-- `w` opens an overlay of the open tasks the TUI identity owns, grouped by list, oldest first.
+- `w` opens an overlay of the open tasks the TUI identity or `tui_name` owns, grouped by list, oldest first.
 - ↑↓ moves, → shows the description (where the command or approval line is), `space` marks the task
   completed (asks first), `enter` goes to it in its list, `esc` closes.
 - It uses the same bus query as `my_tasks`.

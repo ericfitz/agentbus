@@ -9,7 +9,8 @@ import (
 	"github.com/ericfitz/agentbus/internal/bus"
 )
 
-// waitingState is the w overlay: the open tasks the human owns in any list.
+// waitingState is the w overlay: the open tasks the human owns in any list,
+// under this TUI's name or the configured one agents assign to.
 type waitingState struct {
 	tasks   []bus.OpenTask
 	loaded  bool
@@ -29,7 +30,7 @@ func (m *Model) openWaiting() tea.Cmd {
 func (m *Model) waitingCmd() tea.Cmd {
 	c := m.c
 	return func() tea.Msg {
-		ts, err := c.b.OpenTasks(c.as, "")
+		ts, err := c.b.OpenTasks("", c.as, c.cfg.TUIName)
 		return waitingMsg{tasks: ts, err: err}
 	}
 }
@@ -149,7 +150,7 @@ func (m Model) waitingLines() (lines []string, lo, end int) {
 		if i == s.cursor {
 			sel = th.Style(th.Agent).Render(markSel + " ")
 		}
-		add(sel + mark + "#" + itoa(t.ID) + " " + t.Subject)
+		add(sel + mark + "#" + itoa(t.ID) + " " + safeText(t.Subject))
 		if i != s.cursor {
 			continue
 		}

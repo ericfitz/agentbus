@@ -441,7 +441,7 @@ func TestOpenTasks(t *testing.T) {
 	b.Now = func() time.Time { return later2 }
 	update(t, b, "Sam", TaskPatch{ID: later.ID, Status: &busy, Description: new("newer")})
 
-	got, err := b.OpenTasks("Sam", "tasks/agent-Sam")
+	got, err := b.OpenTasks("tasks/agent-Sam", "Sam")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -454,5 +454,25 @@ func TestOpenTasks(t *testing.T) {
 	}
 	if m := got[3]; m.Channel != "tasks/b" || m.Description != "how" || m.Status != "pending" || m.Owner != "Sam" || m.UpdatedBy != "Sam" {
 		t.Fatalf("%+v", m)
+	}
+}
+
+func TestFillTasksCountsOmittedTasks(t *testing.T) {
+	b := newTestBus(t)
+	reg(t, b, "Sam")
+	if _, err := b.CreateChannel("Sam", "tasks/work", "memory"); err != nil {
+		t.Fatal(err)
+	}
+	b.cfg.ResultDefaultKiB = 1
+	const n = 20
+	for range n {
+		mustCreate(t, b, TaskCreateInput{Subject: strings.Repeat("s", 100), Claim: true})
+	}
+	r := Registration{Sender: "Sam"}
+	if err := b.FillTasks(&r, ""); err != nil {
+		t.Fatal(err)
+	}
+	if len(r.MyTasks) == 0 || r.MyTasksOmitted == 0 || len(r.MyTasks)+r.MyTasksOmitted != n {
+		t.Fatalf("%d tasks, %d omitted; want %d in all", len(r.MyTasks), r.MyTasksOmitted, n)
 	}
 }

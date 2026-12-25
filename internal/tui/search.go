@@ -221,7 +221,7 @@ func (m Model) viewSearch() string {
 		if hit.Revision != nil {
 			rev = " r" + itoa(*hit.Revision)
 		}
-		first := hit.Subject
+		first := safeText(hit.Subject)
 		if first == "" {
 			first = strings.SplitN(safeText(hit.Content), "\n", 2)[0]
 		}

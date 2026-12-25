@@ -39,7 +39,9 @@ type Registration struct {
 	// agent; the MCP server calls it.
 	TaskLists *TaskLists `json:"task_lists,omitempty"`
 	MyTasks   []OpenTask `json:"my_tasks,omitempty"`
-	Human     string     `json:"human,omitempty"`
+	// MyTasksOmitted is how many open tasks were trimmed from MyTasks.
+	MyTasksOmitted int    `json:"my_tasks_omitted,omitempty"`
+	Human          string `json:"human,omitempty"`
 	// TagSubscriptions reports the persistent tag sets register applied (.local/agentbus.json).
 	TagSubscriptions [][]string `json:"tag_subscriptions,omitempty"`
 	// RepoTags lists the repository's own approved tags (.local/agentbus.json

@@ -763,13 +763,13 @@ func channelNames(db querier, query string, args ...any) ([]string, error) {
 	return names, rows.Err()
 }
 
-// OpenTasks returns the open tasks owner owns in any task list, plus every
-// open task in list when it is not empty, ordered by channel, then oldest
-// update first.
+// OpenTasks returns the open tasks any of owners owns in any task list, plus
+// every open task in list when it is not empty, ordered by channel, then
+// oldest update first.
 //
 // shortcut: it reads every task list; add an owner index when lists number
 // in the thousands.
-func (b *Bus) OpenTasks(owner, list string) ([]OpenTask, error) {
+func (b *Bus) OpenTasks(list string, owners ...string) ([]OpenTask, error) {
 	lists, err := channelNames(b.db, taskListsSQL)
 	if err != nil {
 		return nil, internal(err)
@@ -781,7 +781,7 @@ func (b *Bus) OpenTasks(owner, list string) ([]OpenTask, error) {
 			return nil, err
 		}
 		for _, t := range ts {
-			if t.Status != "completed" && (t.Owner == owner || ch == list) {
+			if t.Status != "completed" && (slices.Contains(owners, t.Owner) || ch == list) {
 				out = append(out, OpenTask{ID: t.ID, Channel: t.Channel, Subject: t.Subject, Description: t.Description,
 					Status: t.Status, Owner: t.Owner, OpenBlockers: t.OpenBlockers, UpdatedAt: t.UpdatedAt, UpdatedBy: t.UpdatedBy})
 			}
@@ -806,7 +806,7 @@ func (b *Bus) FillTasks(reg *Registration, repoIdentity string) error {
 		reg.TaskLists.Repo = TaskPrefix + "repo-" + repoIdentity
 	}
 	reg.Human = b.cfg.TUIName
-	ts, err := b.OpenTasks(reg.Sender, own)
+	ts, err := b.OpenTasks(own, reg.Sender)
 	if err != nil {
 		return err
 	}
@@ -814,6 +814,7 @@ func (b *Bus) FillTasks(reg *Registration, repoIdentity string) error {
 		ts[i].Description = ""
 	}
 	reg.MyTasks = trimToBytes(ts, openTaskBytes, min(b.cfg.ResultDefaultKiB*1024, trimHardCeilingBytes))
+	reg.MyTasksOmitted = len(ts) - len(reg.MyTasks)
 	return nil
 }
 

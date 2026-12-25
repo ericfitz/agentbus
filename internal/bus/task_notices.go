@@ -1,6 +1,7 @@
 package bus
 
 import (
+	"cmp"
 	"database/sql"
 	"errors"
 	"fmt"
@@ -28,11 +29,11 @@ func agentTaskList(name string) string {
 	return agentListPrefix + name
 }
 
-// noticeTaskAssigned sends a direct message to each agent that as's write of
-// after made a task its own (#119): it is open and the agent owns it or its
-// standing list holds it, which was not so in before (nil on create). Nothing
-// goes to as, to the human (whose view is the agentbus TUI) or to a name with
-// no inbox.
+// noticeTaskAssigned sends a direct message to the agent that as's write of
+// after made the task's holder (#119): its owner or, while nobody owns it, the
+// agent whose standing list holds it. Nothing goes out when the task is
+// completed or before (nil on create) was open with the same holder, nor to
+// as, to the human (whose view is the agentbus TUI) or to a name with no inbox.
 func (b *Bus) noticeTaskAssigned(tx *sql.Tx, as string, before *Task, after Task) error {
 	if after.Status == "completed" {
 		return nil
@@ -47,35 +48,30 @@ func (b *Bus) noticeTaskAssigned(tx *sql.Tx, as string, before *Task, after Task
 			listAgent = name
 		}
 	}
-	concerned := []string{after.Owner}
-	if listAgent != after.Owner {
-		concerned = append(concerned, listAgent)
+	to := cmp.Or(after.Owner, listAgent)
+	if to == "" || to == as || to == b.cfg.TUIName {
+		return nil
 	}
-	for _, to := range concerned {
-		if to == "" || to == as || to == b.cfg.TUIName {
-			continue
-		}
-		if before != nil && before.Status != "completed" && (before.Owner == to || listAgent == to) {
-			continue
-		}
-		var exists int
-		err := tx.QueryRow("SELECT 1 FROM channels WHERE name=?", DMChannel(to)).Scan(&exists)
-		if errors.Is(err, sql.ErrNoRows) {
-			continue
-		}
-		if err != nil {
-			return internal(err)
-		}
-		id := strconv.FormatInt(after.ID, 10)
-		subject := []rune("Task " + id + " is yours: " + after.Subject)
-		if _, err := b.insertMessage(tx, TaskSenderName, taskNoticeContext, SendInput{
-			Channel: DMChannel(to), Type: TaskAssignedType,
-			Subject:  string(subject[:min(len(subject), maxSubjectRunes)]),
-			Content:  fmt.Sprintf("%s made task %s in %s yours. Call task_get with task_id %s to read it. No reply is needed.", as, id, after.Channel, id),
-			Metadata: map[string]string{"task": id, "list": after.Channel},
-		}, "ordinary"); err != nil {
-			return internal(err)
-		}
+	if before != nil && before.Status != "completed" && cmp.Or(before.Owner, listAgent) == to {
+		return nil
+	}
+	var exists int
+	err := tx.QueryRow("SELECT 1 FROM channels WHERE name=?", DMChannel(to)).Scan(&exists)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return internal(err)
+	}
+	id := strconv.FormatInt(after.ID, 10)
+	subject := []rune("Task " + id + " is yours: " + after.Subject)
+	if _, err := b.insertMessage(tx, TaskSenderName, taskNoticeContext, SendInput{
+		Channel: DMChannel(to), Type: TaskAssignedType,
+		Subject:  string(subject[:min(len(subject), maxSubjectRunes)]),
+		Content:  fmt.Sprintf("%s made task %s in %s yours. Call task_get with task_id %s to read it. No reply is needed.", as, id, after.Channel, id),
+		Metadata: map[string]string{"task": id, "list": after.Channel},
+	}, "ordinary"); err != nil {
+		return internal(err)
 	}
 	return nil
 }

@@ -227,3 +227,16 @@ func TestWaitingDescriptionSaysWhoUpdated(t *testing.T) {
 		t.Errorf("view:\n%s", s)
 	}
 }
+
+// agentbus tui --as <other> still shows what agents assign to tui_name.
+func TestWaitingIncludesTheConfiguredName(t *testing.T) {
+	f, _, _, _ := waitingFixture(t)
+	f.c.cfg.TUIName = f.sam
+	if _, err := f.ab.TaskCreate(f.sam, bus.TaskCreateInput{Channel: "tasks/beta", Subject: "for the configured name", Claim: true}); err != nil {
+		t.Fatal(err)
+	}
+	f.key("w")
+	if s := f.screen(); !inOrder(s, "approve the push", "sign the build", "for the configured name") {
+		t.Errorf("view:\n%s", s)
+	}
+}

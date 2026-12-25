@@ -691,10 +691,12 @@ after `task_expiry_hours` of inactivity (see "Configuration" above).
 Each repository and agent also has a standing list,
 `tasks/repo-<identity>` and `tasks/agent-<agent>`, created with
 `create_channel` and `standing: true`; it never expires, and the empty-channel
-cleanup leaves it alone. `register` returns both names in `task_lists`, the agent's open
-tasks in `my_tasks` and the agentbus TUI's name in `human` (none of these for
-subagents). A task that another identity puts in an agent's standing list, or
-assigns to it, is announced by a direct message from `agentbus-tasks`. Where a
+cleanup leaves it alone. `register` returns the names in `task_lists` (`repo`
+only when the repository has a `.local/agentbus.json`), the agent's open tasks
+in `my_tasks` (`my_tasks_omitted` counts any left out to fit the result) and the
+agentbus TUI's name in `human` (none of these for subagents). A task that another
+identity puts unowned in an agent's standing list, or assigns to it, is
+announced by a direct message from `agentbus-tasks`. Where a
 repository uses GitHub issues, they stay the backlog. Work only you can do is
 assigned to `human`, the name in that field.
 

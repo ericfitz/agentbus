@@ -419,10 +419,7 @@ func (b *Bus) standingTaskCleanup(ctx context.Context, now int64) error {
 		return nil
 	}
 	cutoff := now - int64(b.cfg.TaskExpiryHours)*3_600_000
-	// Only lists with an old completed task, so an idle tick takes no write lock.
-	names, err := channelNames(b.db, `SELECT name FROM channels c WHERE standing=1 AND EXISTS (SELECT 1 FROM messages m
-	  WHERE m.channel=c.name AND m.memory_id IS NOT NULL AND m.tombstone=0 AND m.created_at < ?
-	  AND CASE WHEN json_valid(m.content) THEN json_extract(m.content, '$.status')='completed' ELSE 0 END)`, cutoff)
+	names, err := b.standingListsDue(cutoff)
 	if err != nil {
 		return err
 	}
@@ -435,6 +432,16 @@ func (b *Bus) standingTaskCleanup(ctx context.Context, now int64) error {
 		}
 	}
 	return nil
+}
+
+// standingListsDue is the standing lists that hold a task
+// dropOldCompletedTasks would remove, so an idle tick takes no write lock.
+func (b *Bus) standingListsDue(cutoff int64) ([]string, error) {
+	return channelNames(b.db, `SELECT name FROM channels c WHERE standing=1 AND EXISTS (SELECT 1 FROM messages m
+	  WHERE m.channel=c.name AND m.memory_id IS NOT NULL AND m.tombstone=0 AND m.created_at < ?
+	  AND CASE WHEN json_valid(m.content) THEN json_extract(m.content, '$.status')='completed' ELSE 0 END
+	  AND NOT EXISTS (SELECT 1 FROM messages s WHERE s.channel=c.name AND s.memory_id IS NOT NULL AND s.tombstone=0
+	    AND CASE WHEN json_valid(s.content) THEN json_extract(s.content, '$.parent')=m.memory_id ELSE 0 END))`, cutoff)
 }
 
 func (b *Bus) dropOldCompletedTasks(channel string, cutoff int64) error {

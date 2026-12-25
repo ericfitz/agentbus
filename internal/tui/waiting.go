@@ -66,9 +66,16 @@ func (m *Model) updateWaiting(msg tea.Msg) tea.Cmd {
 			return nil
 		}
 		// Draft id 0: a draft in a task list is neither saved nor dropped.
+		human := m.c.cfg.TUIName
 		return m.runTaskWrite(t.Channel, 0, func(b *bus.Bus, as string) error {
+			cur, err := b.TaskGet(as, t.ID)
+			if err != nil {
+				return err
+			}
 			status := "completed"
-			_, err := b.TaskUpdate(as, bus.TaskPatch{ID: t.ID, Status: &status})
+			// Force only past the human's own other name: under --as, tui_name
+			// may hold the task in a second agentbus TUI.
+			_, err = b.TaskUpdate(as, bus.TaskPatch{ID: t.ID, Status: &status, Force: cur.Owner != as && cur.Owner == human})
 			return err
 		})
 	}
@@ -150,7 +157,7 @@ func (m Model) waitingLines() (lines []string, lo, end int) {
 		if i == s.cursor {
 			sel = th.Style(th.Agent).Render(markSel + " ")
 		}
-		add(sel + mark + "#" + itoa(t.ID) + " " + safeText(t.Subject))
+		add(sel + mark + "#" + itoa(t.ID) + " " + safeLine(t.Subject))
 		if i != s.cursor {
 			continue
 		}

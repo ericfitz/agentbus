@@ -1395,6 +1395,12 @@ func TestRegisterRefusesTUIName(t *testing.T) {
 	if !strings.Contains(out["message"].(string), "tui_name") || out["code"] != "validation" {
 		t.Fatalf("want validation error naming tui_name, got %v", out)
 	}
+	for _, parent := range []string{cfg.TUIName, cfg.TUIName + "/x"} {
+		out, res := call(t, cs, "register", map[string]any{"name": "worker", "parent": parent})
+		if !res.IsError || !strings.Contains(out["message"].(string), "tui_name") {
+			t.Fatalf("parent %q: want a refusal naming tui_name, got %v", parent, out)
+		}
+	}
 	if _, res := call(t, cs, "register", map[string]any{"name": cfg.TUIName + "-home"}); res.IsError {
 		t.Fatal("register under <tui_name>-home was refused")
 	}
@@ -1437,6 +1443,10 @@ func TestRegisterRefusesLiveTUIName(t *testing.T) {
 	out, res := call(t, cs, "register", map[string]any{"name": "boss"})
 	if !res.IsError || out["code"] != "validation" || !strings.Contains(out["message"].(string), "TUI") {
 		t.Fatalf("want validation error naming the TUI, got %v", out)
+	}
+	out, res = call(t, cs, "register", map[string]any{"name": "worker", "parent": "boss"})
+	if !res.IsError || !strings.Contains(out["message"].(string), "TUI") {
+		t.Fatalf("a subagent of a running TUI: %v", out)
 	}
 	if err := tb.EndSessions(); err != nil {
 		t.Fatal(err)

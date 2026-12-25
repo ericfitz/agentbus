@@ -113,6 +113,33 @@ func TestRegisterRefusesLookalikeName(t *testing.T) {
 			t.Fatalf("%q, %v; want tmi3", r.Sender, err)
 		}
 	})
+	t.Run("suffix offline lookalike", func(t *testing.T) {
+		b := newTestBus(t)
+		mustExec(t, b.sqldb, "INSERT INTO subscriptions(sender,channel,cursor_seq,last_activity) VALUES('tmi2','dm/tmi2',0,1),('TMI2','dm/TMI2',0,?)", b.nowMs())
+		if err := reg(b, "tmi"); err != nil {
+			t.Fatal(err)
+		}
+		r, err := openOther(t, b).RegisterSession(RegisterOptions{Name: "tmi", Context: "c"})
+		if err != nil || r.Sender != "tmi3" {
+			t.Fatalf("%q, %v; want tmi3", r.Sender, err)
+		}
+	})
+	// tui_name is the human's even while no agentbus TUI has ever run.
+	t.Run("human", func(t *testing.T) {
+		b := newTestBus(t)
+		b.cfg.TUIName = "pat2"
+		refused(t, reg(b, "PAT2"), "pat2")
+		if err := reg(b, "pat"); err != nil {
+			t.Fatal(err)
+		}
+		r, err := openOther(t, b).RegisterSession(RegisterOptions{Name: "pat", Context: "c"})
+		if err != nil || r.Sender != "pat3" {
+			t.Fatalf("%q, %v; want pat3, not the human's name", r.Sender, err)
+		}
+		if err := reg(openOther(t, b), "pat2"); err != nil {
+			t.Fatalf("the agentbus TUI registers as itself: %v", err)
+		}
+	})
 	// The suffix walk steps over a suffixed name that looks like another's.
 	t.Run("suffix", func(t *testing.T) {
 		for _, key := range []string{"", "K2"} {
@@ -153,8 +180,18 @@ func TestRegisterRefusesLookalikeName(t *testing.T) {
 		}
 		_, err := b.RegisterSession(RegisterOptions{Name: "lmpl", Parent: "Sam", Context: "c"})
 		refused(t, err, "Sam/impl")
-		_, err = b.RegisterSession(RegisterOptions{Name: "other", Parent: "SAM", Context: "c"})
-		refused(t, err, "Sam")
+		for parent, existing := range map[string]string{"SAM": "Sam", "SAM/x": "Sam", "Sam/lmpl": "Sam/impl"} {
+			_, err = b.RegisterSession(RegisterOptions{Name: "other", Parent: parent, Context: "c"})
+			refused(t, err, existing)
+			if !strings.Contains(err.Error(), "parent ") {
+				t.Errorf("err = %v, want it to say parent", err)
+			}
+		}
+		for _, parent := range []string{"Sam/", "/Sam", "Sam//impl", "/"} {
+			if _, err := b.RegisterSession(RegisterOptions{Name: "other", Parent: parent, Context: "c"}); err == nil {
+				t.Errorf("parent %q registered", parent)
+			}
+		}
 	})
 	t.Run("re-register", func(t *testing.T) {
 		b := newTestBus(t)

@@ -168,7 +168,7 @@ func (b *Bus) refuseLookalikeChannel(q execQuerier, name string) error {
 	if err != nil || clash == "" {
 		return err
 	}
-	return b.lookalikeRefusal(name, clash)
+	return b.lookalikeRefusal("name", name, clash)
 }
 
 func (b *Bus) CreateChannel(as, name, kind string) (Channel, error) {

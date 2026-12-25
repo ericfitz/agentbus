@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"unicode"
 
@@ -129,6 +130,9 @@ func validateParent(parent string) error {
 	}
 	if err := lineRule(parent); err != nil {
 		return errf("validation", false, "parent %v", err)
+	}
+	if parent != "" && slices.Contains(strings.Split(parent, "/"), "") {
+		return errf("validation", false, "parent must not have an empty part between slashes")
 	}
 	return nil
 }
@@ -517,8 +521,14 @@ func (b *Bus) registerKeyless(tx *sql.Tx, o RegisterOptions, now, regAt int64) (
 	name, parent, context, rename, harness, harnessVersion := o.Name, o.Parent, o.Context, o.Rename, o.Harness, o.HarnessVersion
 	base, sep := name, ""
 	if parent != "" {
-		if err := b.refuseLookalikeName(tx, parent, now); err != nil {
-			return "", false, nil, err
+		// Each name on the way down: "SAM/x" looks like a child of Sam.
+		for i, r := range parent + "/" {
+			if r != '/' {
+				continue
+			}
+			if err := b.refuseLookalikeName(tx, "parent", parent[:i], now); err != nil {
+				return "", false, nil, err
+			}
 		}
 		base, sep = parent+"/"+name, "-"
 	}
@@ -564,7 +574,7 @@ func (b *Bus) registerKeyless(tx *sql.Tx, o RegisterOptions, now, regAt int64) (
 	// ponytail: one SELECT per candidate suffix; fine while collisions are
 	// rare (a handful of concurrent sessions sharing a base name), would need
 	// a single batched lookup if register ever sees deep suffix chains.
-	display, reused, err = freeName(tx, base, sep, now, func(owner, _, _ string) bool { return owner == b.owner })
+	display, reused, err = b.freeName(tx, base, sep, now, func(owner, _, _ string) bool { return owner == b.owner })
 	if err != nil {
 		return "", false, nil, err
 	}
@@ -603,7 +613,7 @@ func (b *Bus) registerKeyless(tx *sql.Tx, o RegisterOptions, now, regAt int64) (
 				return "", false, nil, internal(err)
 			}
 		}
-	} else if err := b.refuseLookalikeName(tx, display, now); err != nil {
+	} else if err := b.refuseLookalikeName(tx, "name", display, now); err != nil {
 		return "", false, nil, err
 	} else if _, err := tx.Exec("INSERT INTO sessions(sender,context,owner,heartbeat,registered_at,harness,harness_version,harness_pid,harness_start) VALUES(?,?,?,?,?,?,?,?,?)",
 		display, context, b.owner, now, regAt, harness, harnessVersion, b.harness.Pid, b.harness.Start); err != nil {
@@ -646,9 +656,9 @@ func (b *Bus) registerKeyless(tx *sql.Tx, o RegisterOptions, now, regAt int64) (
 
 // freeName walks base, base2, base3, ... (sep before the number) to the first
 // name that is free, or whose row own accepts (reused). A suffixed name that
-// looks like another's counts as taken; base itself does not, so the caller
-// refuses it.
-func freeName(tx *sql.Tx, base, sep string, now int64, own func(owner, key, context string) bool) (name string, reused bool, err error) {
+// is the human's, or looks like another live or remembered name, counts as
+// taken; base itself does not, so the caller refuses it.
+func (b *Bus) freeName(tx *sql.Tx, base, sep string, now int64, own func(owner, key, context string) bool) (name string, reused bool, err error) {
 	name = base
 	for n := 2; ; n++ {
 		var owner, key, context string
@@ -658,12 +668,12 @@ func freeName(tx *sql.Tx, base, sep string, now int64, own func(owner, key, cont
 			if name == base {
 				return name, false, nil
 			}
-			// Live names first: lookalikeName lets a name used before through,
-			// which is right for one asked for but not for one picked here.
-			clash, err := lookalikeOf(tx, name, "SELECT sender FROM sessions")
-			if err == nil && clash == "" {
-				clash, err = lookalikeName(tx, name, now)
+			if name == b.cfg.TUIName {
+				break
 			}
+			// Not lookalikeName: it lets a name used before through, which is
+			// right for one asked for but not for one picked here.
+			clash, err := lookalikeOf(tx, name, "SELECT sender FROM sessions UNION SELECT sender FROM subscriptions WHERE sender<>? AND last_activity>=? UNION SELECT ?", name, now-rememberedNameMs, b.cfg.TUIName)
 			if err != nil || clash == "" {
 				return name, false, err
 			}
@@ -759,7 +769,7 @@ func (b *Bus) registerKeyed(tx *sql.Tx, o RegisterOptions, now, regAt int64) (di
 	}
 	if display == "" { // cases 3 and 5 (and a rename): walk to a free name
 		// This process's own keyless row is adopted.
-		display, reused, err = freeName(tx, o.Name, "", now, func(owner, key, ctx string) bool {
+		display, reused, err = b.freeName(tx, o.Name, "", now, func(owner, key, ctx string) bool {
 			return owner == b.owner && key == "" && ctx != TUIContext
 		})
 		if err != nil {
@@ -772,7 +782,7 @@ func (b *Bus) registerKeyed(tx *sql.Tx, o RegisterOptions, now, regAt int64) (di
 			o.Context, b.owner, now, regAt, o.Harness, o.HarnessVersion, b.harness.Pid, b.harness.Start, key, epoch, display); err != nil {
 			return "", false, 0, nil, internal(err)
 		}
-	} else if err := b.refuseLookalikeName(tx, display, now); err != nil {
+	} else if err := b.refuseLookalikeName(tx, "name", display, now); err != nil {
 		return "", false, 0, nil, err
 	} else if _, err := tx.Exec("INSERT INTO sessions(sender,context,owner,heartbeat,registered_at,harness,harness_version,harness_pid,harness_start,session_key,binding_epoch) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
 		display, o.Context, b.owner, now, regAt, o.Harness, o.HarnessVersion, b.harness.Pid, b.harness.Start, key, epoch); err != nil {
@@ -886,28 +896,24 @@ type execQuerier interface {
 const rememberedNameMs = 14 * 24 * 3_600_000
 
 // refuseLookalikeName refuses a new name that looks like a live or remembered
-// one (#116).
-func (b *Bus) refuseLookalikeName(q execQuerier, name string, now int64) error {
-	clash, err := lookalikeName(q, name, now)
+// one or like the human's (tui_name), which is protected even while no
+// agentbus TUI has run (#116). A name that is itself live or was ever
+// subscribed is a re-register and passes. what is "name" or "parent".
+func (b *Bus) refuseLookalikeName(q execQuerier, what, name string, now int64) error {
+	clash, err := lookalikeOf(q, name, "SELECT sender FROM sessions UNION SELECT sender FROM subscriptions WHERE sender=? OR last_activity>=? UNION SELECT ?", name, now-rememberedNameMs, b.cfg.TUIName)
 	if err != nil || clash == "" {
 		return err
 	}
-	return b.lookalikeRefusal(name, clash)
-}
-
-// lookalikeName is the live or remembered name that name looks like, or "".
-// A name that is itself live or was ever subscribed is a re-register: "".
-func lookalikeName(q execQuerier, name string, now int64) (string, error) {
-	return lookalikeOf(q, name, "SELECT sender FROM sessions UNION SELECT sender FROM subscriptions WHERE sender=? OR last_activity>=?", name, now-rememberedNameMs)
+	return b.lookalikeRefusal(what, name, clash)
 }
 
 // lookalikeRefusal names clash only when discovery is enabled: it may be an
 // agent or an agent's inbox.
-func (b *Bus) lookalikeRefusal(name, clash string) error {
+func (b *Bus) lookalikeRefusal(what, name, clash string) error {
 	if !b.cfg.DiscoveryEnabled {
-		return errf("validation", false, "name %q looks like an existing name", name)
+		return errf("validation", false, "%s %q looks like an existing name", what, name)
 	}
-	return errf("validation", false, "name %q looks like existing %q", name, clash)
+	return errf("validation", false, "%s %q looks like existing %q", what, name, clash)
 }
 
 // lookalikeOf is the first of the single-column names the query returns whose
@@ -1099,7 +1105,7 @@ func (b *Bus) Heartbeat() error {
 	}
 	// The same hourly refresh for the inbox subscription, which remembers the
 	// name after the session ends (rememberedNameMs).
-	if _, err := b.db.Exec("UPDATE subscriptions SET last_activity=? WHERE channel='dm/'||sender AND last_activity < ? AND sender IN (SELECT sender FROM sessions WHERE owner=?)", now, now-3_600_000, b.owner); err != nil {
+	if _, err := b.db.Exec("UPDATE subscriptions SET last_activity=? WHERE channel=?||sender AND last_activity < ? AND sender IN (SELECT sender FROM sessions WHERE owner=?)", now, DMPrefix, now-3_600_000, b.owner); err != nil {
 		errs = append(errs, internal(err))
 	}
 	return errors.Join(errs...)

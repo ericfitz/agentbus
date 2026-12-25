@@ -240,3 +240,23 @@ func TestWaitingIncludesTheConfiguredName(t *testing.T) {
 		t.Errorf("view:\n%s", s)
 	}
 }
+
+// The human's own in-progress task, held by a second agentbus TUI under
+// tui_name, can still be marked done from this one.
+func TestWaitingCompletesInProgressTaskOfTheConfiguredName(t *testing.T) {
+	f, _, _, _ := waitingFixture(t)
+	f.c.cfg.TUIName = f.sam
+	if _, err := f.ab.CreateChannel(f.sam, "tasks/aaa", "memory"); err != nil {
+		t.Fatal(err)
+	}
+	tk, err := f.ab.TaskCreate(f.sam, bus.TaskCreateInput{Channel: "tasks/aaa", Subject: "in progress", Claim: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.key("w")
+	f.key(" ")
+	f.key("y")
+	if got := f.task(t, tk.ID); got.Status != "completed" {
+		t.Fatalf("not completed: %+v, toast %q", got, f.m.toast)
+	}
+}

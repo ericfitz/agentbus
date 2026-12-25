@@ -633,9 +633,9 @@ characters, not one that looks like the reserved `agentbus-upgrade`,
 `agentbus-lease` or `agentbus-tasks`, and, when it is new, not one that looks like an existing
 name. Lookalikes differ only in letter case, in characters that read alike
 (`l`, `i` and `1`; a Cyrillic letter for a Latin one) or in blanks. An offline
-name keeps its lookalikes out for 14 days after its session ended. A
-subagent's parent name is checked the same way. A new
-channel name that looks like an existing channel's is refused too.
+name keeps its lookalikes out for 14 days after its session ended;
+`tui_name` always does. Each name in a subagent's parent is checked the same
+way. A new channel name that looks like an existing channel's is refused too.
 
 Keep `receive_max_wait_seconds` below your harness's MCP tool call timeout:
 Claude Code's default is 300 seconds (the `MCP_TOOL_TIMEOUT` environment
@@ -721,7 +721,7 @@ directory (no repository, or a dotfiles repository there) the name is
 `<user>-home`, where `<user>` is the TUI's default name, so it cannot collide
 with the human's own identity. An identity in the file is never rewritten, and
 MCP `register` refuses the configured `tui_name` and any name a running
-`agentbus tui` holds. A session that already holds a name cannot register a
+`agentbus tui` holds, as a subagent's parent too. A session that already holds a name cannot register a
 second top-level name unless it passes `rename: true`, which ends the old
 one; a subagent passes `parent` instead. Its output is the session
 protocol every agent is told to follow: register, receive, keep a background

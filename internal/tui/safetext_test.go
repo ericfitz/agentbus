@@ -83,3 +83,76 @@ func TestOldSubjectCannotSendEscapes(t *testing.T) {
 	check("expanded", f.m.View())
 	check("memory title", memTitle(bus.Message{Subject: old}))
 }
+
+// Every other place a stored subject is drawn: tasks, blockers, search and
+// the waiting overlay.
+func TestOldTaskSubjectIsDrawnSafely(t *testing.T) {
+	const old, want = "\u202eship\tit\u202c", "ship it"
+	f := newFixture(t)
+	if _, err := f.ab.CreateChannel(f.sam, "tasks/alpha", "memory"); err != nil {
+		t.Fatal(err)
+	}
+	a := f.ownedTask(t, "tasks/alpha", "SUBJ", "")
+	b, err := f.ab.TaskCreate(f.sam, bus.TaskCreateInput{Channel: "tasks/alpha", Subject: "second", BlockedBy: []int64{a.ID}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	db := rawDB(t, f.c.cfg)
+	if _, err := db.Exec("UPDATE messages SET subject=replace(subject,'SUBJ',?), content=json_set(content,'$.subject',?) WHERE memory_id=? AND tombstone=0", old, old, a.ID); err != nil {
+		t.Fatal(err)
+	}
+	check := func(where string) {
+		t.Helper()
+		if v := f.m.View(); !strings.Contains(v, want) || strings.ContainsRune(v, '\u202e') {
+			t.Errorf("%s:\n%q", where, v)
+		}
+	}
+	f.run(f.m.statusCmd())
+	f.key("esc")
+	f.key("w")
+	check("waiting")
+	f.key("enter")
+	check("task list")
+	f.m.taskDetail[b.ID] = f.task(t, b.ID)
+	byID := map[int64]bus.TaskSummary{a.ID: {ID: a.ID, Subject: old}}
+	if s := f.m.renderTaskBlock(bus.TaskSummary{ID: b.ID}, byID, 0, 80); !strings.Contains(s, want) {
+		t.Errorf("blocker: %q", s)
+	}
+	f.key("/")
+	f.m.search.ran = true
+	f.m.search.hits = []bus.SearchHit{{Message: bus.Message{Channel: "dev", Subject: old}}}
+	check("search")
+}
+
+// Names, status text and context are drawn at many sites, so the finished
+// frame is what is filtered.
+func TestFrameDropsBidiFromNamesAndStatus(t *testing.T) {
+	f := newFixture(t)
+	if _, err := f.ab.SetStatus(f.sam, "implementing", "building", "stuck"); err != nil {
+		t.Fatal(err)
+	}
+	db := rawDB(t, f.c.cfg)
+	for _, q := range []string{
+		"UPDATE statuses SET text='bui\u202elding', problem='st\u202euck'",
+		"UPDATE sessions SET context='re\u202epo' WHERE sender='Sam'",
+	} {
+		if _, err := db.Exec(q); err != nil {
+			t.Fatal(err)
+		}
+	}
+	f.run(f.m.statusCmd())
+	f.key("esc")
+	if v := f.m.View(); strings.ContainsRune(v, '\u202e') || !strings.Contains(v, "repo") {
+		t.Errorf("frame:\n%q", v)
+	}
+	if got := safeFrame("\x1b[31ma\u202eb\u009bc\x1b[0m\n"); got != "\x1b[31mabc\x1b[0m\n" {
+		t.Errorf("safeFrame = %q", got)
+	}
+}
+
+func TestSubjectOfUnsafeRunesFallsBackToContent(t *testing.T) {
+	line, _ := rowLine(bus.Message{Subject: "\u202e\u202c", Content: "body"}, 80)
+	if line != "body" {
+		t.Errorf("line = %q, want the content", line)
+	}
+}

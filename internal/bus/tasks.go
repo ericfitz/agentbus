@@ -781,7 +781,7 @@ func (b *Bus) OpenTasks(list string, owners ...string) ([]OpenTask, error) {
 			return nil, err
 		}
 		for _, t := range ts {
-			if t.Status != "completed" && (slices.Contains(owners, t.Owner) || ch == list) {
+			if t.Status != "completed" && (t.Owner != "" && slices.Contains(owners, t.Owner) || ch == list) {
 				out = append(out, OpenTask{ID: t.ID, Channel: t.Channel, Subject: t.Subject, Description: t.Description,
 					Status: t.Status, Owner: t.Owner, OpenBlockers: t.OpenBlockers, UpdatedAt: t.UpdatedAt, UpdatedBy: t.UpdatedBy})
 			}

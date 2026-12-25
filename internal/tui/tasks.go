@@ -528,7 +528,7 @@ func (m *Model) renderTasks(ch string) string {
 			treeMark = "  "
 		}
 		prefix := indent + treeMark
-		body := mark + "#" + itoa(t.ID) + " " + safeText(t.Subject)
+		body := mark + "#" + itoa(t.ID) + " " + safeLine(t.Subject)
 		var suffix string
 		switch {
 		case t.Status == "in_progress" && t.Owner != "":
@@ -627,7 +627,7 @@ func (m *Model) renderTaskBlock(t bus.TaskSummary, byID map[int64]bus.TaskSummar
 		for _, bid := range detail.BlockedBy {
 			subj := "#" + itoa(bid)
 			if s, ok := byID[bid]; ok {
-				subj = "#" + itoa(bid) + " " + safeText(s.Subject)
+				subj = "#" + itoa(bid) + " " + safeLine(s.Subject)
 			}
 			status := "done"
 			for _, o := range detail.OpenBlockers {

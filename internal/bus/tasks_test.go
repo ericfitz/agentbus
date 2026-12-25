@@ -452,6 +452,9 @@ func TestOpenTasks(t *testing.T) {
 	if want := []int64{first.ID, later.ID, unowned.ID, mine.ID}; !slices.Equal(ids, want) {
 		t.Fatalf("ids = %v, want %v: %+v", ids, want, got)
 	}
+	if none, err := b.OpenTasks("", ""); err != nil || len(none) != 0 {
+		t.Fatalf("an empty owner matches unowned tasks: %+v, %v", none, err)
+	}
 	if m := got[3]; m.Channel != "tasks/b" || m.Description != "how" || m.Status != "pending" || m.Owner != "Sam" || m.UpdatedBy != "Sam" {
 		t.Fatalf("%+v", m)
 	}

@@ -169,7 +169,7 @@ func (m *Model) cursorMemory() (bus.Message, bool) {
 
 // memTitle is the subject or first line of x, cut to 40 columns.
 func memTitle(x bus.Message) string {
-	t := safeText(x.Subject)
+	t := safeLine(x.Subject)
 	if t == "" {
 		t = strings.SplitN(safeText(x.Content), "\n", 2)[0]
 	}

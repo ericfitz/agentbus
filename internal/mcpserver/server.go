@@ -2,6 +2,7 @@
 package mcpserver
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -520,15 +521,21 @@ func newServer(exit context.Context, b *bus.Bus, cfg config.Config, log *slog.Lo
 				return nil, nil, &bus.Error{Code: "validation", Message: fmt.Sprintf("name %q is the human TUI identity (tui_name); register under another name, e.g. %q", name, name+"-home")}
 			}
 			// Any name a live TUI holds is the human's too, whatever -as or
-			// -config it was started with (ADR 0025 decision 9).
-			if in.Parent == "" {
-				tui, err := b.LiveTUISession(name)
-				if err != nil {
-					return nil, nil, err
-				}
-				if tui {
-					return nil, nil, &bus.Error{Code: "validation", Message: fmt.Sprintf("name %q is held by a running TUI (the human); register under another name, e.g. %q", name, name+"-home")}
-				}
+			// -config it was started with (ADR 0025 decision 9). The human has
+			// no subagents, so neither name may head a parent (#121).
+			top, _, _ := strings.Cut(in.Parent, "/")
+			if top != "" && top == cfg.TUIName {
+				return nil, nil, &bus.Error{Code: "validation", Message: fmt.Sprintf("parent %q is the human TUI identity (tui_name); pass the name your parent agent registered", top)}
+			}
+			tui, err := b.LiveTUISession(cmp.Or(top, name))
+			if err != nil {
+				return nil, nil, err
+			}
+			if tui && top != "" {
+				return nil, nil, &bus.Error{Code: "validation", Message: fmt.Sprintf("parent %q is held by a running TUI (the human); pass the name your parent agent registered", top)}
+			}
+			if tui {
+				return nil, nil, &bus.Error{Code: "validation", Message: fmt.Sprintf("name %q is held by a running TUI (the human); register under another name, e.g. %q", name, name+"-home")}
 			}
 			if in.Rename && in.Parent != "" {
 				return nil, nil, &bus.Error{Code: "validation", Message: "rename applies to a top-level name; a subagent register passes parent without rename"}

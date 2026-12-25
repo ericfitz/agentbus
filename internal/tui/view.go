@@ -226,13 +226,19 @@ func safeText(s string) string {
 	}, s)
 }
 
+// safeLine is safeText on one trimmed line, for a subject; "" when nothing
+// visible is left, so the caller can fall back to the content.
+func safeLine(s string) string {
+	return strings.TrimSpace(strings.NewReplacer("\n", " ", "\t", " ").Replace(safeText(s)))
+}
+
 // rowLine is a collapsed row's one text line: the subject, else the
 // content's first line, cut to avail columns with an ellipsis. hasBody
 // reports whether the content holds anything that line doesn't show: any
 // content under a subject, a second line, or a first line that was cut.
 func rowLine(x bus.Message, avail int) (line string, hasBody bool) {
-	if x.Subject != "" {
-		return ansi.Truncate(safeText(x.Subject), avail, "…"), x.Content != ""
+	if subj := safeLine(x.Subject); subj != "" {
+		return ansi.Truncate(subj, avail, "…"), x.Content != ""
 	}
 	first, rest, _ := strings.Cut(safeText(x.Content), "\n")
 	line = ansi.Truncate(first, avail, "…")
@@ -311,7 +317,24 @@ var (
 	taskCompleted  = "\u2705 "     // white heavy check mark
 )
 
-func (m Model) View() string {
+// View is the frame with safeFrame applied: names, status text and context
+// are drawn at many sites, and one stored before the bus refused bidi
+// characters may still hold them.
+func (m Model) View() string { return safeFrame(m.view()) }
+
+// safeFrame drops from a finished frame every rune bus.UnsafeLineRune refuses
+// but newline, tab and the escape that starts the frame's own styling. Agent
+// text that could hold an escape goes through safeText first.
+func safeFrame(s string) string {
+	return strings.Map(func(r rune) rune {
+		if r != '\n' && r != '\t' && r != '\x1b' && bus.UnsafeLineRune(r) {
+			return -1
+		}
+		return r
+	}, s)
+}
+
+func (m Model) view() string {
 	if m.width == 0 {
 		return ""
 	}
@@ -945,8 +968,8 @@ func (m *Model) renderStream() string {
 		bodyOpen := hasBody && m.bodyOpen[x.Seq]
 		if bodyOpen {
 			text = safeText(x.Content)
-			if x.Subject != "" {
-				text = safeText(x.Subject) + "\n" + text
+			if subj := safeLine(x.Subject); subj != "" {
+				text = subj + "\n" + text
 			}
 		}
 		// The tree prefix (indent plus expand/collapse marker) is applied

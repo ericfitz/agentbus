@@ -517,6 +517,9 @@ func (b *Bus) registerKeyless(tx *sql.Tx, o RegisterOptions, now, regAt int64) (
 	name, parent, context, rename, harness, harnessVersion := o.Name, o.Parent, o.Context, o.Rename, o.Harness, o.HarnessVersion
 	base, sep := name, ""
 	if parent != "" {
+		if err := b.refuseLookalikeName(tx, parent, now); err != nil {
+			return "", false, nil, err
+		}
 		base, sep = parent+"/"+name, "-"
 	}
 	// A process that holds several keyed conversations (Antigravity Desktop
@@ -655,7 +658,12 @@ func freeName(tx *sql.Tx, base, sep string, now int64, own func(owner, key, cont
 			if name == base {
 				return name, false, nil
 			}
-			clash, err := lookalikeName(tx, name, now)
+			// Live names first: lookalikeName lets a name used before through,
+			// which is right for one asked for but not for one picked here.
+			clash, err := lookalikeOf(tx, name, "SELECT sender FROM sessions")
+			if err == nil && clash == "" {
+				clash, err = lookalikeName(tx, name, now)
+			}
 			if err != nil || clash == "" {
 				return name, false, err
 			}
@@ -1087,6 +1095,11 @@ func (b *Bus) Heartbeat() error {
 	// row after a long sleep, or restore could not bring the name back. Only
 	// rows older than an hour are rewritten, to keep this off the hot path.
 	if _, err := b.db.Exec("UPDATE session_bindings SET updated_at=? WHERE owner=? AND updated_at < ? AND EXISTS (SELECT 1 FROM sessions s WHERE s.sender=session_bindings.sender AND s.owner=?)", now, b.owner, now-3_600_000, b.owner); err != nil {
+		errs = append(errs, internal(err))
+	}
+	// The same hourly refresh for the inbox subscription, which remembers the
+	// name after the session ends (rememberedNameMs).
+	if _, err := b.db.Exec("UPDATE subscriptions SET last_activity=? WHERE channel='dm/'||sender AND last_activity < ? AND sender IN (SELECT sender FROM sessions WHERE owner=?)", now, now-3_600_000, b.owner); err != nil {
 		errs = append(errs, internal(err))
 	}
 	return errors.Join(errs...)

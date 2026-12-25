@@ -89,7 +89,7 @@ func leaseTTLMs(ttlSeconds int) (int64, error) {
 
 // leaseNotice writes one bus-sent direct message to dm/<to>, creating the inbox if it is missing.
 func (b *Bus) leaseNotice(tx *sql.Tx, to, typ, subject, content string, meta map[string]string) error {
-	if err := ensureOrdinaryChannel(tx, DMChannel(to)); err != nil {
+	if err := b.insertChannelIfMissing(tx, DMChannel(to), "ordinary"); err != nil {
 		return err
 	}
 	_, err := b.insertMessage(tx, LeaseSenderName, leaseContext, SendInput{

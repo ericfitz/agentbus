@@ -633,7 +633,8 @@ characters, not one that looks like the reserved `agentbus-upgrade`,
 `agentbus-lease` or `agentbus-tasks`, and, when it is new, not one that looks like an existing
 name. Lookalikes differ only in letter case, in characters that read alike
 (`l`, `i` and `1`; a Cyrillic letter for a Latin one) or in blanks. An offline
-name keeps its lookalikes out for 14 days after it was last active. A new
+name keeps its lookalikes out for 14 days after its session ended. A
+subagent's parent name is checked the same way. A new
 channel name that looks like an existing channel's is refused too.
 
 Keep `receive_max_wait_seconds` below your harness's MCP tool call timeout:

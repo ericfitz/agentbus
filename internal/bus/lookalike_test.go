@@ -83,6 +83,36 @@ func TestRegisterRefusesLookalikeName(t *testing.T) {
 		mustExec(t, b.sqldb, "DELETE FROM sessions")
 		refused(t, reg(openOther(t, b), "pat"), "Pat")
 	})
+	// A session that stays up past the window without receiving is protected
+	// from its last heartbeat, not from its last receive.
+	t.Run("heartbeat refreshes", func(t *testing.T) {
+		b := newTestBus(t)
+		if err := reg(b, "Pat"); err != nil {
+			t.Fatal(err)
+		}
+		mustExec(t, b.sqldb, "UPDATE subscriptions SET last_activity=1")
+		if err := b.Heartbeat(); err != nil {
+			t.Fatal(err)
+		}
+		if err := b.EndSessions(); err != nil {
+			t.Fatal(err)
+		}
+		refused(t, reg(openOther(t, b), "pat"), "Pat")
+	})
+	t.Run("suffix long offline", func(t *testing.T) {
+		b := newTestBus(t)
+		mustExec(t, b.sqldb, "INSERT INTO subscriptions(sender,channel,cursor_seq,last_activity) VALUES('tmi2','dm/tmi2',0,1)")
+		if err := reg(b, "tmi"); err != nil {
+			t.Fatal(err)
+		}
+		if err := reg(openOther(t, b), "TMI2"); err != nil {
+			t.Fatal(err)
+		}
+		r, err := openOther(t, b).RegisterSession(RegisterOptions{Name: "tmi", Context: "c"})
+		if err != nil || r.Sender != "tmi3" {
+			t.Fatalf("%q, %v; want tmi3", r.Sender, err)
+		}
+	})
 	// The suffix walk steps over a suffixed name that looks like another's.
 	t.Run("suffix", func(t *testing.T) {
 		for _, key := range []string{"", "K2"} {
@@ -123,6 +153,8 @@ func TestRegisterRefusesLookalikeName(t *testing.T) {
 		}
 		_, err := b.RegisterSession(RegisterOptions{Name: "lmpl", Parent: "Sam", Context: "c"})
 		refused(t, err, "Sam/impl")
+		_, err = b.RegisterSession(RegisterOptions{Name: "other", Parent: "SAM", Context: "c"})
+		refused(t, err, "Sam")
 	})
 	t.Run("re-register", func(t *testing.T) {
 		b := newTestBus(t)

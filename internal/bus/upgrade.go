@@ -187,15 +187,6 @@ func (b *Bus) coordinatorSend(tx *sql.Tx, channel, subject, content string, tags
 	return seq, nil
 }
 
-// ensureOrdinaryChannel creates the ordinary channel name inside tx if it is
-// missing; an existing row is left alone.
-func ensureOrdinaryChannel(tx *sql.Tx, name string) error {
-	if _, err := tx.Exec("INSERT OR IGNORE INTO channels(name,kind,created_seq,evicted_before_seq) VALUES(?,'ordinary',(SELECT coalesce(max(seq),0) FROM messages),0)", name); err != nil {
-		return internal(err)
-	}
-	return nil
-}
-
 // OpenedAt is the unix millisecond time this process opened the bus.
 func (b *Bus) OpenedAt() int64 { return b.openedAt }
 
@@ -731,7 +722,7 @@ WHERE upgrade_drain.phase = 'none'`, now, now+int64(minutes)*int64(time.Minute/t
 	if _, err := tx.Exec("DELETE FROM upgrade_participants"); err != nil {
 		return false, internal(err)
 	}
-	if err := ensureOrdinaryChannel(tx, DMChannel(CoordinatorName)); err != nil {
+	if err := b.insertChannelIfMissing(tx, DMChannel(CoordinatorName), "ordinary"); err != nil {
 		return false, err
 	}
 	if _, err := b.coordinatorSend(tx, "general", noticeSubject, noticeContent, upgradeTags); err != nil {

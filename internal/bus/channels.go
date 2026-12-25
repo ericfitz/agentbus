@@ -152,6 +152,8 @@ func (b *Bus) EnsureChannel(name, kind string) error {
 	return nil
 }
 
+// insertChannelIfMissing creates the channel if it is missing; an existing row
+// is left alone.
 func (b *Bus) insertChannelIfMissing(q execQuerier, name, kind string) error {
 	if _, err := q.Exec("INSERT OR IGNORE INTO channels(name,kind,created_seq,evicted_before_seq,created_at) VALUES(?,?,(SELECT coalesce(max(seq),0) FROM messages),0,?)", name, kind, b.nowMs()); err != nil {
 		return internal(err)
